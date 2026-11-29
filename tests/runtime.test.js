@@ -16,7 +16,7 @@ async function tempTools() {
   return tmp;
 }
 const run = (tmp, tool, args, env = {}) => new Promise((done) => execFile(process.execPath, [path.join(tmp, tool), ...args],
-  { env: { ...process.env, T3_HOME: path.join(tmp, "t3"), ...env } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+  { env: { ...process.env, T3_ALLOW_REMOTE: "0", T3_HOME: path.join(tmp, "t3"), ...env } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
 
 test("t3ctl refuses a non-loopback runtime host before opening a socket", async (t) => {
   const lan = lanAddress(); if (!lan) return t.skip("no non-loopback IPv4 address");
