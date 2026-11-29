@@ -40,8 +40,8 @@
    "path": "tools/redact.js",
    "dest": "redact.js",
    "kind": "tool",
-   "bytes": 2201,
-   "sha256": "3c25ff1e6826a2ebdc80ea6cc9629b80960a5ac1d1d8bcf5f1db8bcf6a64c652",
+   "bytes": 2221,
+   "sha256": "3270aced253fff64a49658e272a6543af474531a158688bd81b096e9b8f13750",
    "targets": [
     "macos",
     "linux",
@@ -54,8 +54,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 84008,
-   "sha256": "baebf2f5f20033fd561865b701473f75ef037d021c731423b182efe25ad0e61f",
+   "bytes": 84655,
+   "sha256": "594fe6e91ea20b47ecddb4d5892ceaf43e99fea8fda8c4600593bfa3a7fa183d",
    "targets": [
     "macos",
     "linux",
@@ -292,7 +292,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 62510,
-   "sha256": "56a333326cd1d7eaa500a0e48e3df90b4bee319015424651198b757d3889fac8"
+   "sha256": "5b955a72b37d1a6d58bcce6c7af9ad4b80d3998496ce109fcbf5dee8b2f60e9f"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
