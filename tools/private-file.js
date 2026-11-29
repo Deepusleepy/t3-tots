@@ -4,7 +4,6 @@
 const fs = require("fs"), cp = require("child_process");
 
 const BUFFER = new Int32Array(new SharedArrayBuffer(4)), BUSY = new Set(["EBUSY", "EPERM", "EACCES"]);
-let warned = false;
 const secured = new Set();
 
 function rename(tmp, file) {
@@ -18,9 +17,9 @@ function rename(tmp, file) {
 }
 
 function lockDown(file) {
-  if (process.platform !== "win32") { try { fs.chmodSync(file, 0o600); } catch {} return; }
+  if (process.platform !== "win32") { fs.chmodSync(file, 0o600); return; }
   try { cp.execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" }); }
-  catch { if (!warned) { warned = true; console.error("note: couldn't restrict generated file permissions (icacls)"); } }
+  catch (e) { throw new Error(`couldn't restrict generated file permissions (icacls): ${e.message}`); }
 }
 
 function secure(file) {
@@ -31,12 +30,17 @@ function secure(file) {
 
 function writePrivate(file, data, mode = 0o600) {
   const tmp = `${file}.${process.pid}.part`;
-  try { fs.rmSync(tmp, { force: true }); } catch {}
-  fs.writeFileSync(tmp, data, { mode });
-  if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} }
-  rename(tmp, file);
+  try {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    fs.writeFileSync(tmp, data, { mode });
+    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp); // restrict before publishing
+    rename(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
   secured.delete(file); // every rename installs a new file, so its ACL must be checked again
-  secure(file);
+  secured.add(file); // the temporary file was already restricted, and rename keeps its mode/ACL
   return file;
 }
 
@@ -56,7 +60,7 @@ function copyPrivate(src, dst, mode = 0o600) {
   try {
     input = fs.openSync(src, "r");
     output = fs.openSync(tmp, "wx", mode); // the temporary file is 0600 (or ACL-locked) before any bytes arrive
-    if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} } else lockDown(tmp);
+    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp);
     const buf = Buffer.allocUnsafe(1024 * 1024); // copy through this private descriptor, never through the source file mode
     for (;;) {
       const n = fs.readSync(input, buf, 0, buf.length, null); if (!n) break;
@@ -71,7 +75,7 @@ function copyPrivate(src, dst, mode = 0o600) {
   }
   rename(tmp, dst);
   secured.delete(dst);
-  secure(dst);
+  secured.add(dst); // the temporary file was already restricted, and rename keeps its mode/ACL
   return dst;
 }
 

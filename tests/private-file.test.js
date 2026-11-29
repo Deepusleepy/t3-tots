@@ -36,6 +36,20 @@ test("Windows fallback asks icacls again after every atomic replacement", { skip
   } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("Windows icacls failure stops the write before data is published", { skip: process.platform !== "win32" }, () => {
+  const cp = require("child_process"), real = cp.execFileSync;
+  cp.execFileSync = () => { throw new Error("denied"); };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-fail-")), file = path.join(tmp, "state.json"), src = path.join(tmp, "src"), dst = path.join(tmp, "dst");
+  try {
+    fs.writeFileSync(src, "project bytes");
+    assert.throws(() => writePrivate(file, "secret"), /icacls/);
+    assert.equal(fs.existsSync(file), false, "the destination was not published");
+    assert.equal(fs.existsSync(`${file}.${process.pid}.part`), false, "the temporary file was removed");
+    assert.throws(() => copyPrivate(src, dst), /icacls/);
+    assert.equal(fs.existsSync(dst), false, "the copied destination was not published");
+  } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("copyPrivate keeps the temporary file private until rename", { skip: process.platform === "win32" }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-copy-")), src = path.join(tmp, "src"), dst = path.join(tmp, "dst");
   let tempMode = -1;
