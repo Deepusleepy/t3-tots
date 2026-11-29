@@ -37,12 +37,23 @@ test("redact: a sk- inside an ordinary word is not a key", () => {
   }
 });
 
-test("matchOption: a redacted displayed label still selects the original wire value", () => {
+test("redact: a complete PEM private key is removed whole", () => {
+  const pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A".repeat(40) + "\n" + "-----END " + "PRIVATE KEY-----";
+  assert.equal(r.clean("before " + pem + " after"), "before [redacted] after");
+});
+
+test("matchOption: displayed labels are handles; pick numbers are positional; collisions are refused", () => {
   const home = os.homedir(), q = { options: [{ label: `${home}/project`, value: "wire-1" }, { label: "Other", value: "wire-2" }] };
   assert.equal(t3.matchOption(q, "~/project"), "wire-1");
   assert.equal(t3.matchOption(q, r.clean(q.options[0].label)), "wire-1");
   assert.equal(t3.matchOption(q, "Other"), "wire-2");
+  assert.equal(t3.matchOption(q, "#1"), "wire-1"); assert.equal(t3.matchOption(q, "#2"), "wire-2");
   assert.equal(t3.matchOption(q, "missing"), null);
+  const numeric = { options: [{ label: "2", value: "first" }, { label: "Other", value: "second" }] };
+  assert.equal(t3.matchOption(numeric, "2"), "second", "a bare number is the positional pick, not a label");
+  assert.equal(t3.matchOption(numeric, "label:2"), "first", "label: keeps a literal numeric label reachable");
+  const collision = { options: [{ label: "sk-proj-" + "A".repeat(24), value: "a" }, { label: "[redacted]", value: "b" }] };
+  assert.equal(t3.matchOption(collision, "[redacted]"), null, "two displayed labels that look the same are ambiguous");
 });
 
 test("t3ctl read, pending, queue, status and raw redact a fake thread and keep its ids", async () => {
@@ -78,7 +89,7 @@ test("t3ctl read, pending, queue, status and raw redact a fake thread and keep i
     out = await run("pending", "--thread", thread.id);
     assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /request-secret-1/); assert.match(out.out, /question-secret-1/);
     out = await run("pending", "--thread", thread.id, "--json");
-    assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /"pick":1/); assert.match(out.out, /request-secret-1/);
+    assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /"pick":"#1"/); assert.match(out.out, /request-secret-1/);
     out = await run("queue", "--thread", thread.id);
     assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /run-secret-1/);
     out = await run("status", "--thread", thread.id, "--json");

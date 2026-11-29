@@ -248,7 +248,7 @@ function requestInfo(p, r) {
   const o = { requestId: r.id, kind: r.kind, status: r.status, createdAt: r.createdAt, answerable: r.status === "pending" && (r.responseCapability || {}).type !== "not_resumable" };
   if (r.kind === "user_input") {
     o.responseMode = (it && it.responseMode) || ((r.responseCapability || {}).type === "message" ? "message" : "live");
-    o.questions = ((it && it.questions) || []).map((q) => ({ id: q.id, header: q.header, question: q.question, options: (q.options || []).map((x, i) => ({ pick: i + 1, label: x.label, description: x.description, ...(x.value !== undefined ? { value: x.value } : {}) })),
+    o.questions = ((it && it.questions) || []).map((q) => ({ id: q.id, header: q.header, question: q.question, options: (q.options || []).map((x, i) => ({ pick: "#" + (i + 1), label: x.label, description: x.description, ...(x.value !== undefined ? { value: x.value } : {}) })),
       multiSelect: !!q.multiSelect, allowCustomAnswer: q.allowCustomAnswer !== false, required: q.required !== false }));
   } else o.approval = { requestKind: (it && it.requestKind) || r.kind, prompt: (it && it.prompt) || null, reason: (it && it.reason) || null, appName: (it && it.appName) || null,
     options: (it && it.options && it.options.length ? it.options : [{ decision: "accept", label: "Allow" }, { decision: "decline", label: "Deny" }]).map((x) => ({ decision: x.decision, label: x.label, ...(x.warning ? { warning: x.warning } : {}) })) };
@@ -260,7 +260,7 @@ function printRequest(r) {
   console.log(`request ${r.requestId}\n  kind=${r.kind}  opened ${r.createdAt}${r.answerable ? "" : "  (can't be answered any more)"}`);
   for (const q of r.questions || []) {
     console.log(`  [${q.id}] ${clean(q.header)}: ${clean(q.question)}${q.multiSelect ? "  (pick one or more)" : ""}`);
-    q.options.forEach((x, i) => console.log(`     ${i + 1}. ${clean(x.label)}${x.description && x.description !== x.label ? " - " + clean(x.description) : ""}`));
+    q.options.forEach((x, i) => console.log(`     #${i + 1}. ${clean(x.label)}${x.description && x.description !== x.label ? " - " + clean(x.description) : ""}`));
     if (q.allowCustomAnswer) console.log("     (free-text answer allowed)");
   }
   if (r.approval) { console.log(`  ${r.approval.requestKind}${r.approval.appName ? " for " + clean(r.approval.appName) : ""}: ${clean(r.approval.prompt || "(no prompt)")}${r.approval.reason ? "\n  why it asks: " + clean(r.approval.reason) : ""}`); for (const x of r.approval.options) console.log(`     --decision ${x.decision}  (${clean(x.label)})${x.warning ? "  WARNING: " + clean(x.warning) : ""}`); }
@@ -316,17 +316,19 @@ function watchDiff(prev, cur, stallMin = 20, now = Date.now()) { // -> [{ kind, 
   return ev;
 }
 function matchOption(q, v) {
-  const s = String(v).trim(), n = norm(s), one = (list) => (list.length === 1 ? (list[0].value ?? list[0].label) : null);
-  const exact = q.options.filter((x) => x.label === s || (x.value !== undefined && x.value === s));
-  if (exact.length) return one(exact);
-  // The printed label is redacted. Accept that displayed form as a selection handle, but return the original wire value.
-  const shown = q.options.filter((x) => clean(x.label) === s || (x.value !== undefined && clean(x.value) === s));
+  const s = String(v).trim(), one = (list) => (list.length === 1 ? (list[0].value ?? list[0].label) : null);
+  const pos = /^#(\d+)$/.exec(s); // the stable pick handle from --json, never a label
+  if (pos) { const x = q.options[+pos[1] - 1]; return x ? (x.value ?? x.label) : null; }
+  if (/^\d+$/.test(s) && q.options[+s - 1]) { const x = q.options[+s - 1]; return x.value ?? x.label; } // positional first, so a numeric label cannot capture it
+  const wanted = s.startsWith("label:") ? s.slice(6) : s; // label:2 selects a literal numeric label
+  // The printed label is redacted. Accept that displayed form, but return the original wire value; several displayed
+  // matches are ambiguous, so refuse them instead of sending an arbitrary option.
+  const shown = q.options.filter((x) => clean(x.label) === wanted || (x.value !== undefined && clean(x.value) === wanted));
   if (shown.length) return one(shown);
-  const loose = q.options.filter((x) => norm(x.label) === n || (x.value !== undefined && norm(x.value) === n));
+  const loose = q.options.filter((x) => norm(clean(x.label)) === norm(wanted) || (x.value !== undefined && norm(clean(x.value)) === norm(wanted)));
   if (loose.length) return one(loose);
-  const shownLoose = q.options.filter((x) => norm(clean(x.label)) === n || (x.value !== undefined && norm(clean(x.value)) === n));
-  if (shownLoose.length) return one(shownLoose);
-  return /^\d+$/.test(s) && q.options[+s - 1] ? (q.options[+s - 1].value ?? q.options[+s - 1].label) : null;
+  const exact = q.options.filter((x) => x.label === wanted || (x.value !== undefined && x.value === wanted));
+  return exact.length ? one(exact) : null;
 }
 function buildAnswer(q, v, allowText) { // v: string | string[]; returns the wire value or throws
   const list = Array.isArray(v) ? v : [v];
@@ -392,7 +394,7 @@ async function answer(o) {
 async function confirm(t, r, what) {
   for (let i = 0; i < 10; i++) {
     const p = (await thread(t.id)).projection; const now = (p.runtimeRequests || []).find((x) => x.id === r.requestId);
-    if (now && now.status !== "pending") { console.log(`answered "${clean(t.title)}": ${what}  (request ${now.status})`);
+    if (now && now.status !== "pending") { console.log(`answered "${clean(t.title)}": ${clean(what)}  (request ${now.status})`);
       const left = pendingOf(p).filter((x) => x.requestId !== r.requestId); // leftovers block the thread just as much
       if (left.length) console.log(`still open in "${clean(t.title)}": ${left.map((x) => `${x.requestId} (${x.kind}${x.answerable ? "" : ", can't be answered any more: clear it in T3"})`).join(", ")}  - see: t3ctl pending --thread ${t.id}`);
       return; }
