@@ -2,6 +2,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs"), os = require("os"), path = require("path"), http = require("http"), { execFile } = require("child_process");
+const t3ctl = require(path.join(__dirname, "..", "tools", "t3ctl"));
+const t3listen = require(path.join(__dirname, "..", "tools", "t3listen"));
 
 const lanAddress = () => Object.values(os.networkInterfaces()).flat()
   .find((x) => x && (x.family === "IPv4" || x.family === 4) && !x.internal)?.address;
@@ -42,6 +44,23 @@ test("t3ctl rejects a malformed runtime host or port with BAD_RUNTIME", async ()
     }
     assert.equal(fs.existsSync(path.join(tmp, "nope")), false);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("canonical loopback spellings are accepted, not treated as remote", () => {
+  assert.equal(t3ctl.runtimeBase({ host: "LOCALHOST", port: 1 }), "http://localhost:1");
+  assert.equal(t3ctl.runtimeBase({ host: "0:0:0:0:0:0:0:1", port: 1 }), "http://[::1]:1");
+  assert.equal(t3listen.canonicalHost("LOCALHOST"), "localhost");
+  assert.equal(t3listen.canonicalHost("0:0:0:0:0:0:0:1"), "::1");
+});
+
+test("autostart keeps an explicit T3_ALLOW_REMOTE opt-in, and only the value 1", () => {
+  const old = process.env.T3_ALLOW_REMOTE;
+  try {
+    process.env.T3_ALLOW_REMOTE = "1";
+    assert.equal(t3listen.autostartEnv().T3_ALLOW_REMOTE, "1");
+    process.env.T3_ALLOW_REMOTE = "0";
+    assert.equal(t3listen.autostartEnv().T3_ALLOW_REMOTE, undefined);
+  } finally { if (old === undefined) delete process.env.T3_ALLOW_REMOTE; else process.env.T3_ALLOW_REMOTE = old; }
 });
 
 test("t3listen refuses a non-loopback runtime host before opening a socket", async (t) => {
