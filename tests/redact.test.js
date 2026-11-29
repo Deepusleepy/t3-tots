@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs"), os = require("os"), path = require("path"), http = require("http"), { execFile } = require("child_process");
 const r = require(path.join(__dirname, "..", "tools", "redact"));
+const t3 = require(path.join(__dirname, "..", "tools", "t3ctl"));
 
 const SK = "sk-proj-" + "A".repeat(24);
 const AWS = "AKIA" + "B".repeat(16);
@@ -28,6 +29,20 @@ test("cleanEvent: text is redacted and ids are kept", () => {
   const out = JSON.stringify(e);
   assert.ok(!out.includes(SK), out); assert.ok(!out.includes(AWS), out); assert.match(out, /\[redacted\]/);
   assert.equal(e.id, "id-1"); assert.equal(e.threadId, "thread-1"); assert.equal(e.requestId, "request-1"); assert.equal(e.questions[0].id, "question-1");
+});
+
+test("redact: a sk- inside an ordinary word is not a key", () => {
+  for (const plain of ["Fix task-" + "scheduler-retry-backoff-logic", "C:\\worktrees\\risk-" + "assessment-for-payments-v2", "desk-" + "booking-system-redesign"]) {
+    assert.equal(r.clean(plain), plain);
+  }
+});
+
+test("matchOption: a redacted displayed label still selects the original wire value", () => {
+  const home = os.homedir(), q = { options: [{ label: `${home}/project`, value: "wire-1" }, { label: "Other", value: "wire-2" }] };
+  assert.equal(t3.matchOption(q, "~/project"), "wire-1");
+  assert.equal(t3.matchOption(q, r.clean(q.options[0].label)), "wire-1");
+  assert.equal(t3.matchOption(q, "Other"), "wire-2");
+  assert.equal(t3.matchOption(q, "missing"), null);
 });
 
 test("t3ctl read, pending, queue, status and raw redact a fake thread and keep its ids", async () => {

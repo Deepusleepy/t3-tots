@@ -321,10 +321,17 @@ function watchDiff(prev, cur, stallMin = 20, now = Date.now()) { // -> [{ kind, 
   return ev;
 }
 function matchOption(q, v) {
-  const s = String(v).trim(), n = norm(s);
-  const hit = q.options.find((x) => x.label === s || (x.value !== undefined && x.value === s)) || q.options.find((x) => norm(x.label) === n || (x.value !== undefined && norm(x.value) === n))
-    || (/^\d+$/.test(s) && q.options[+s - 1]);
-  return hit ? (hit.value ?? hit.label) : null;
+  const s = String(v).trim(), n = norm(s), one = (list) => (list.length === 1 ? (list[0].value ?? list[0].label) : null);
+  const exact = q.options.filter((x) => x.label === s || (x.value !== undefined && x.value === s));
+  if (exact.length) return one(exact);
+  // The printed label is redacted. Accept that displayed form as a selection handle, but return the original wire value.
+  const shown = q.options.filter((x) => clean(x.label) === s || (x.value !== undefined && clean(x.value) === s));
+  if (shown.length) return one(shown);
+  const loose = q.options.filter((x) => norm(x.label) === n || (x.value !== undefined && norm(x.value) === n));
+  if (loose.length) return one(loose);
+  const shownLoose = q.options.filter((x) => norm(clean(x.label)) === n || (x.value !== undefined && norm(clean(x.value)) === n));
+  if (shownLoose.length) return one(shownLoose);
+  return /^\d+$/.test(s) && q.options[+s - 1] ? (q.options[+s - 1].value ?? q.options[+s - 1].label) : null;
 }
 function buildAnswer(q, v, allowText) { // v: string | string[]; returns the wire value or throws
   const list = Array.isArray(v) ? v : [v];
