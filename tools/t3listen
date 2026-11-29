@@ -22,6 +22,8 @@ function log(...a) {
   try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1e6) fs.renameSync(LOG, LOG + ".1"); fs.appendFileSync(LOG, line + "\n"); } catch {}
 }
 const die = (code, msg) => { console.error(`${code}: ${msg}`); process.exit(1); };
+// --dry-run is a safety promise: these commands change the computer, so they must not run at all under it.
+if (DRY && ["setup", "install", "uninstall"].includes(cmd)) die("DRY_RUN_UNSUPPORTED", `${cmd} changes this computer; remove --dry-run to apply`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
 
