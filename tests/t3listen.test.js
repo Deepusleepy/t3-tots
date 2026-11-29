@@ -1662,3 +1662,21 @@ test("install: its output tells an agent on older skills that skills and tools m
   const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
   assert.equal((src.match(/installedLine\(`installed: /g) || []).length, 4, "every way install can succeed prints it");
 });
+test("setup/install/uninstall --dry-run fail closed and write nothing", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-dry-run-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  const run = (args) => new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), ...args],
+    { env: { ...process.env, T3LISTEN_LABEL: "com.t3tots.test-dry-run" } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+  try {
+    for (const cmd of ["setup", "install", "uninstall"]) {
+      const r = await run([cmd, "--dry-run"]);
+      assert.equal(r.code, 1, `${cmd}: ${r.out}`);
+      assert.match(r.out, /DRY_RUN_UNSUPPORTED/, `${cmd}: ${r.out}`);
+      assert.ok(!r.out.includes("T3 Tots listener setup"), `${cmd} must refuse before reading stdin`);
+    }
+    assert.equal(fs.existsSync(path.join(tmp, "listen.json")), false, "no listen.json was written");
+    assert.equal(fs.existsSync(path.join(tmp, "listen.pid")), false, "no pid file was written");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
