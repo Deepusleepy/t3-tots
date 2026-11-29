@@ -30,11 +30,12 @@ function secure(file) {
 }
 
 function writePrivate(file, data, mode = 0o600) {
-  const tmp = `${file}.${process.pid}.part`, existed = fs.existsSync(file);
+  const tmp = `${file}.${process.pid}.part`;
+  try { fs.rmSync(tmp, { force: true }); } catch {}
   fs.writeFileSync(tmp, data, { mode });
   if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} }
   rename(tmp, file);
-  if (!existed) secured.delete(file);
+  secured.delete(file); // every rename installs a new file, so its ACL must be checked again
   secure(file);
   return file;
 }
@@ -49,11 +50,13 @@ function appendPrivate(file, data, mode = 0o600) {
 }
 
 function copyPrivate(src, dst, mode = 0o600) {
-  const tmp = `${dst}.${process.pid}.part`, existed = fs.existsSync(dst);
-  fs.copyFileSync(src, tmp);
-  if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} }
+  const tmp = `${dst}.${process.pid}.part`;
+  try { fs.rmSync(tmp, { force: true }); } catch {}
+  fs.closeSync(fs.openSync(tmp, "wx", mode));
+  if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} } else lockDown(tmp);
+  fs.copyFileSync(src, tmp); // the temporary path is already private before any project bytes arrive
   rename(tmp, dst);
-  if (!existed) secured.delete(dst);
+  secured.delete(dst);
   secure(dst);
   return dst;
 }
