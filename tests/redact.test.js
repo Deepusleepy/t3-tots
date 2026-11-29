@@ -77,6 +77,8 @@ test("t3ctl read, pending, queue, status and raw redact a fake thread and keep i
     assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /thread-secret-1/);
     out = await run("pending", "--thread", thread.id);
     assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /request-secret-1/); assert.match(out.out, /question-secret-1/);
+    out = await run("pending", "--thread", thread.id, "--json");
+    assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /"pick":1/); assert.match(out.out, /request-secret-1/);
     out = await run("queue", "--thread", thread.id);
     assert.equal(out.code, 0, out.out); assert.ok(cleanOf(out.out), out.out); assert.match(out.out, /run-secret-1/);
     out = await run("status", "--thread", thread.id, "--json");
