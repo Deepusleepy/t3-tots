@@ -52,9 +52,23 @@ function appendPrivate(file, data, mode = 0o600) {
 function copyPrivate(src, dst, mode = 0o600) {
   const tmp = `${dst}.${process.pid}.part`;
   try { fs.rmSync(tmp, { force: true }); } catch {}
-  fs.closeSync(fs.openSync(tmp, "wx", mode));
-  if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} } else lockDown(tmp);
-  fs.copyFileSync(src, tmp); // the temporary path is already private before any project bytes arrive
+  let input, output;
+  try {
+    input = fs.openSync(src, "r");
+    output = fs.openSync(tmp, "wx", mode); // the temporary file is 0600 (or ACL-locked) before any bytes arrive
+    if (process.platform !== "win32") { try { fs.chmodSync(tmp, mode); } catch {} } else lockDown(tmp);
+    const buf = Buffer.allocUnsafe(1024 * 1024); // copy through this private descriptor, never through the source file mode
+    for (;;) {
+      const n = fs.readSync(input, buf, 0, buf.length, null); if (!n) break;
+      for (let off = 0; off < n;) off += fs.writeSync(output, buf, off, n - off);
+    }
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  } finally {
+    try { if (input !== undefined) fs.closeSync(input); } catch {}
+    try { if (output !== undefined) fs.closeSync(output); } catch {}
+  }
   rename(tmp, dst);
   secured.delete(dst);
   secure(dst);

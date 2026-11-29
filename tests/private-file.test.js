@@ -36,17 +36,17 @@ test("Windows fallback asks icacls again after every atomic replacement", { skip
   } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test("copyPrivate makes the temporary file private before copying project bytes", { skip: process.platform === "win32" }, () => {
+test("copyPrivate keeps the temporary file private until rename", { skip: process.platform === "win32" }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-copy-")), src = path.join(tmp, "src"), dst = path.join(tmp, "dst");
   let tempMode = -1;
-  const real = fs.copyFileSync;
+  const real = fs.renameSync;
   try {
     writePrivate(src, "project bytes");
-    fs.copyFileSync = (s, d) => { tempMode = fs.statSync(d).mode & 0o077; return real(s, d); };
+    fs.renameSync = (from, to) => { tempMode = fs.statSync(from).mode & 0o077; return real(from, to); };
     copyPrivate(src, dst);
-    assert.equal(tempMode, 0, "the .part path is 0600 before copyFileSync fills it");
+    assert.equal(tempMode, 0, "the .part path is 0600 when it becomes dst");
     assert.equal(fs.readFileSync(dst, "utf8"), "project bytes");
-  } finally { fs.copyFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { fs.renameSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test("state, logs, watch state, prompts and copied files all use the private helper", () => {

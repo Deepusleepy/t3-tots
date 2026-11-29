@@ -40,8 +40,8 @@
    "path": "tools/private-file.js",
    "dest": "private-file.js",
    "kind": "tool",
-   "bytes": 2412,
-   "sha256": "b154cc98cb1e94dc49536c0da4eac7b8f35ac76f7763875235d5abf5f710d926",
+   "bytes": 2985,
+   "sha256": "8420396cfeaea56115500df83d7d2144b9fd4bf018b1094716b9d3b9b6029cfe",
    "targets": [
     "macos",
     "linux",
@@ -292,7 +292,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 62528,
-   "sha256": "f48e623f00a22f8c430b4e1ca9cf74b7a3ec9f79878d50a738cd256ff44a7c4f"
+   "sha256": "7a19d097c387825d25dd0a76324c904526a2109b6f04f89a9bfd3c1982400695"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
