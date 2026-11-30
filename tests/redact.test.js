@@ -52,8 +52,9 @@ test("matchOption: displayed labels are handles; pick numbers are positional; co
   const numeric = { options: [{ label: "2", value: "first" }, { label: "Other", value: "second" }] };
   assert.equal(t3.matchOption(numeric, "2"), "second", "a bare number is the positional pick, not a label");
   assert.equal(t3.matchOption(numeric, "label:2"), "first", "label: keeps a literal numeric label reachable");
-  const collision = { options: [{ label: "sk-proj-" + "A".repeat(24), value: "a" }, { label: "[redacted]", value: "b" }] };
-  assert.equal(t3.matchOption(collision, "[redacted]"), null, "two displayed labels that look the same are ambiguous");
+  const collision = { allowCustomAnswer: true, options: [{ label: "sk-proj-" + "A".repeat(24), value: "a" }, { label: "[redacted]", value: "b" }] };
+  assert.notEqual(t3.matchOption(collision, "[redacted]"), null, "an ambiguity is not the same as no match");
+  assert.throws(() => t3.buildAnswer(collision, "[redacted]", true), /AMBIGUOUS_OPTION/, "the custom-text fallback must not swallow an ambiguity");
 });
 
 test("t3ctl read, pending, queue, status and raw redact a fake thread and keep its ids", async () => {
