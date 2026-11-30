@@ -29,7 +29,17 @@ function ensurePrivateDir(dir) {
   // A per-process staging folder avoids deleting a .part file another t3ctl/t3listen process is still writing.
   const sub = path.join(dir, `.t3tots-private-${process.pid}`);
   if (privateDirs.has(sub)) return sub;
-  fs.mkdirSync(sub, { recursive: true });
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  const ownedByUs = (s) => uid === null || s.uid === uid;
+  let st;
+  try { st = fs.lstatSync(sub); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  if (st && st.isSymbolicLink()) { fs.unlinkSync(sub); st = null; } // never follow or delete through a planted link
+  if (st && !st.isDirectory()) throw new Error(`staging path is not a directory: ${sub}`);
+  if (st && process.platform !== "win32" && !ownedByUs(st)) throw new Error(`staging path is owned by another user: ${sub}`);
+  if (!st) fs.mkdirSync(sub, { recursive: true });
+  st = fs.lstatSync(sub);
+  if (st.isSymbolicLink() || !st.isDirectory() || (process.platform !== "win32" && !ownedByUs(st)))
+    throw new Error(`staging path is not a private directory: ${sub}`);
   for (const f of fs.readdirSync(sub)) { try { fs.rmSync(path.join(sub, f), { recursive: true, force: true }); } catch {} }
   lockDown(sub, 0o700); // the staging folder is empty; no existing file ACL is reset
   privateDirs.add(sub);

@@ -69,6 +69,19 @@ test("Windows icacls failure stops the write before data is published", { skip: 
   } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("a planted staging symlink is removed, not followed", { skip: process.platform === "win32" }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-link-")), target = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-target-"));
+  const sub = path.join(tmp, `.t3tots-private-${process.pid}`);
+  try {
+    fs.writeFileSync(path.join(target, "keep"), "keep");
+    fs.symlinkSync(target, sub, "dir");
+    writePrivate(path.join(tmp, "state.json"), "x");
+    assert.equal(fs.readFileSync(path.join(target, "keep"), "utf8"), "keep", "the link target is untouched");
+    assert.equal(fs.lstatSync(sub).isSymbolicLink(), false, "the planted link was replaced by a real staging folder");
+    assert.equal(fs.readFileSync(path.join(tmp, "state.json"), "utf8"), "x");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(target, { recursive: true, force: true }); }
+});
+
 test("copyPrivate keeps the temporary file private until rename", { skip: process.platform === "win32" }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-copy-")), src = path.join(tmp, "src"), dst = path.join(tmp, "dst");
   let tempMode = -1;
