@@ -37,6 +37,19 @@ test("redact: a sk- inside an ordinary word is not a key", () => {
   }
 });
 
+test("redact: quoted Authorization, prefixed env names and credential-named fields", () => {
+  const basic = "Basic " + "dXNlcjpwYXNz";
+  assert.ok(!r.clean('{"Authorization":"' + basic + '"}').includes("dXNlcjpwYXNz"));
+  assert.match(r.clean('{"Authorization":"' + basic + '"}'), /\[redacted\]/);
+  for (const line of ["DATABASE_PASSWORD=" + "hunter2secret", "AWS_SECRET_ACCESS_KEY=" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD", "MY_API_KEY=" + "abcdefghijklmnop"]) {
+    assert.ok(!r.clean(line).includes(line.split("=")[1]), line); assert.match(r.clean(line), /\[redacted\]/);
+  }
+  const e = { token: "opaque", headers: { Authorization: basic }, password: "hunter2", id: "id-1", threadId: "thread-1" };
+  r.cleanEvent(e);
+  assert.equal(e.token, "[redacted]"); assert.equal(e.headers.Authorization, "[redacted]"); assert.equal(e.password, "[redacted]");
+  assert.equal(e.id, "id-1"); assert.equal(e.threadId, "thread-1");
+});
+
 test("redact: a complete PEM private key is removed whole", () => {
   const pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A".repeat(40) + "\n" + "-----END " + "PRIVATE KEY-----";
   assert.equal(r.clean("before " + pem + " after"), "before [redacted] after");
