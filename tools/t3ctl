@@ -286,16 +286,19 @@ function deliveryOf(p, messageId, activeRunId) {
 const STALL_RE = /\b(waiting (for|on)|wait for|in the background|background (job|task|process|run)|once (it|this|that|they|the \w+) (finish|finishes|complete|completes|is done)|will (check|report|follow up|continue) (back|when|once)|still running|monitor(ing)? (it|the)|i'?ll be notified|polling)\b/i;
 const stallHint = (text) => !!text && STALL_RE.test(String(text));
 // watchSnap/watchDiff: compact per-thread state and the changes worth reporting between two checks.
+// Clean before the length cap. A cap that lands inside a secret leaves a fragment the redactor no longer recognizes.
+const clip = (text, n) => { const s = clean(String(text)); return s.length > n ? s.slice(0, n) : s; };
 function watchSnap(t, p, now = Date.now()) {
   const pend = pendingOf(p || {}); const runs = ((p && p.runs) || []).filter((r) => r.status === "queued");
   const items = (p && p.turnItems) || []; const lastA = (Array.isArray(items) ? items : Object.values(items)).filter((i) => i.type === "assistant_message" && i.text).at(-1);
   const reply = lastA ? String(lastA.text) : ""; const settled = isSettled(t);
   const state = t.activeRunId ? "running" : pend.length ? "waiting" : t.lastErrorClass === "usage_limit" ? "limit" : t.lastError ? "error" : t.hasActionableProposedPlan ? "plan-ready" : /\?\s*[*_`)]*\s*$/.test(reply) ? "asked-you" : "idle";
+  const shown = clean(reply).replace(/\s+/g, " ");
   return { id: t.id, title: t.title, state, settled, updatedAt: t.updatedAt, checkedAt: new Date(now).toISOString(),
-    pending: pend.map((r) => ({ id: r.requestId, kind: r.kind, answerable: r.answerable, ...(r.approval ? { prompt: String(r.approval.prompt || r.approval.requestKind).slice(0, 160), reason: r.approval.reason ? String(r.approval.reason).slice(0, 200) : null } : { question: ((r.questions || [])[0] || {}).question || "" }) })),
+    pending: pend.map((r) => ({ id: r.requestId, kind: r.kind, answerable: r.answerable, ...(r.approval ? { prompt: clip(r.approval.prompt || r.approval.requestKind, 160), reason: r.approval.reason ? clip(r.approval.reason, 200) : null } : { question: ((r.questions || [])[0] || {}).question || "" }) })),
     queued: runs.length, queueHeld: runs.some((r) => r.queueHeld), replyHash: reply ? crypto.createHash("sha256").update(reply).digest("hex").slice(0, 12) : null,
-    reply: reply.replace(/\s+/g, " ").slice(0, 280), resetAt: t.usageLimitResetAt || null,
-    autoResume: !!(t.limitRecovery && t.limitRecovery.runId === t.latestRunId && t.limitRecovery.autoResume), error: t.lastError ? String(t.lastError.message || "error").slice(0, 200) : null };
+    reply: shown.length > 280 ? shown.slice(0, 280) : shown, resetAt: t.usageLimitResetAt || null,
+    autoResume: !!(t.limitRecovery && t.limitRecovery.runId === t.latestRunId && t.limitRecovery.autoResume), error: t.lastError ? clip(t.lastError.message || "error", 200) : null };
 }
 const DONE = new Set(["idle", "asked-you", "plan-ready"]); // states a finished run leaves behind
 function watchDiff(prev, cur, stallMin = 20, now = Date.now()) { // -> [{ kind, text }], plus cur.idleSince / cur.stallReported carried over

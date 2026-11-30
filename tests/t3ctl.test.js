@@ -64,6 +64,18 @@ test("watchDiff: usage limit is reported with the reset time", () => {
   const b = t.watchSnap(th({ status: "failed", lastErrorClass: "usage_limit", lastError: { message: "limit" }, usageLimitResetAt: "2026-01-01T05:00:00Z" }), proj("x"), now + 6e4);
   const ev = t.watchDiff(a, b, 20, now + 6e4); assert.ok(ev.some((e) => e.kind === "limit" && /05:00/.test(e.text)));
 });
+test("watchSnap: a secret is redacted before the length cap can split it", () => {
+  const key = "sk-proj-" + "a".repeat(24);
+  const message = "-".repeat(185) + key;
+  const snap = t.watchSnap(th({ lastError: { message } }), proj("-".repeat(270) + key), Date.now());
+  assert.match(snap.error, /\[redacted\]/); assert.equal(snap.error.includes(key), false);
+  assert.match(snap.reply, /\[redacted\]/); assert.equal(snap.reply.includes(key), false);
+  const prompt = "-".repeat(150) + key;
+  const pending = t.watchSnap(th(), proj("idle", { runtimeRequests: [{ id: "req1", kind: "command", status: "pending", createdAt: "x" }],
+    turnItems: [{ type: "assistant_message", text: "idle" }, { type: "approval_request", requestId: "req1", requestKind: "command", prompt, reason: key }] }), Date.now());
+  assert.equal(pending.pending[0].prompt.includes(key), false); assert.match(pending.pending[0].prompt, /\[redacted\]/);
+  assert.equal(pending.pending[0].reason.includes(key), false); assert.equal(pending.pending[0].reason, "[redacted]");
+});
 
 test("parseEvery and parseWhen", () => {
   assert.equal(t.parseEvery("30m"), 30 * 6e4); assert.throws(() => t.parseEvery("10s"));
