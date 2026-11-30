@@ -11,7 +11,7 @@ test("writePrivate, appendPrivate and copyPrivate keep generated files at 0600",
     writePrivate(state, "one");
     assert.equal(fs.readFileSync(state, "utf8"), "one");
     assert.equal(fs.statSync(state).mode & 0o077, 0, "state is not group/world readable");
-    assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.includes(".part")), [], "no temp file is left");
+    assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.includes(".part") || f.includes(".t3tots-private-")), [], "no temp file or staging folder is left");
     writePrivate(state, "two");
     assert.equal(fs.readFileSync(state, "utf8"), "two");
     appendPrivate(log, "a line\n"); appendPrivate(log, "another\n");
@@ -23,7 +23,7 @@ test("writePrivate, appendPrivate and copyPrivate keep generated files at 0600",
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test("Windows fallback asks icacls again after every atomic replacement", { skip: process.platform !== "win32" }, () => {
+test("Windows locks the containing folder once, before replacements", { skip: process.platform !== "win32" }, () => {
   const cp = require("child_process"), real = cp.execFileSync, calls = [];
   cp.execFileSync = (file, args) => { calls.push([file, args]); return Buffer.from(""); };
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-")), state = path.join(tmp, "state.json");
@@ -31,7 +31,7 @@ test("Windows fallback asks icacls again after every atomic replacement", { skip
     writePrivate(state, "x"); writePrivate(state, "y");
     assert.equal(calls[0][0], "icacls"); assert.ok(calls[0][1].includes("/reset"), "explicit other-user ACEs are dropped");
     assert.ok(calls[1][1].includes("/inheritance:r")); assert.ok(calls[1][1].some((a) => /^\/grant:r$/.test(a)));
-    assert.equal(calls.filter((c) => c[0] === "icacls").length, 4, "each replacement resets and restricts its own ACL");
+    assert.equal(calls.filter((c) => c[0] === "icacls").length, 2, "the private folder is locked once; new files inherit it");
   } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
@@ -46,7 +46,7 @@ test("Windows writes data only after the temporary ACL is restricted", { skip: p
   };
   try {
     writePrivate(file, "secret");
-    assert.equal(aclCallsAtWrite, 2, "the empty temp file is reset and restricted before its bytes are written");
+    assert.equal(aclCallsAtWrite, 2, "the containing folder is reset and restricted before the file is created");
   } finally { cp.execFileSync = realExec; fs.writeFileSync = realWrite; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

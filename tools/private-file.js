@@ -1,10 +1,11 @@
 // private-file.js - write generated T3 Tots data so another local user cannot read it.
-// POSIX: mode 0600. Windows: remove inherited ACLs and grant only the current user. Writes are atomic.
+// POSIX: 0700 for the containing folder, 0600 for files. Windows: reset inherited ACLs and grant only the current user.
+// A file is created inside an already-private folder, so it is never readable at its temporary pathname.
 "use strict";
-const fs = require("fs"), cp = require("child_process");
+const fs = require("fs"), path = require("path"), crypto = require("crypto"), cp = require("child_process");
 
 const BUFFER = new Int32Array(new SharedArrayBuffer(4)), BUSY = new Set(["EBUSY", "EPERM", "EACCES"]);
-const secured = new Set();
+const privateDirs = new Set(), secured = new Set();
 
 function rename(tmp, file) {
   for (let i = 0; ; i++) {
@@ -16,27 +17,30 @@ function rename(tmp, file) {
   }
 }
 
-function lockDown(file) {
-  if (process.platform !== "win32") { fs.chmodSync(file, 0o600); return; }
+function lockDown(dir, mode = 0o600) {
+  if (process.platform !== "win32") { fs.chmodSync(dir, mode); return; }
   try {
-    cp.execFileSync("icacls", [file, "/reset"], { stdio: "ignore" }); // drop explicit ACEs for other principals too
-    cp.execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" });
+    cp.execFileSync("icacls", [dir, "/reset"], { stdio: "ignore" }); // drop explicit ACEs for other principals too
+    cp.execFileSync("icacls", [dir, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" });
   } catch (e) { throw new Error(`couldn't restrict generated file permissions (icacls): ${e.message}`); }
 }
 
-function secure(file) {
-  if (secured.has(file)) return;
-  lockDown(file);
-  secured.add(file);
+function ensurePrivateDir(dir) {
+  const sub = path.join(dir, ".t3tots-private"); // locking the parent would also change the ACL of unrelated files
+  if (privateDirs.has(sub)) return sub;
+  fs.mkdirSync(sub, { recursive: true });
+  for (const f of fs.readdirSync(sub)) { try { fs.rmSync(path.join(sub, f), { recursive: true, force: true }); } catch {} }
+  lockDown(sub, 0o700); // the staging folder is empty; no existing file ACL is reset
+  privateDirs.add(sub);
+  return sub;
 }
 
 function writePrivate(file, data, mode = 0o600) {
-  const tmp = `${file}.${process.pid}.part`;
+  const dir = ensurePrivateDir(path.dirname(file)), tmp = path.join(dir, `.t3tots-${crypto.randomUUID()}.part`);
   let fd;
   try {
-    try { fs.rmSync(tmp, { force: true }); } catch {}
-    fd = fs.openSync(tmp, "wx", mode); // create empty, restrict, then write through the private descriptor
-    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp);
+    fd = fs.openSync(tmp, "wx", mode); // the staging folder is already private before this file exists
+    if (process.platform !== "win32") fs.chmodSync(tmp, mode);
     fs.writeFileSync(fd, data);
     fs.closeSync(fd); fd = undefined;
     rename(tmp, file);
@@ -45,28 +49,24 @@ function writePrivate(file, data, mode = 0o600) {
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw e;
   }
-  secured.delete(file); // every rename installs a new file, so its ACL must be checked again
-  secured.add(file); // the temporary file was already restricted, and rename keeps its mode/ACL
+  secured.add(file);
   return file;
 }
 
 function appendPrivate(file, data, mode = 0o600) {
-  const existed = fs.existsSync(file);
-  fs.closeSync(fs.openSync(file, "a", mode));
-  if (!existed) secured.delete(file);
-  secure(file);
-  fs.appendFileSync(file, data);
+  if (secured.has(file)) { fs.appendFileSync(file, data); return file; }
+  const old = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+  writePrivate(file, Buffer.concat([old, Buffer.from(data)]), mode); // never reset an existing file's ACL
   return file;
 }
 
 function copyPrivate(src, dst, mode = 0o600) {
-  const tmp = `${dst}.${process.pid}.part`;
-  try { fs.rmSync(tmp, { force: true }); } catch {}
+  const dir = ensurePrivateDir(path.dirname(dst)), tmp = path.join(dir, `.t3tots-${crypto.randomUUID()}.part`);
   let input, output;
   try {
     input = fs.openSync(src, "r");
-    output = fs.openSync(tmp, "wx", mode); // the temporary file is 0600 (or ACL-locked) before any bytes arrive
-    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp);
+    output = fs.openSync(tmp, "wx", mode); // the folder is already private before this file exists
+    if (process.platform !== "win32") fs.chmodSync(tmp, mode);
     const buf = Buffer.allocUnsafe(1024 * 1024); // copy through this private descriptor, never through the source file mode
     for (;;) {
       const n = fs.readSync(input, buf, 0, buf.length, null); if (!n) break;
@@ -80,8 +80,7 @@ function copyPrivate(src, dst, mode = 0o600) {
     try { if (output !== undefined) fs.closeSync(output); } catch {}
   }
   rename(tmp, dst);
-  secured.delete(dst);
-  secured.add(dst); // the temporary file was already restricted, and rename keeps its mode/ACL
+  secured.add(dst);
   return dst;
 }
 
