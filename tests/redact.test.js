@@ -44,9 +44,13 @@ test("redact: quoted Authorization, prefixed env names and credential-named fiel
   for (const line of ["DATABASE_PASSWORD=" + "hunter2secret", "AWS_SECRET_ACCESS_KEY=" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD", "MY_API_KEY=" + "abcdefghijklmnop"]) {
     assert.ok(!r.clean(line).includes(line.split("=")[1]), line); assert.match(r.clean(line), /\[redacted\]/);
   }
-  const e = { token: "opaque", headers: { Authorization: basic }, password: "hunter2", id: "id-1", threadId: "thread-1" };
+  for (const line of ["PASSWORD=hello\\ world command", "PASSWORD=\"hello\"'world' command", "Authorization: Basic dToxMjM0"]) {
+    assert.match(r.clean(line), /^\[redacted\]/, line); assert.ok(!r.clean(line).includes("world"), line);
+  }
+  const e = { token: "opaque", access_token: "opaque", DATABASE_PASSWORD: "opaque", headers: { Authorization: basic }, password: "hunter2", id: "id-1", threadId: "thread-1" };
   r.cleanEvent(e);
-  assert.equal(e.token, "[redacted]"); assert.equal(e.headers.Authorization, "[redacted]"); assert.equal(e.password, "[redacted]");
+  assert.equal(e.token, "[redacted]"); assert.equal(e.access_token, "[redacted]"); assert.equal(e.DATABASE_PASSWORD, "[redacted]");
+  assert.equal(e.headers.Authorization, "[redacted]"); assert.equal(e.password, "[redacted]");
   assert.equal(e.id, "id-1"); assert.equal(e.threadId, "thread-1");
 });
 
