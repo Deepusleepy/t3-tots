@@ -29,11 +29,25 @@ test("Windows fallback asks icacls again after every atomic replacement", { skip
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-")), state = path.join(tmp, "state.json");
   try {
     writePrivate(state, "x"); writePrivate(state, "y");
-    assert.equal(calls[0][0], "icacls");
-    assert.ok(calls[0][1].includes("/inheritance:r"));
-    assert.ok(calls[0][1].some((a) => /^\/grant:r$/.test(a)));
-    assert.equal(calls.filter((c) => c[0] === "icacls").length, 2, "the second rename needs its own ACL check");
+    assert.equal(calls[0][0], "icacls"); assert.ok(calls[0][1].includes("/reset"), "explicit other-user ACEs are dropped");
+    assert.ok(calls[1][1].includes("/inheritance:r")); assert.ok(calls[1][1].some((a) => /^\/grant:r$/.test(a)));
+    assert.equal(calls.filter((c) => c[0] === "icacls").length, 4, "each replacement resets and restricts its own ACL");
   } finally { cp.execFileSync = real; fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("Windows writes data only after the temporary ACL is restricted", { skip: process.platform !== "win32" }, () => {
+  const cp = require("child_process"), realExec = cp.execFileSync, realWrite = fs.writeFileSync, calls = [];
+  cp.execFileSync = (file, args) => { calls.push([file, args]); return Buffer.from(""); };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3private-order-")), file = path.join(tmp, "state.json");
+  let aclCallsAtWrite = -1;
+  fs.writeFileSync = (target, data, ...rest) => {
+    if (typeof target === "number") aclCallsAtWrite = calls.length;
+    return realWrite(target, data, ...rest);
+  };
+  try {
+    writePrivate(file, "secret");
+    assert.equal(aclCallsAtWrite, 2, "the empty temp file is reset and restricted before its bytes are written");
+  } finally { cp.execFileSync = realExec; fs.writeFileSync = realWrite; fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test("Windows icacls failure stops the write before data is published", { skip: process.platform !== "win32" }, () => {

@@ -18,8 +18,10 @@ function rename(tmp, file) {
 
 function lockDown(file) {
   if (process.platform !== "win32") { fs.chmodSync(file, 0o600); return; }
-  try { cp.execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" }); }
-  catch (e) { throw new Error(`couldn't restrict generated file permissions (icacls): ${e.message}`); }
+  try {
+    cp.execFileSync("icacls", [file, "/reset"], { stdio: "ignore" }); // drop explicit ACEs for other principals too
+    cp.execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" });
+  } catch (e) { throw new Error(`couldn't restrict generated file permissions (icacls): ${e.message}`); }
 }
 
 function secure(file) {
@@ -30,12 +32,16 @@ function secure(file) {
 
 function writePrivate(file, data, mode = 0o600) {
   const tmp = `${file}.${process.pid}.part`;
+  let fd;
   try {
     try { fs.rmSync(tmp, { force: true }); } catch {}
-    fs.writeFileSync(tmp, data, { mode });
-    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp); // restrict before publishing
+    fd = fs.openSync(tmp, "wx", mode); // create empty, restrict, then write through the private descriptor
+    if (process.platform !== "win32") fs.chmodSync(tmp, mode); else lockDown(tmp);
+    fs.writeFileSync(fd, data);
+    fs.closeSync(fd); fd = undefined;
     rename(tmp, file);
   } catch (e) {
+    try { if (fd !== undefined) fs.closeSync(fd); } catch {}
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw e;
   }
