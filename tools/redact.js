@@ -3,7 +3,7 @@
 "use strict";
 const os = require("os");
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
-const RED = new RegExp(`((?<![A-Za-z0-9])(?:${SECRET_KEYS})|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|["']?authorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}["']?|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
+const RED = new RegExp(`((?<![A-Za-z0-9])(?:${SECRET_KEYS})|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_-])*(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:(?:"(?:[^"\\\\\\n]|\\\\.)*"|'(?:[^'\\\\\\n]|\\\\.)*'|\\\\.|[^\\s"'\\\\])+)|["']?authorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{4,}["']?|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
 const HOME = os.homedir();
 const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 
@@ -20,7 +20,7 @@ function clean(text) {
   return HOME && HOME.length > 1 ? s.split(HOME).join("~") : s;
 }
 
-const CREDENTIAL_KEY = /^(?:authorization|tokens?|secrets?|passwds?|passwords?|(?:[A-Za-z0-9]+[_-])*(?:api|secret|access|private|client)[_-]?(?:key|secret)s?)$/i;
+const CREDENTIAL_KEY = /^(?:(?:[A-Za-z0-9]+[_-])*(?:authorization|tokens?|secrets?|passwds?|passwords?|(?:api|secret|access|private|client)[_-]?(?:key|secret)s?))$/i;
 
 // Every text field of a projection, question, approval or event is cleaned. Key names that end in "id" are kept as
 // they are, so a caller can still address the thread or request after reading a redacted payload. A credential-named
