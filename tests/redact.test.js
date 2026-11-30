@@ -44,9 +44,11 @@ test("redact: quoted Authorization, prefixed env names and credential-named fiel
   for (const line of ["DATABASE_PASSWORD=" + "hunter2secret", "AWS_SECRET_ACCESS_KEY=" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD", "MY_API_KEY=" + "abcdefghijklmnop"]) {
     assert.ok(!r.clean(line).includes(line.split("=")[1]), line); assert.match(r.clean(line), /\[redacted\]/);
   }
-  for (const line of ["PASSWORD=hello\\ world command", "PASSWORD=\"hello\"'world' command", "Authorization: Basic dToxMjM0"]) {
+  for (const line of ["PASSWORD=hello\\ world command", "PASSWORD=\"hello\"'world' command", "Authorization: Basic dToxMjM0", 'PASSWORD="line1\nline2" command']) {
     assert.match(r.clean(line), /^\[redacted\]/, line); assert.ok(!r.clean(line).includes("world"), line);
   }
+  assert.equal(r.clean("DATABASE_URL=postgres://alice:s3cret@db/app"), "DATABASE_URL=postgres://[redacted]@db/app");
+  assert.match(r.clean('{"password":"secret","message":"connection refused"}'), /connection refused/);
   const e = { token: "opaque", access_token: "opaque", DATABASE_PASSWORD: "opaque", headers: { Authorization: basic }, password: "hunter2", id: "id-1", threadId: "thread-1" };
   r.cleanEvent(e);
   assert.equal(e.token, "[redacted]"); assert.equal(e.access_token, "[redacted]"); assert.equal(e.DATABASE_PASSWORD, "[redacted]");
