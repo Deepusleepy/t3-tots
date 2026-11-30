@@ -26,12 +26,14 @@ function lockDown(dir, mode = 0o600) {
 }
 
 function ensurePrivateDir(dir) {
-  const sub = path.join(dir, ".t3tots-private"); // locking the parent would also change the ACL of unrelated files
+  // A per-process staging folder avoids deleting a .part file another t3ctl/t3listen process is still writing.
+  const sub = path.join(dir, `.t3tots-private-${process.pid}`);
   if (privateDirs.has(sub)) return sub;
   fs.mkdirSync(sub, { recursive: true });
   for (const f of fs.readdirSync(sub)) { try { fs.rmSync(path.join(sub, f), { recursive: true, force: true }); } catch {} }
   lockDown(sub, 0o700); // the staging folder is empty; no existing file ACL is reset
   privateDirs.add(sub);
+  process.once("exit", () => { try { fs.rmSync(sub, { recursive: true, force: true }); } catch {} });
   return sub;
 }
 
@@ -54,9 +56,13 @@ function writePrivate(file, data, mode = 0o600) {
 }
 
 function appendPrivate(file, data, mode = 0o600) {
-  if (secured.has(file)) { fs.appendFileSync(file, data); return file; }
-  const old = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
-  writePrivate(file, Buffer.concat([old, Buffer.from(data)]), mode); // never reset an existing file's ACL
+  if (!fs.existsSync(file)) { writePrivate(file, data, mode); return file; } // rotation recreated the log: use private staging
+  if (!secured.has(file)) {
+    const old = fs.readFileSync(file);
+    writePrivate(file, Buffer.concat([old, Buffer.from(data)]), mode); // never reset an existing file's ACL
+    return file;
+  }
+  fs.appendFileSync(file, data, { mode }); // mode applies only if the file disappeared since the check
   return file;
 }
 

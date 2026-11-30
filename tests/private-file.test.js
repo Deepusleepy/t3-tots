@@ -11,12 +11,17 @@ test("writePrivate, appendPrivate and copyPrivate keep generated files at 0600",
     writePrivate(state, "one");
     assert.equal(fs.readFileSync(state, "utf8"), "one");
     assert.equal(fs.statSync(state).mode & 0o077, 0, "state is not group/world readable");
-    assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.includes(".part") || f.includes(".t3tots-private-")), [], "no temp file or staging folder is left");
+    assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.includes(".part")), [], "no temp file is left");
+    const staging = fs.readdirSync(tmp).filter((f) => f.startsWith(".t3tots-private-"));
+    assert.equal(staging.length, 1); assert.equal(fs.statSync(path.join(tmp, staging[0])).mode & 0o077, 0, "the staging folder is private");
     writePrivate(state, "two");
     assert.equal(fs.readFileSync(state, "utf8"), "two");
     appendPrivate(log, "a line\n"); appendPrivate(log, "another\n");
     assert.equal(fs.readFileSync(log, "utf8"), "a line\nanother\n");
     assert.equal(fs.statSync(log).mode & 0o077, 0);
+    fs.unlinkSync(log); appendPrivate(log, "after rotation\n");
+    assert.equal(fs.readFileSync(log, "utf8"), "after rotation\n");
+    assert.equal(fs.statSync(log).mode & 0o077, 0, "a recreated log is private too");
     writePrivate(copied, "source"); copyPrivate(state, copied);
     assert.equal(fs.readFileSync(copied, "utf8"), "two");
     assert.equal(fs.statSync(copied).mode & 0o077, 0);
