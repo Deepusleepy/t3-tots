@@ -37,11 +37,25 @@
    "purpose": "shared thread lookup for t3ctl and t3listen"
   },
   {
+   "path": "tools/redact.js",
+   "dest": "redact.js",
+   "kind": "tool",
+   "bytes": 2867,
+   "sha256": "9ffc81743d00a35f3d8be22c3adb4b96aa1bb8660f8a3052fd226fb1946eb142",
+   "targets": [
+    "macos",
+    "linux",
+    "windows",
+    "box"
+   ],
+   "purpose": "shared output redaction for t3ctl"
+  },
+  {
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 83119,
-   "sha256": "a72400871c4ed86aece4712db083d9d01406248d87d48fd9785cf9047fc0028d",
+   "bytes": 85557,
+   "sha256": "6f6f40df8a0819eeb703d3d122f2eeedda81c897f945994e07d00fbd5c2bcb0b",
    "targets": [
     "macos",
     "linux",
@@ -277,8 +291,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 62394,
-   "sha256": "ff9bc83783f721ef97ee700264fdcb969433c4f045e6a492a049745810fa11b2"
+   "bytes": 62510,
+   "sha256": "296cefa515684c065722aa03c95d7e63b537f8f3c5cfd1c23c60e47aa56c05f8"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -368,8 +382,8 @@
    "path": "skills/t3-tots-rules/SKILL.md",
    "dest": "t3-tots-rules/SKILL.md",
    "kind": "skill",
-   "bytes": 21745,
-   "sha256": "4fc4d459cb9229ac799f79ee257a8dead809be5c3fea6ba5a074439cb22d2269"
+   "bytes": 21781,
+   "sha256": "c9fe01cabc41029d0b412766300fb5fbc3a486d8ff5b3d4260e3355ac3ac702f"
   },
   {
    "path": "skills/t3-update/SKILL.md",
@@ -389,8 +403,8 @@
    "path": "skills/t3-waiting/SKILL.md",
    "dest": "t3-waiting/SKILL.md",
    "kind": "skill",
-   "bytes": 4530,
-   "sha256": "93974fed8df76c34596b1e05cd932f1ac2b3ce3814f3f5324c01eef117a7e1fd"
+   "bytes": 4642,
+   "sha256": "ee0453396c9e01bc53b2ad7231721b13780f7ccb9ac0231fed1dd78087be7cbc"
   },
   {
    "path": "skills/t3-watch/SKILL.md",
