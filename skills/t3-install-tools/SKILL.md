@@ -53,7 +53,7 @@ REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.1"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023"],
  "tools/thread-match.js": ["thread-match.js", "4127b89c1a4235c970e02bf450d227402ed4bf6d98b927e148463c1352918113"],
- "tools/redact.js": ["redact.js", "d4483998b211c6a5c23b635aac6ac07547641f3b557441e1bcc77b6557269b8e"],
+ "tools/redact.js": ["redact.js", "66b87faa899110cca7716da33dc8a54b0ba04748f1995ba5ae8c2d12ab25bef3"],
  "tools/t3ctl": ["t3ctl", "a4fb4e538b7bc7b01575f41640e96c72236cf3c07f81e621e6449f70142104a5"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
  "tools/t3listen": ["t3listen", "0f1ca1c6f0266b950a451b5bf8120a1e1d969375584c8c804e70c203c5aef2e8"],
