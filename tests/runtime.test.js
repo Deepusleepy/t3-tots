@@ -61,6 +61,9 @@ test("autostart keeps an explicit T3_ALLOW_REMOTE opt-in, and only the value 1",
     process.env.T3_ALLOW_REMOTE = "0";
     assert.equal(t3listen.autostartEnv().T3_ALLOW_REMOTE, undefined);
   } finally { if (old === undefined) delete process.env.T3_ALLOW_REMOTE; else process.env.T3_ALLOW_REMOTE = old; }
+  assert.deepEqual(t3listen.installArgs("/tools/t3listen", [], { T3_ALLOW_REMOTE: "1" }), ["/tools/t3listen", "run", "--log", "--allow-remote"]);
+  assert.deepEqual(t3listen.installArgs("/tools/t3listen", ["--approvals"], {}), ["/tools/t3listen", "run", "--log", "--approvals"]);
+  assert.deepEqual(t3listen.installArgs("/tools/t3listen", [], { T3_ALLOW_REMOTE: "yes" }), ["/tools/t3listen", "run", "--log"]);
 });
 
 test("t3listen refuses a non-loopback runtime host before opening a socket", async (t) => {
@@ -74,5 +77,7 @@ test("t3listen refuses a non-loopback runtime host before opening a socket", asy
   try {
     const r = await run(tmp, "t3listen", ["preview-finish", "--dry-run", "--thread", "thread-1"]);
     assert.equal(r.code, 1, r.out); assert.match(r.out, /T3_REMOTE_HOST/); assert.equal(hits, 0, "no socket was opened");
+    const saved = await run(tmp, "t3listen", ["preview-finish", "--dry-run", "--thread", "thread-1", "--allow-remote"]);
+    assert.doesNotMatch(saved.out, /T3_REMOTE_HOST/, "the flag saved in the login command passes validation without the environment");
   } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
