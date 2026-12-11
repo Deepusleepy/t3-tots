@@ -44,7 +44,7 @@ _KEY_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|clie
 _TOK_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?"
 _QUOTED = r'''"(?:[^"\\\r\n]|\\[^\r\n])*["\\]?|'(?:[^'\\\r\n]|\\[^\r\n])*['\\]?'''
 _VAL = r"(?:" + _QUOTED + r"|\S{4,})"
-_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$)))\S{4,})"
+_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$|,\"[^\"\r\n]*\":)))\S{4,})"
 _QUOTE = "\"'"
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.I)
 RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{1,16}[_-])?|(?<=%[0-9a-f]{2}))eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9_])(?:" + _KEY_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _VAL + r"|(?<![A-Za-z0-9_])(?:" + _TOK_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _TOK_VAL + r"|[" + _QUOTE + r"]?\bauthorization[" + _QUOTE + r"]?\s*[:=]\s*(?:" + _QUOTED + r"|[^\r\n,}]+)|(?<=://)[^/\s@?#]+(?=@)|\bbearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)
@@ -520,12 +520,18 @@ def usage():
     caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=_cache_ver)  # v5 > v4 > unversioned
     if not caches: print("NO_USAGE_CACHE in", tilde(D), "- open T3's Usage view once so it builds the cache."); sys.exit(0)
     src = caches[-1]
-    with open(src, encoding="utf-8") as f: u = json.load(f)
+    try:
+        with open(src, encoding="utf-8") as f: u = json.load(f)
+    except (OSError, ValueError):
+        u = None
+    if not isinstance(u, dict) or not isinstance(u.get("files"), dict) or not isinstance(u.get("models", []), list):
+        print("NO_USAGE_CACHE: unreadable cache. Open T3's Usage view to refresh it.")
+        sys.exit(1)
     try:
         with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
     print("cache updated", loc(dt.datetime.fromtimestamp(os.path.getmtime(src), dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
-    models = [m if isinstance(m, str) else str(i) for i, m in enumerate(u.get("models") or [])]
+    models = [m if isinstance(m, str) else str(i) for i, m in enumerate(u.get("models", []))]
     cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"
@@ -537,7 +543,7 @@ def usage():
     models_len = len(models)
     malformed = 0
     day_cache = {}
-    for f in u.get("files", {}).values():
+    for f in u["files"].values():
         if not isinstance(f, dict) or not isinstance(f.get("p", "?"), str):
             malformed += 1
             continue

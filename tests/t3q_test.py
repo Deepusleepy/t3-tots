@@ -296,6 +296,17 @@ class T3qTest(unittest.TestCase):
         self.assertRegex(out, r"ESTIMATES: 8\.0M tokens .* \$8\.25")
         self.assertRegex(out, r"m: 8\.0M tok \S+ \$8\.25")
 
+    def test_unreadable_usage_cache_requests_refresh_instead_of_reporting_zero(self):
+        make_db(self.dir)
+        for data in ('{"files":null}', '{"files":{},"models":42}', '[]', '{"files":'):
+            with self.subTest(data=data):
+                with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f:
+                    f.write(data)
+                out, code = run(self.dir, "usage", rc=True)
+                self.assertEqual(code, 1)
+                self.assertIn("NO_USAGE_CACHE", out)
+                self.assertNotIn("ESTIMATES", out)
+
     def test_usage_skips_malformed_records_before_deduplication(self):
         make_db(self.dir)
         now = int(dt.datetime.now().timestamp() * 1000)

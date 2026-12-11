@@ -5,6 +5,7 @@
   ["api_key=foo'",20,""],
   ["token=abcd,",10,""],
   ["token=1234,",10,""],
+  ["token=1234,\"",10,""],
   ["accessToken=\"",9000,"\""],
   ["client_secret='",20000,""],
   ["password=\"",12,"\\"],

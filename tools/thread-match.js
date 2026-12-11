@@ -168,7 +168,7 @@ const KEY_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|acces
 const TOK_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?`;
 const QUOTED_VAL = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*["\\]?|'(?:[^'\\\r\n]|\\[^\r\n])*['\\]?`;
 const VAL = String.raw`(?:${QUOTED_VAL}|\S{4,})`;
-const TOK_VAL = String.raw`(?:${QUOTED_VAL}|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$)))\S{4,})`;
+const TOK_VAL = String.raw`(?:${QUOTED_VAL}|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$|,"[^"\r\n]*":)))\S{4,})`;
 const RED = new RegExp(`(?<![A-Za-z0-9])(?:${SECRET_KEYS})|(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{1,16}[_-])?|(?<=%[0-9A-Fa-f]{2}))eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]{1,}|(?<![A-Za-z0-9_])(?:${KEY_NAME})["']?\\s*[:=]\\s*${VAL}|(?<![A-Za-z0-9_])(?:${TOK_NAME})["']?\\s*[:=]\\s*${TOK_VAL}|["']?\\bauthorization["']?\\s*[:=]\\s*(?:${QUOTED_VAL}|[^\\r\\n,}]+)|(?<=://)[^/\\s@?#]+(?=@)|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,}`, "gi");
 const COUNT_TOKEN_KEY = /^(?:(?:max|min|input|output|prompt|completion|cached|cache[_-](?:read|write|creation)|total|context|reasoning|thought)[_-]){1,4}tokens?$/i;
 const CRED_KEY = /^(?:(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:authorization|tokens?|secrets?|passwds?|passwords?|(?:api|secret|access|private|client)[_-]?(?:key|secret)s?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token))$/i;

@@ -30,6 +30,8 @@ test("redact: hides keys, PEM blocks, JWTs, auth headers, URL userinfo, and snak
 });
 
 test("redact: preserves ordinary identifiers containing sk-, numeric token counts, and plain prose", () => {
+  const usage = '{"usage":{"input_tokens":1234,"output_tokens":5678},"done":true}';
+  assert.equal(tm.clean(usage), usage);
   for (const plain of ["task" + "-scheduler-retry-backoff-logic", "risk" + "-assessment-for-payments-v2", "author.md", "thread:project:1234567890", "max_tokens: 4096.", "input_tokens: 12000", "tokens: 1234 used", "maxTokens=4096", "src/keyJsonParserUtilities.test.js", "HoneyJarControllerService.ts"]) {
     assert.equal(tm.redact(plain), plain);
   }
