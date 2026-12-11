@@ -449,9 +449,46 @@ class SkillSync(unittest.TestCase):
         first = lines[i][len("description:"):].strip()
         return " ".join(([] if first in (">-", ">", "|", "|-") else [first.strip("'\"")]) + [l.strip() for l in lines[i + 1:] if l.startswith(" ")])
 
+    def _inprocess(self, *a, input_bytes=b"", env=None):
+        # Run the fetcher (dispatch under main()) in-process with the same argv/env/stdin/stdout semantics as the
+        # subprocess form: this class made ~100 interpreter spawns at ~0.3-0.7s each (suite was ~85s, mostly startup;
+        # cProfile showed imports at 0.21s of a 0.25s invocation). SystemExit maps back to (returncode, stderr) the way
+        # the interpreter would print it: string exits go to stderr with code 1, int exits are bare codes.
+        import io, contextlib
+        if not hasattr(self, "_code"):
+            code = re.sub(r'PIN = "[^"]*"', f'PIN = "{MANIFEST["version"]}"', FETCHER, count=1)
+            pins = ",\n".join(f' "{f["path"]}": ["{f["dest"]}", "{f["sha256"]}"]' for f in TOOLS)
+            code = re.sub(r"PINNED = \{.*?\n\}", lambda _: "PINNED = {\n" + pins + "\n}", code, count=1, flags=re.S)
+            self._code = compile(code, "t3tots_fetch.py", "exec")
+        keys = ("T3TOTS_DST", "T3TOTS_LIVE_SKILLS", "T3TOTS_SKILL_SYNC", "T3TOTS_RAW_BASE")
+        saved = {k: os.environ.get(k) for k in keys}
+        for k, v in (env or {}).items(): os.environ[k] = str(v)
+        old_argv, old_stdin = sys.argv, sys.stdin
+        sys.argv = ["t3tots_fetch.py", *a]
+        class _Stdin:
+            def __init__(self, b): self.buffer = io.BytesIO(b)
+        sys.stdin = _Stdin(input_bytes)
+        raw_out = io.BytesIO(); out = io.TextIOWrapper(raw_out, encoding="utf-8", line_buffering=True); code = 0  # a real buffered stdout: sign writes to sys.stdout.buffer directly
+        try:
+            with contextlib.redirect_stdout(out):
+                ns = {"__name__": "t3tots_fetch_inprocess"}
+                exec(self._code, ns)
+                try: ns["main"]()
+                except SystemExit as e: code = e.code
+            out.flush()
+        finally:
+            sys.argv, sys.stdin = old_argv, old_stdin
+            for k, v in saved.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
+        r = type("R", (), {})()
+        r.returncode = code if isinstance(code, int) else (0 if code is None else 1)
+        r.stdout = raw_out.getvalue().decode("utf-8", "replace"); r.stderr = "" if isinstance(code, int) or code is None else str(code) + "\n"
+        return r
+
     def sign(self, sid, body, *how):  # what a template build does: seal a short copy with the real command
-        r = subprocess.run([sys.executable, str(self.f), "sign", sid, *(how or ("--description", self.desc(sid)))], input=body.encode("utf-8"), capture_output=True)
-        self.assertEqual(r.returncode, 0, r.stderr.decode()); return r.stdout.decode("utf-8").replace("\r\n", "\n")
+        r = self._inprocess("sign", sid, *(how or ("--description", self.desc(sid))), input_bytes=body.encode("utf-8"))
+        self.assertEqual(r.returncode, 0, r.stderr); return r.stdout.replace("\r\n", "\n")
 
     def header(self, sid, body, desc=None):
         return f"---\nname: {sid}\ndescription: {desc or self.desc(sid)}\n---\n{body}"
@@ -465,8 +502,8 @@ class SkillSync(unittest.TestCase):
         (self.live / n / "SKILL.md").write_bytes(t.encode("utf-8"))
 
     def fetch(self, *a):
-        env = {"T3TOTS_LIVE_SKILLS": str(self.live), "T3TOTS_SKILL_SYNC": str(self.sync)}
-        return run(self.f, *a, dst=self.tmp / "box", env=env)
+        env = {"T3TOTS_LIVE_SKILLS": str(self.live), "T3TOTS_SKILL_SYNC": str(self.sync), "T3TOTS_DST": str(self.tmp / "box")}
+        return self._inprocess(*a, env=env)
 
     def skills(self, *a, tag=None, src=None):
         return self.fetch("skills", tag or self.ver, "--from", str(src or ROOT), "--base", self.OLD, "--base-from", str(self.rels), *a)

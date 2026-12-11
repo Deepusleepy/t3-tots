@@ -393,80 +393,81 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
             "yours_kept": sorted(s for s, v in st.items() if v.startswith("yours")), "backups": back.as_posix() if back else None, "not_in_release_ask_default_keep": gone}, indent=1), "utf-8")
         print(f"OK skills {tag}: {len(todo)} prepared in {out} (apply in PLAN.json order, t3-install-tools last)" + (f"; {len(ask)} to ask the owner about (ask_the_owner in PLAN.json)" if ask else "") + (f"; live copies backed up in {back}" if back else ""))
     if state: save_state({s: r for s, r in state.items() if s in live})
-cmd = args[0] if args else "box"
-if cmd == "box":
-    vt = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])
-    cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else ""
-    # An update installs the new tools first and this script last. Until it is replaced (for example while the owner still
-    # has to answer about their edit of t3-install-tools), it must not put its own older release back.
-    if cur and vt(cur) > vt(PIN): print(f"OK box tools are {cur}, newer than this script's pin {PIN}: left as they are. This script is replaced when t3-install-tools is updated.")
-    else: install_box(PIN, fetch(PIN, "manifest.json"))
-elif cmd == "check":
-    rel = latest(); tag = rel["tag_name"]
-    cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else "none"
-    print(f"installed {cur} | latest {tag} ({rel.get('published_at', '')[:10]})")
-    if tag != cur:
-        old = {f["dest"]: f["sha256"] for f in files("box")[1][:-1]} if (DST / "manifest.json").exists() else {}
-        new = {f["dest"]: f["sha256"] for f in tools(json.loads(get(raw(tag, "manifest.json"))))}
-        for p in sorted(set(old) | set(new)):
-            if old.get(p) != new.get(p): print("new:" if p not in old else "removed:" if p not in new else "changed:", p)
-        print("release notes:\n" + (rel.get("body") or "(none)"))
-    skills(tag)
-elif cmd == "update":
-    need_args(args, 2, "update <tag>"); tag = args[1]; install_box(tag, fetch(tag, "manifest.json"))
-elif cmd == "skills":
-    show = pop_flag(args, "--diff")
-    w = "--write" in args
-    if w: args.remove("--write")
-    ph = "--placeholders" in args
-    if ph: args.remove("--placeholders")
-    base = pop_flag(args, "--base")
-    _bsrc = pop_flag(args, "--base-from"); bsrc = pathlib.Path(_bsrc).expanduser() if _bsrc is not None else None
-    skills(args[1] if len(args) > 1 else latest()["tag_name"], w, show, ph, base, bsrc)
-elif cmd == "sign":  # for whoever builds a bot template: seal the short copy of skill ID read from stdin, print the sealed body
-    desc = pop_flag(args, "--description")
-    need_args(args, 2, "sign ID [--description TEXT] < body")
-    text = sys.stdin.buffer.read().decode("utf-8")
-    n, d, body = front(text) if text.startswith("---") else ("", "", text)
-    if desc is None and not text.startswith("---"): sys.exit("USAGE: sign ID --description TEXT < body, or sign ID < a whole SKILL.md with its header")
-    sys.stdout.buffer.write((seal(args[1], d if desc is None else desc, body) + "\n").encode("utf-8"))
-elif cmd == "recheck":  # right before applying a plan: was any live skill changed since the plan was made?
-    need_args(args, 2, "recheck DIR [ID...]")
-    out = pathlib.Path(args[1]); plan = json.loads((out / "PLAN.json").read_text("utf-8")); only = set(args[2:]); moved = []
-    for e in plan["apply_in_order"] + plan["ask_the_owner"]:
-        f = LIVE / e["id"] / "SKILL.md"
-        if (only and e["id"] not in only) or "live" not in e: continue
-        if not f.is_file() or digest(e["id"], norm(skill_text(f))) != e["live"]: moved.append(f)
-    if not moved: print(f"OK nothing changed since this plan was made ({out})"); sys.exit(0)
-    back = backup(plan["tag"], [f for f in moved if f.is_file()])
-    print("CHANGED " + " ".join(f.parent.name for f in moved) + ": edited since this plan was made. Don't apply " + ("it" if len(moved) == 1 else "them") + f" from this plan; run skills {plan['tag']} --write again." + (f" Current copies backed up in {back}" if back else ""))
-    sys.exit(1)
-elif cmd in ("rebase", "keep"):
-    need_args(args, 3, f"{cmd} ID TAG")
-    sid, t = args[1], args[2]; f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
-    try: e = json.loads(f.read_text("utf-8")); new = digest(sid, (e["name"], e["description"], e["body"].strip("\n")))
-    except Exception: new = None
-    st = load_state()
-    if cmd == "rebase":  # after a hand-merged copy was saved: the owner's edit of this skill now sits on release t
-        st[sid] = {"tag": t, "sha": new}; save_state(st); print(f"OK {sid} is now compared with {t}")
-    else:  # the owner chose "keep mine" for this skill at release t
-        if sid == IT: sys.exit("CANNOT_KEEP t3-install-tools: it holds the update script and its pins. Take the new one, or update and keep the edit")
-        st.setdefault(sid, {})["kept"] = {"tag": t, "sha": new}; save_state(st); print(f"OK {sid} stays as the owner has it; asked again only when a release after {t} changes it")
-elif cmd == "hashes":
-    need_args(args, 2, "hashes <macos|linux|windows>")
-    for f in files(args[1])[1]: print(f"{f['sha256']}  {f['dest']}")
-elif cmd == "emit":
-    need_args(args, 3, "emit <macos|linux|windows> <tools dir>")
-    os_, d = args[1], args[2]
-    if any(c in d for c in "'\"`$;\n"): sys.exit("tools dir must not contain quotes, $, ` or ;")
-    tag, fl = files(os_); tag = safe_rel(tag, "version"); base = raw(tag, "")
-    api = f"repos/{REPO}/contents/"
-    if os_ == "windows":
-        d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
-        rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
-        dl = (f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
-              if GH else "Invoke-WebRequest -UseBasicParsing ($B+$x[0]) -OutFile $o")
-        print(f"""& ([scriptblock]::Create(@'
+def main():
+    cmd = args[0] if args else "box"
+    if cmd == "box":
+        vt = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+        cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else ""
+        # An update installs the new tools first and this script last. Until it is replaced (for example while the owner still
+        # has to answer about their edit of t3-install-tools), it must not put its own older release back.
+        if cur and vt(cur) > vt(PIN): print(f"OK box tools are {cur}, newer than this script's pin {PIN}: left as they are. This script is replaced when t3-install-tools is updated.")
+        else: install_box(PIN, fetch(PIN, "manifest.json"))
+    elif cmd == "check":
+        rel = latest(); tag = rel["tag_name"]
+        cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else "none"
+        print(f"installed {cur} | latest {tag} ({rel.get('published_at', '')[:10]})")
+        if tag != cur:
+            old = {f["dest"]: f["sha256"] for f in files("box")[1][:-1]} if (DST / "manifest.json").exists() else {}
+            new = {f["dest"]: f["sha256"] for f in tools(json.loads(get(raw(tag, "manifest.json"))))}
+            for p in sorted(set(old) | set(new)):
+                if old.get(p) != new.get(p): print("new:" if p not in old else "removed:" if p not in new else "changed:", p)
+            print("release notes:\n" + (rel.get("body") or "(none)"))
+        skills(tag)
+    elif cmd == "update":
+        need_args(args, 2, "update <tag>"); tag = args[1]; install_box(tag, fetch(tag, "manifest.json"))
+    elif cmd == "skills":
+        show = pop_flag(args, "--diff")
+        w = "--write" in args
+        if w: args.remove("--write")
+        ph = "--placeholders" in args
+        if ph: args.remove("--placeholders")
+        base = pop_flag(args, "--base")
+        _bsrc = pop_flag(args, "--base-from"); bsrc = pathlib.Path(_bsrc).expanduser() if _bsrc is not None else None
+        skills(args[1] if len(args) > 1 else latest()["tag_name"], w, show, ph, base, bsrc)
+    elif cmd == "sign":  # for whoever builds a bot template: seal the short copy of skill ID read from stdin, print the sealed body
+        desc = pop_flag(args, "--description")
+        need_args(args, 2, "sign ID [--description TEXT] < body")
+        text = sys.stdin.buffer.read().decode("utf-8")
+        n, d, body = front(text) if text.startswith("---") else ("", "", text)
+        if desc is None and not text.startswith("---"): sys.exit("USAGE: sign ID --description TEXT < body, or sign ID < a whole SKILL.md with its header")
+        sys.stdout.buffer.write((seal(args[1], d if desc is None else desc, body) + "\n").encode("utf-8"))
+    elif cmd == "recheck":  # right before applying a plan: was any live skill changed since the plan was made?
+        need_args(args, 2, "recheck DIR [ID...]")
+        out = pathlib.Path(args[1]); plan = json.loads((out / "PLAN.json").read_text("utf-8")); only = set(args[2:]); moved = []
+        for e in plan["apply_in_order"] + plan["ask_the_owner"]:
+            f = LIVE / e["id"] / "SKILL.md"
+            if (only and e["id"] not in only) or "live" not in e: continue
+            if not f.is_file() or digest(e["id"], norm(skill_text(f))) != e["live"]: moved.append(f)
+        if not moved: print(f"OK nothing changed since this plan was made ({out})"); sys.exit(0)
+        back = backup(plan["tag"], [f for f in moved if f.is_file()])
+        print("CHANGED " + " ".join(f.parent.name for f in moved) + ": edited since this plan was made. Don't apply " + ("it" if len(moved) == 1 else "them") + f" from this plan; run skills {plan['tag']} --write again." + (f" Current copies backed up in {back}" if back else ""))
+        sys.exit(1)
+    elif cmd in ("rebase", "keep"):
+        need_args(args, 3, f"{cmd} ID TAG")
+        sid, t = args[1], args[2]; f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
+        try: e = json.loads(f.read_text("utf-8")); new = digest(sid, (e["name"], e["description"], e["body"].strip("\n")))
+        except Exception: new = None
+        st = load_state()
+        if cmd == "rebase":  # after a hand-merged copy was saved: the owner's edit of this skill now sits on release t
+            st[sid] = {"tag": t, "sha": new}; save_state(st); print(f"OK {sid} is now compared with {t}")
+        else:  # the owner chose "keep mine" for this skill at release t
+            if sid == IT: sys.exit("CANNOT_KEEP t3-install-tools: it holds the update script and its pins. Take the new one, or update and keep the edit")
+            st.setdefault(sid, {})["kept"] = {"tag": t, "sha": new}; save_state(st); print(f"OK {sid} stays as the owner has it; asked again only when a release after {t} changes it")
+    elif cmd == "hashes":
+        need_args(args, 2, "hashes <macos|linux|windows>")
+        for f in files(args[1])[1]: print(f"{f['sha256']}  {f['dest']}")
+    elif cmd == "emit":
+        need_args(args, 3, "emit <macos|linux|windows> <tools dir>")
+        os_, d = args[1], args[2]
+        if any(c in d for c in "'\"`$;\n"): sys.exit("tools dir must not contain quotes, $, ` or ;")
+        tag, fl = files(os_); tag = safe_rel(tag, "version"); base = raw(tag, "")
+        api = f"repos/{REPO}/contents/"
+        if os_ == "windows":
+            d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
+            rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
+            dl = (f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
+                  if GH else "Invoke-WebRequest -UseBasicParsing ($B+$x[0]) -OutFile $o")
+            print(f"""& ([scriptblock]::Create(@'
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 $D="{d}"; $B='{base}'; $T=Join-Path $D '.t3tots-staging'
 if (Test-Path $T) {{ Remove-Item -Recurse -Force $T }}
@@ -481,14 +482,14 @@ Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSI
 try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($sid) {{ icacls "$D" /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null }} }} catch {{}}
 "OK {tag}: $($L.Count) files verified in $D"
 '@))""")
-    else:
-        d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
-        ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
-        mv = " ".join(f'"{f["dest"]}"' for f in fl)
-        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
-              'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
-        print(f"""sh -s <<'T3TOTS_EOF'
+        else:
+            d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
+            rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
+            ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
+            mv = " ".join(f'"{f["dest"]}"' for f in fl)
+            dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
+                  'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
+            print(f"""sh -s <<'T3TOTS_EOF'
 set -eu
 D={d}; B='{base}'; T="$D/.t3tots-staging"; rm -rf "$T"; mkdir -p "$T"
 if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
@@ -500,7 +501,9 @@ for f in {mv}; do mkdir -p "$D/$(dirname "$f")"; mv -f "$T/$f" "$D/$f"; done
 chmod +x {ex}; rm -rf "$T"; echo '{tag}' > "$D/VERSION"
 echo "OK {tag}: {len(fl)} files verified in $D"
 T3TOTS_EOF""")
-else: print(__doc__)
+    else: print(__doc__)
+
+if __name__ == "__main__": main()
 ````
 
 ## Private repo
