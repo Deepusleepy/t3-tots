@@ -76,7 +76,7 @@ class Scanner:
         except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
         dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
-        check_accounts=os.path.basename(path).lower() in ACCOUNT_PARENTS
+        check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
         with it:
             for e in it:
                 try:
@@ -162,20 +162,23 @@ def dupes(sc, jobs=4):
     groups=[]
     candidates=[(size,sorted(ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2]
     if not candidates: return groups
-    def hash_many(paths, n=None):
-        if jobs>1 and len(paths)>=2:
-            with ThreadPoolExecutor(min(jobs,len(paths))) as ex:
+    ex=ThreadPoolExecutor(jobs) if jobs>1 else None
+    try:
+        def hash_many(paths, n=None):
+            if ex is not None and len(paths)>=2:
                 return list(ex.map(lambda p: hash_file(p,n), paths))
-        return [hash_file(p,n) for p in paths]
-    for size,ps in candidates:
-        by={}
-        for p,k in zip(ps, hash_many(ps, 1<<16)): by.setdefault(k,[]).append(p)
-        for k,g in by.items():
-            if k is None or len(g)<2: continue
-            full={}
-            for p,fk in zip(g, hash_many(g)): full.setdefault(fk,[]).append(p)
-            for fk,fg in full.items():
-                if fk and len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
+            return [hash_file(p,n) for p in paths]
+        for size,ps in candidates:
+            by={}
+            for p,k in zip(ps, hash_many(ps, 1<<16)): by.setdefault(k,[]).append(p)
+            for k,g in by.items():
+                if k is None or len(g)<2: continue
+                full={}
+                for p,fk in zip(g, hash_many(g)): full.setdefault(fk,[]).append(p)
+                for fk,fg in full.items():
+                    if fk and len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
+    finally:
+        if ex is not None: ex.shutdown(wait=True)
     return sorted(groups,key=lambda g:-g["wasted_gb"])
 
 def scan_one(root,a):

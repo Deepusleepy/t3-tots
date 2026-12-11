@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 32351,
-   "sha256": "3ac8cf985fb484182e16f6d728c643763fd4865ecaedd281ccd10995dabbe190",
+   "bytes": 32380,
+   "sha256": "952284a0d4a803ba7c10a81c2dfe1932f2f2f4c78d15c65f76882aed63cf6118",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 88073,
-   "sha256": "2f0761d29cc6ad73b4ddc9d033bd0957a52cebcc3a566d457595930691c83414",
+   "bytes": 87701,
+   "sha256": "4f783f9917875242b5ee49cb4b855c8b104d72970e444d0643bb1e12e27c30fe",
    "targets": [
     "macos",
     "linux",
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 132786,
-   "sha256": "03478a83ab10f827808de9de300ccca28db49dfb46a0f7c0d946858368c507ae",
+   "bytes": 133125,
+   "sha256": "9b8f22a95f7c1ca8c99420db749abffc62c85561d0ca04f74233216515acc6f8",
    "targets": [
     "macos",
     "linux",
@@ -192,8 +192,8 @@
    "path": "tools/cleanup/scan.py",
    "dest": "cleanup/scan.py",
    "kind": "tool",
-   "bytes": 13527,
-   "sha256": "6bfcb6c7c851b57d4245eb6ec7397b4f54bfaea15bcb8d37c5a3b32862e473ee",
+   "bytes": 13660,
+   "sha256": "ba921918184f3d44102881633833c4de5ab78909ea2988733b676e0729d768b3",
    "targets": [
     "macos",
     "linux",
@@ -277,8 +277,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 64050,
-   "sha256": "d912139321e8070d3aa859f3c582127dc108cc3c56f50bf7466b8719dc7b8407"
+   "bytes": 64141,
+   "sha256": "e64e126fc4f3d0b8d9d17cc222439d64de23b7d8213de18caa433d8f3399c928"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -368,8 +368,8 @@
    "path": "skills/t3-tots-rules/SKILL.md",
    "dest": "t3-tots-rules/SKILL.md",
    "kind": "skill",
-   "bytes": 20294,
-   "sha256": "a520832ba74d4f483d826bf58da7d7f4c39a9583675b6025cdc2448b88f4f765"
+   "bytes": 20443,
+   "sha256": "92b54ab4ceec9ee5ed53593682c67a00a8eda5ace0dba2da347f0e9d52a2d0cd"
   },
   {
    "path": "skills/t3-update/SKILL.md",

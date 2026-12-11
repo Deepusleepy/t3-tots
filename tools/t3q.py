@@ -253,10 +253,10 @@ def _win_sys_times(ctypes):
     return val(i), val(k), val(u)
 
 def _win_pid_alive(pid, ctypes):
-    k32 = ctypes.windll.kernel32
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     h = k32.OpenProcess(0x1000, False, int(pid))
     if not h:
-        return True if k32.GetLastError() == 5 else False
+        return True if ctypes.get_last_error() == 5 else False
     try:
         code = ctypes.c_uint32()
         return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259

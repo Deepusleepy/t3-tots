@@ -226,7 +226,7 @@ function messages(snap) {
   }
   return out;
 }
-const threadIdle = (t) => !!(t && !t.activeRunId && t.status !== "running" && t.status !== "starting");
+const threadIdle = (t) => !!(t && !t.activeRunId && !["running", "starting", "preparing", "queued"].includes(t.status));
 function waitViaWs(id, end) {
   return new Promise((resolve, reject) => {
     const rem = end - Date.now();
@@ -264,8 +264,7 @@ async function wait(id, sec = 300) {
   await new Promise((r) => setTimeout(r, Math.min(1500, Math.max(0, end - Date.now()))));
   try { return await waitViaWs(id, end); } catch (e) { if (e.message !== "ws_fallback") throw e; }
   while (Date.now() < end) {
-    const p = (await thread(id)).projection || {};
-    const t = p.thread || ((await shell()).threads || []).find((x) => x.id === id);
+    const t = ((await shell()).threads || []).find((x) => x.id === id);
     if (threadIdle(t)) return t;
     await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(0, end - Date.now()))));
   }
@@ -544,11 +543,7 @@ async function verifyDelivery(t, messageId, wantQueue) {
   for (let i = 0; i < 16; i++) {
     await new Promise((r) => setTimeout(r, 500));
     const p = (await thread(t.id)).projection || {};
-    const mine = (p.runs || []).find((r) => r.userMessageId === messageId);
-    let activeRunId = (p.thread && p.thread.activeRunId) || ((p.runs || []).find((r) => r.status === "running" || r.status === "starting") || {}).id || null;
-    if (!activeRunId && mine && mine.status === "queued" && !mine.queueHeld && !p.thread) {
-      const s = await shell(); activeRunId = ((s.threads || []).find((x) => x.id === t.id) || {}).activeRunId || null;
-    }
+    const activeRunId = ((p.runs || []).find((r) => r.status === "running" || r.status === "starting" || r.status === "preparing") || {}).id || null;
     d = deliveryOf(p, messageId, activeRunId);
     if (d === "started" || d === "steered" || d === "held" || (d === "queued" && wantQueue)) break;
     if (d !== "stuck") { stuckSeen = 0; continue; }
@@ -642,7 +637,7 @@ const main = async () => {
   if (cmd === "projects") { for (const p of (await shell()).projects) console.log(`${p.id}  ${p.title}  ${p.workspaceRoot}`); }
   else if (cmd === "models") { const m = new Map(); for (const t of (await shell()).threads) if (t.modelSelection) m.set(`${t.modelSelection.instanceId} ${t.modelSelection.model}`, (t.modelSelection.options || []).find((x) => /effort|variant/i.test(x.id))?.id || "-"); for (const [k, v] of [...m].sort()) console.log(`${k}  (effort key: ${v})`); }
   else if (cmd === "threads") { const s = await shell(); let ts = s.threads; if (o.project !== undefined) { const p = await findProject(o.project, s); ts = ts.filter((t) => t.projectId === p.id); } if (o.main) { const started = startedIds(); ts = ts.filter((t) => isMainThread(t, started)); } const top = ts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, +o.limit || 15);
-    const ps = await Promise.all(top.map((t) => (!t.activeRunId && t.status === "queued" ? thread(t.id).then((r) => r.projection, () => null) : null))); top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
+    const ps = await Promise.all(top.map((t) => (!t.activeRunId ? thread(t.id).then((r) => r.projection, () => null) : null))); top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
   else if (cmd === "new") {
     const prompt = promptOf(o); if (!o.project || !prompt) throw new Error("usage: new --project <path|name|id> (--prompt <text> | --prompt-file <path>) [--model m] [--effort e] [--title t] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]]");
     const s0 = await shell(); const p = await findProject(o.project, s0); const sel = modelSel(o, p.defaultModelSelection || recentSel(s0, p.id) || recentSel(s0), s0);
