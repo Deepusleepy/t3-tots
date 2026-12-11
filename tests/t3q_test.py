@@ -151,6 +151,7 @@ class T3qTest(unittest.TestCase):
         self.assertIn("THREAD Spawned helper task", run(self.dir, "thread", script=installed, T3_Q="spawned helper task"))
         self.assertNotIn("agent-spawned by project", run(self.dir, "overview", script=installed))
 
+    @unittest.skipIf(sys.platform == "win32", "NTFS allocates real 5 GB blocks on truncate without FSCTL_SET_SPARSE")
     def test_health_size_skips_secret_folders_and_files_in_any_case(self):
         make_db(self.dir)
         for rel in ("Secrets/blob", "SECRETS2/blob", "Auth.json", "MyToken.txt", "x/Credentials.db", "oauth/blob", "AuthSessions/blob", ".env", "keys/id_rsa", "x/server.pem", ".ssh/blob", ".gnupg/blob", "HTTPAuth.json", "getHTTPAuth.ts", "XMLAuth.json"):

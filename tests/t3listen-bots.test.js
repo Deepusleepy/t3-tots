@@ -1,6 +1,8 @@
 // Bots and subscriptions: who gets which events, and that one bot's trouble never reaches another.
 // Live tests run the real t3listen against the stand-in T3 server and one webhook per bot (tests/fake-t3.js).
-const test = require("node:test");
+const { describe, test: rawTest } = require("node:test");
+const suite = [];
+const test = (...a) => suite.push(a);
 const assert = require("node:assert/strict");
 const path = require("path");
 const l = require(path.join(__dirname, "..", "tools", "t3listen"));
@@ -173,13 +175,13 @@ test("bots, live: a change to listen.json is picked up while running; a broken f
   const f = await startFake();
   try {
     const site = await f.addHook();
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
-    await sleep(2500); // the file watcher compares modification times
+    f.start([], { T3LISTEN_WATCH_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    await sleep(350);
     f.writeConfig({ main: { skip: [{ projects: P1 }] }, bots: { site: { url: site.url, only: [{ projects: P1 }] } } });
     await f.waitFor(() => /listen\.json changed: 1 extra bot/.test(f.out), 9000, "the reload");
     await finish(f, "A", "p1", "failed");
     await f.waitFor(() => site.posts.length === 1, 8000, "the new bot's event");
-    require("fs").writeFileSync(path.join(f.dir, "listen.json"), '{ "url": "http://127.0.0.1:1/x", "bots": {'); // a typo while editing by hand
+    require("fs").writeFileSync(path.join(f.dir, "listen.json"), '{ "url": "http://127.0.0.1:1/x", "bots": {');
     await f.waitFor(() => /listen\.json changed but can't be used \(it is not valid JSON\); keeping the bots and rules from before/.test(f.out), 9000, "the refusal");
     await finish(f, "B", "p1", "failed");
     await f.waitFor(() => site.posts.length === 2, 8000, "the bot is still there"); await sleep(300);
@@ -190,14 +192,14 @@ test("bots, live: a change to listen.json is picked up while running; a broken f
 test("bots, live: a slow bot doesn't hold up the main bot or the live stream", async () => {
   const f = await startFake();
   try {
-    const site = await f.addHook(); site.status = () => ({ status: 200, delayMs: 4000 });
+    const site = await f.addHook(); site.status = () => ({ status: 200, delayMs: 1200 });
     f.writeConfig({ bots: { site: { url: site.url, only: [{ projects: P1 }] } } });
     f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     const t0 = Date.now();
     await finish(f, "A", "p1", "failed"); await finish(f, "B", "p1", "failed"); await finish(f, "C", "p2", "failed");
-    await f.waitFor(() => f.posts.length === 3, 3000, "the main bot got all three while the slow bot was still answering its first");
-    assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
-    await f.waitFor(() => site.posts.length === 2, 15000, "the slow bot still gets both, in order");
+    await f.waitFor(() => f.posts.length === 3, 2000, "the main bot got all three while the slow bot was still answering its first");
+    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    await f.waitFor(() => site.posts.length === 2, 10000, "the slow bot still gets both, in order");
     assert.deepEqual(site.posts.map((e) => e.runId), ["A1", "B1"]);
   } finally { await f.close(); }
 });
@@ -239,13 +241,13 @@ test("rules: a rule with a mistyped key or with nothing in it is refused, never 
 test("bots, live: an event still waiting its turn for a bot is not sent once that bot is removed", async () => {
   const f = await startFake();
   try {
-    const site = await f.addHook(); site.status = () => ({ status: 200, delayMs: 2500 });
+    const site = await f.addHook(); site.status = () => ({ status: 200, delayMs: 1200 });
     f.writeConfig({ bots: { site: { url: site.url, only: [{ projects: P1 }] } } });
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_WATCH_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     await finish(f, "A", "p1", "failed"); await finish(f, "B", "p1", "failed");
     await f.waitFor(() => f.posts.length === 2, 5000, "the main bot got both");
     f.writeConfig({});
-    await f.waitFor(() => /bot "site" is no longer in listen\.json/.test(f.out), 8000, "the reload"); await sleep(4000);
+    await f.waitFor(() => /bot "site" is no longer in listen\.json/.test(f.out), 8000, "the reload"); await sleep(1500);
     assert.equal(site.hits, 1, "only the POST already on its way when the bot was removed");
   } finally { await f.close(); }
 });
@@ -262,7 +264,7 @@ test("bots, live: a new main webhook in listen.json is used by the running liste
   const f = await startFake();
   try {
     const moved = await f.addHook();
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_WATCH_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     await finish(f, "A", "p1"); await f.waitFor(() => f.posts.length === 1, 5000, "the first finish at the first webhook");
     f.writeConfig({ url: moved.url });
     await f.waitFor(() => /listen\.json changed/.test(f.out), 8000, "the reload");
@@ -320,3 +322,5 @@ test("bot commands: --threads works for subscribe, unsubscribe, bot add, and ALR
     assert.match(r.stdout, /^main: gets everything\n/); assert.deepEqual(conf().main.skip, []);
   } finally { await f.close(); }
 });
+
+describe("t3listen-bots", { concurrency: 4 }, () => { for (const a of suite) rawTest(...a); });

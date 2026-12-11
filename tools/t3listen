@@ -24,6 +24,11 @@ function log(...a) {
 const die = (code, msg) => { if (TOLOG) log(`${code}: ${msg}`); console.error(`${code}: ${msg}`); process.exit(1); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
+const posEnv = (name, fallback) => { const v = +process.env[name]; return Number.isFinite(v) && v > 0 ? v : fallback; };
+const DOWN_FIRST_MS = posEnv("T3LISTEN_DOWN_FIRST_MS", 5000), DOWN_RETRY_MS = posEnv("T3LISTEN_DOWN_RETRY_MS", 20000);
+const FLUSH_MS = posEnv("T3LISTEN_FLUSH_MS", 5000), RETRY_MS = posEnv("T3LISTEN_RETRY_MS", 60000);
+const LAG_LOOK_MS = posEnv("T3LISTEN_LAG_MS", 15000), LAG_STEP_MS = posEnv("T3LISTEN_LAG_STEP_MS", 1500);
+const WATCH_MS = posEnv("T3LISTEN_WATCH_MS", 2000), RECONNECT_MS = posEnv("T3LISTEN_RECONNECT_MS", 2000);
 
 // ---------- config ----------
 // minutes after which an old request is skipped at startup; missing or unreadable means the documented 1440 (a day), 0 turns it off
@@ -495,7 +500,7 @@ class Bot {
   // one doesn't wait out its own timeout in front of the events behind it. A retry round that gets through clears it.
   markDown() {
     const was = this.down(); this.downUntil = Date.now() + 60000;
-    if (!this.kick) this.kick = setTimeout(() => { this.kick = null; this.retryRound().catch((err) => log("error:", err.message)); }, was ? 20000 : 5000).unref(); // a short blip is retried soon, not a minute later
+    if (!this.kick) this.kick = setTimeout(() => { this.kick = null; this.retryRound().catch((err) => log("error:", err.message)); }, was ? DOWN_RETRY_MS : DOWN_FIRST_MS).unref();
   }
   settle(e, suppressed = false) {
     if (this.main) return markDelivered(e, suppressed);
@@ -516,9 +521,9 @@ class Bot {
     if (this.main) return retryLater(item);
     this.st.pending[item.e.eventId] = item; saveState();
   }
-  combine(e, why) { // count a finish or cancel instead of sending it; the summary follows within a few seconds
+  combine(e, why) {
     noteMissed(this.st.missed, e); this.settle(e); log(`combined into the next thread.missed.summary (${why}): ${e.event} ${ref(e).slice(-12)}${this.tag}`);
-    if (!this.flushTimer) this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, 5000).unref();
+    if (!this.flushTimer) this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
   }
   async flushMissed() { // the count is cleared only once the webhook took the summary; until then each round tries again
     if (DRY || this.flushing || catchingUp || !this.st.missed.count || this.paused() || this.down() || Date.now() < (this.summaryNotBefore || 0)) return;
@@ -535,6 +540,9 @@ class Bot {
     delete st.sending; saveState();
     if (r.suppressed) log(`suppressed thread.missed.summary (${e.count} run ends, active in T3)${this.tag}`);
     else { delivered++; log(`sent thread.missed.summary (${e.count} run ends) -> HTTP ${r.status}${this.tag}`); }
+    if (this.st.missed.count && !this.flushTimer) {
+      this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
+    }
   }
   async deliver(e) { // one stamped event -> true when nothing is left to keep for this bot
     let timeouts = 0;
@@ -684,7 +692,7 @@ function reloadBots() { // listen.json changed while running (t3listen bot / sub
   syncBots(); saveState(); log(`listen.json changed: ${bots.size - 1} extra bot(s); webhooks and subscriptions reloaded (other settings apply after a restart)`);
 }
 let pruned = Date.now();
-setInterval(() => { if (DRY || !C) return; if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); } for (const b of bots.values()) b.retryRound().catch((err) => log("error:", err.message)); }, 60000).unref();
+setInterval(() => { if (DRY || !C) return; if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); } for (const b of bots.values()) b.retryRound().catch((err) => log("error:", err.message)); }, RETRY_MS).unref();
 
 // ---------- state: which requests the phone has been told about ----------
 let S = { sent: {}, finished: {}, failRepeat: {}, missed: newMissed(), pausedUntil: 0, bots: {} };
@@ -704,7 +712,6 @@ const staleClosing = (s, now = Date.now(), staleMin = 1440) => !!(s && s.closing
 // Requests T3 named that its thread data hasn't shown after several looks: request id -> { looks, timer }. A thread waiting on a
 // question sends no further update, so each is looked at again every LAG_LOOK_MS, for about ten minutes.
 const lagging = new Map(), LAG_LOOKS = 40;
-const LAG_LOOK_MS = 15000;
 const lagDone = (id) => { const lag = lagging.get(id); if (lag) clearTimeout(lag.timer); lagging.delete(id); };
 async function reconcile(ep, threadId, opts = {}) {
   const t = meta.threads.get(threadId) || {}; let p = null, stale = false;
@@ -721,7 +728,7 @@ async function reconcile(ep, threadId, opts = {}) {
         else if (!lag.timer) lag.timer = setTimeout(() => { lag.timer = null; reconcile(ep, threadId, { expect: opts.expect, relook: true }).catch((err) => log("error:", err.message)); }, LAG_LOOK_MS).unref();
       }
       known.delete(threadId); if (failed) return; break; }
-    await sleep(1500);
+    await sleep(LAG_STEP_MS);
   }
   const base = { machine: C.machine, threadId, title: t.title || threadId, project: meta.projects.get(t.projectId) || null, projectId: t.projectId || null };
   const all = p ? p.runtimeRequests || [] : [];
@@ -931,7 +938,6 @@ const catchUpSince = (lastAlive, start, catchUpMinutes) => { const s = lastAlive
   return s && catchUpMinutes !== null && catchUpMinutes !== undefined ? Math.max(s, start - catchUpMinutes * 60000) : s; };
 let resentSaved = false;
 const catchUpThreads = (threads, since) => (threads || []).filter((t) => Date.parse(t.updatedAt || 0) > since);
-const posEnv = (name, fallback) => { const v = +process.env[name]; return Number.isFinite(v) && v > 0 ? v : fallback; };
 const HEARTBEAT_MS = posEnv("T3LISTEN_HEARTBEAT_MS", 25000), SILENT_MS = 3 * HEARTBEAT_MS, CLOSE_GRACE_MS = Math.min(5000, HEARTBEAT_MS);
 const MAX_SILENT_RECONNECTS = posEnv("T3LISTEN_MAX_SILENT_RECONNECTS", 3);
 const UNHEALTHY_EVERY_MS = 3600e3, MAX_STARTS_PER_HOUR = 3;
@@ -1064,20 +1070,20 @@ async function run() {
     if (!ONCE) { S.starts = [...startsLastHour(S), Date.now()]; saveState(); }
   }
   syncBots();
-  if (!DRY) fs.watchFile(CONF, { interval: 2000, persistent: false }, (now, before) => { if (now.mtimeMs !== before.mtimeMs) reloadBots(); });
+  if (!DRY) fs.watchFile(CONF, { interval: WATCH_MS, persistent: false }, (now, before) => { if (now.mtimeMs !== before.mtimeMs) reloadBots(); });
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => process.exit(0));
   log(`t3listen started${DRY ? " (dry run: payloads are printed, nothing is sent)" : ""}; machine "${C.machine}", approvals ${C.approvals ? "on" : "off"}`);
   if (C.filters && C.filters.ignored.length) log(`listen.json: ${C.filters.ignored.join(", ")} ${C.filters.ignored.length > 1 ? "are not settings" : "is not a setting"} this listener knows; ignored`);
   if (!DRY && !ONCE && startsLastHour(S).length > MAX_STARTS_PER_HOUR) reportUnhealthy("restarts", `it started ${startsLastHour(S).length} times in the last hour; listen.log there says why`).catch((err) => log("error:", err.message));
   if (ONCE) { const t0 = Date.now(), limit = (+(optv("--timeout")) || 600) * 1000; setInterval(() => { if (delivered > 0) process.exit(0); if (Date.now() - t0 > limit) { log("--once: nothing happened before the timeout"); process.exit(2); } }, 500); }
-  let delay = 2000, warned = "", silentStreak = 0;
+  let delay = RECONNECT_MS, warned = "", silentStreak = 0;
   for (;;) {
     const ep = endpoint({ waitOnError: true });
     if (!ep) { if (warned !== "nort") log("T3 Code isn't running here; waiting for it"); warned = "nort"; await sleep(30000); continue; }
     if (ep.error) { const k = `rt:${ep.error.code}`; if (warned !== k) log(`${ep.error.code}: ${ep.error.message}`); warned = k; await sleep(30000); continue; }
     if (!ep.token) die("NO_TOKEN", "no `token` file next to t3listen. Ask T3 Tots to issue one first.");
     const res = await connect(ep);
-    if (res.ok) { delay = 2000; warned = ""; silentStreak = 0; }
+    if (res.ok) { delay = RECONNECT_MS; warned = ""; silentStreak = 0; }
     else if (res.silent) {
       silentStreak++;
       const detail = `T3 stopped answering at ${localTime(new Date(res.last).toISOString())}; the listener reconnects and catches up`;
@@ -1086,7 +1092,7 @@ async function run() {
         log(`T3_SILENT: ${silentStreak} consecutive silent connections; exiting so the service starts a fresh listener`);
         process.exit(1);
       }
-      delay = Math.min(delay, 2000);
+      delay = Math.min(delay, RECONNECT_MS);
     } else {
       silentStreak = 0;
       try { const r = await fetch(`${ep.base}/api/orchestration/threads/t3listen-auth-check`, { headers: ep.H, signal: AbortSignal.timeout(5000) }); if (r.status === 401 || r.status === 403) { if (warned !== "tok") log("TOKEN_REJECTED: the T3 Tots token expired or was revoked; ask T3 Tots to reissue it"); warned = "tok"; delay = 300000; } }
