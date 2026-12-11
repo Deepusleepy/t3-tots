@@ -103,10 +103,11 @@ function pickProject(all, q) {
   if (!m.length) throw new Error(`NOT_FOUND: no project matches "${q}" (list them with: t3ctl projects; add one with: t3 project add <path>)`);
   return m[0];
 }
-async function findThread(q) {
+async function findThread(q, s = null, loadArchived = null) {
   if (!q || q === true) throw new Error("--thread <id|title> is required");
-  const s = await shell();
-  return lookupThread(q, [...s.threads, ...(s.archivedThreads || [])], async () => ((await rpc("orchestration.getArchivedShellSnapshot", {})) || {}).threads || []);
+  const sh = s || await shell();
+  const getArchived = loadArchived || (async () => ((await rpc("orchestration.getArchivedShellSnapshot", {})) || {}).threads || []);
+  return lookupThread(q, [...sh.threads, ...(sh.archivedThreads || [])], getArchived);
 }
 const recentSel = (s, pid) => { const t = s.threads.filter((t) => t.modelSelection && (!pid || t.projectId === pid)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]; return t && t.modelSelection; };
 function modelSel(o, fallback, s) {
@@ -442,12 +443,14 @@ function recordCmd(o) {
 const limitLine = (t, autoResume, now = Date.now()) => { const at = t.usageLimitResetAt, past = at && Date.parse(at) < now;
   return `${t.title}  resets=${at ? localT(at) + (past ? " (passed)" : "") : "?"}  autoResume=${autoResume}  snoozedUntil=${t.snoozedUntil ? localT(t.snoozedUntil) : "-"}  id=${t.id}`; };
 // tzName: a short zone name like IST or PDT; the default locale often only gives GMT+5:30, so try a few English ones first
+const TZ_FMTS = [undefined, "en-IN", "en-GB", "en-AU", "en-US"].map((l) => { try { return new Intl.DateTimeFormat(l, { timeZoneName: "short" }); } catch { return null; } }).filter(Boolean);
+const LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const tzName = (d) => { let fb = "";
-  for (const l of [undefined, "en-IN", "en-GB", "en-AU", "en-US"]) { try { const n = (new Intl.DateTimeFormat(l, { timeZoneName: "short" }).formatToParts(d).find((x) => x.type === "timeZoneName") || {}).value || "";
+  for (const fmt of TZ_FMTS) { try { const n = (fmt.formatToParts(d).find((x) => x.type === "timeZoneName") || {}).value || "";
     if (n && !/^(GMT|UTC)([+-]|$)/.test(n)) return n; fb = fb || n; } catch {} }
   return fb; };
 const localT = (iso) => { if (!iso) return "-"; const d = new Date(iso); if (!Number.isFinite(d.getTime())) return String(iso);
-  return `${d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} ${tzName(d)}`.trim(); };
+  return `${LOCAL_FMT.format(d)} ${tzName(d)}`.trim(); };
 const isSettled = (t) => t.settledOverride === "settled" || (!!t.settledAt && t.settledOverride !== "unsettled");
 // threadLine: one row of `t3ctl threads`; a held queue shows as "queue held", not the last run's status
 const threadLine = (t, p) => { const q = ((p && p.runs) || []).filter((r) => r.status === "queued");
@@ -740,11 +743,32 @@ const main = async () => {
     const sf = o.state && o.state !== true ? String(o.state).replace(/^~(?=$|[\/\\])/, HOME) : path.join(__dirname, "watch-state.json");
     let st = {}; try { st = JSON.parse(fs.readFileSync(sf, "utf8")) || {}; } catch {}
     const out = [], snaps = [];
-    for (const q of String(o.thread).split(",").map((x) => x.trim()).filter(Boolean)) {
-      let t, cur; try { t = await findThread(q); cur = watchSnap(t, (await thread(t.id)).projection); }
-      catch (e) { if (/^(TOKEN_REJECTED|T3_NOT_REACHABLE|T3_NOT_RUNNING|NO_TOKEN)/.test(e.message)) throw e; const k = "q:" + q, msg = String(e.message).slice(0, 200);
-        if (!st[k] || st[k].readError !== msg) out.push({ kind: "unreadable", threadId: q, title: q, text: msg }); st[k] = { readError: msg }; continue; }
-      delete st["q:" + q]; out.push(...watchDiff(st[t.id], cur, +o["stall-min"] || 20)); st[t.id] = cur; snaps.push(cur); }
+    const qs = String(o.thread).split(",").map((x) => x.trim()).filter(Boolean);
+    const sh = await shell();
+    let archPromise = null;
+    const loadArch = () => (archPromise = archPromise || rpc("orchestration.getArchivedShellSnapshot", {}).then((r) => (r || {}).threads || []));
+    const results = new Array(qs.length);
+    for (let i = 0; i < qs.length; i += 6) {
+      const batch = qs.slice(i, i + 6);
+      await Promise.all(batch.map(async (q, j) => {
+        try {
+          const t = await findThread(q, sh, loadArch);
+          results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await thread(t.id)).projection) };
+        } catch (e) {
+          results[i + j] = { ok: false, q, err: e };
+        }
+      }));
+    }
+    for (const r of results) {
+      if (!r.ok) {
+        if (/^(TOKEN_REJECTED|T3_NOT_REACHABLE|T3_NOT_RUNNING|NO_TOKEN)/.test(r.err.message)) throw r.err;
+        const k = "q:" + r.q, msg = String(r.err.message).slice(0, 200);
+        if (!st[k] || st[k].readError !== msg) out.push({ kind: "unreadable", threadId: r.q, title: r.q, text: msg });
+        st[k] = { readError: msg };
+        continue;
+      }
+      delete st["q:" + r.q]; out.push(...watchDiff(st[r.t.id], r.cur, +o["stall-min"] || 20)); st[r.t.id] = r.cur; snaps.push(r.cur);
+    }
     const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, sf);
     if (o.json) { if (out.length) console.log(JSON.stringify({ changes: out, threads: snaps.map(({ reply, ...x }) => x) })); return; }
     for (const e of out) console.log(`${e.kind}  "${e.title}"  ${e.text}`); }
