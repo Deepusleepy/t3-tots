@@ -30,7 +30,10 @@ step "unit tests"
 r=$(node --test tests/*.test.js 2>&1) && ok || bad "$r"
 
 step "python tests"
-out=""; for f in tests/*_test.py; do r=$($PY "$f" 2>&1) || out+="$f: $r"$'\n'; done
+tmpd=$(mktemp -d); n=0 # suites in parallel, like CI (install_test dominates; serial cost the whole gate ~2 minutes)
+for f in tests/*_test.py; do n=$((n+1)); ( $PY "$f" >"$tmpd/$n.log" 2>&1; echo $? >"$tmpd/$n.rc" ) & done
+wait
+out=""; n=0; for f in tests/*_test.py; do n=$((n+1)); [ "$(cat "$tmpd/$n.rc" 2>/dev/null)" = "0" ] || out+="$f: $(cat "$tmpd/$n.log")"$'\n'; done; rm -rf "$tmpd"
 [ -z "$out" ] && ok || bad "$out"
 
 step "manifest"

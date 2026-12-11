@@ -297,8 +297,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 12633,
-   "sha256": "16a88441a12b52ff82677c7897c6fe23d630461a1e4bece9c52e723025b61902"
+   "bytes": 12756,
+   "sha256": "ffa21f7d01c1b2af83271b46c4e08e0eb829404ae00a8fd84d2deebdca98adb4"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",
@@ -325,8 +325,8 @@
    "path": "skills/t3-reference/SKILL.md",
    "dest": "t3-reference/SKILL.md",
    "kind": "skill",
-   "bytes": 10575,
-   "sha256": "e9db39d6217fe4c1084ee2a50ef5442be353c85d0842e1f010293b1c47536d7c"
+   "bytes": 10667,
+   "sha256": "21e4b8c2ec90017edfd00277fd0acd302bc1ddce1eb00c6af7bd528d661daac5"
   },
   {
    "path": "skills/t3-routes/SKILL.md",
