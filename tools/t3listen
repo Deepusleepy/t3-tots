@@ -502,7 +502,7 @@ function holdFailure(e, needsYou) { // -> true when the failure was held back or
 async function flushWave() {
   const w = wave; wave = null; if (!w || !w.items.length) return;
   const per = new Map(); // each bot gets the failures it is subscribed to: one alone as thread.failed, more as one batch
-  for (const e of w.items) { const ds = targetsFor(e); routed(e); if (!ds.includes(mainBot)) markDelivered(e); for (const d of ds) per.set(d, [...(per.get(d) || []), e]); }
+  batchSaves(() => { for (const e of w.items) { const ds = targetsFor(e); routed(e); if (!ds.includes(mainBot)) markDelivered(e); for (const d of ds) per.set(d, [...(per.get(d) || []), e]); } }); // one state write for the whole marking loop, still before any bot is handed an event below
   let mains = null;
   for (const [d, items] of per) { const ev = items.length === 1 ? items[0] : batchEvent(items, C.machine); stamp(ev); if (d.main) mains = ev; else d.hand(ev); }
   if (mains) await mainBot.deliver(mains);
@@ -609,12 +609,22 @@ class Bot {
       this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
     }
   }
+  gatePost() { // serialize attempt decisions per bot: lanes process threads in parallel, but the down/pause check must see the previous attempt's outcome (one attempt finds it down, the rest queue without trying)
+    const prev = this._postGate || Promise.resolve(); let release;
+    const next = new Promise((r) => (release = r));
+    this._postGate = prev.then(() => next);
+    return prev.then(() => release);
+  }
   async deliver(e) { // one stamped event -> true when nothing is left to keep for this bot
-    let timeouts = 0;
     if (this.gone) return true; // removed from listen.json while this waited its turn
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
     if (perishable(e) && this.paused()) { this.combine(e, "webhook is rate limited"); return true; }
     if (perishable(e) && !runEndBudget(this.recent, Date.now(), C.runEndsPerMinute)) { this.combine(e, `more than ${C.runEndsPerMinute} run ends in a minute`); return true; }
+    const release = await this.gatePost();
+    try { return await this._deliverGated(e); } finally { release(); }
+  }
+  async _deliverGated(e) {
+    let timeouts = 0;
     if (!this.paused() && !this.down()) {
       let r; if (this.main) sendingNow.add(e.eventId); try { r = await this.post(e); } finally { sendingNow.delete(e.eventId); }
       if (r.suppressed) { log(`suppressed ${e.event} ${ref(e).slice(-12)} (active in T3 or unseen question)${this.tag}`); this.settle(e, true); return true; }
@@ -637,6 +647,7 @@ class Bot {
       const stay = (item) => { if (this.main) retryLater(item); }; // another bot's item is still in its saved list
       let unreachable = false, at = 0, posted = -1;
       if (this.main) for (const item of q) if (item.e.eventId) roundHeld.add(item.e.eventId);
+      saveBatch++; // settles coalesce across the round, but flush before every post below (save-before-post held for everything posted so far) and at round end
       try { for (; at < q.length; at++) {
         const item = q[at], { e } = item; roundHeld.delete(e.eventId);
         if (!this.main && this.inFlight.has(e.eventId)) continue; // being sent right now in the bot's own order
@@ -652,7 +663,7 @@ class Bot {
           if (why) { this.combine(e, why); continue; }
         }
         if (this.paused() || unreachable || (item.notBefore && Date.now() < item.notBefore)) { stay(item); continue; } // one attempt found it unreachable: the rest wait for the next round
-        item.rounds++; if (!e.eventId) stamp(e); e.sentAt = new Date().toISOString();
+        item.rounds++; if (!e.eventId) stamp(e); e.sentAt = new Date().toISOString(); flushSaves();
         let r; if (this.main) posting = e.eventId; try { r = await this.post(e); } finally { if (this.main) posting = null; }
         if (r.suppressed) { log(`suppressed ${e.event} ${ref(e).slice(-12)} (active in T3 or unseen question)${this.tag}`); this.settle(e, true); continue; }
         if (r.ok) { posted = at; this.downUntil = 0; log(sentLine(e, r, ` (retry ${item.rounds})${this.tag}`)); delivered++; this.settle(e); continue; }
@@ -667,7 +678,7 @@ class Bot {
         if (r.retry ? Date.now() - item.since < 864e5 : item.rounds < 10) this.keep(item);
         else { log(`giving up on ${e.event} ${ref(e).slice(-12)} after ${item.rounds} retries${this.main ? "; it is tried again when the listener restarts" : ""}${this.tag}`); if (!this.main) this.settle(e); }
       } } catch (err) { if (this.main) for (const item of q.slice(posted === at ? at + 1 : at)) queue.push(item); throw err; } // e.g. the state file couldn't be saved: keep what wasn't sent
-      finally { if (this.main) roundHeld.clear(); }
+      finally { if (this.main) roundHeld.clear(); saveBatch--; if (!saveBatch) { try { flushSaves(); } catch (err) { log("error:", err.message); } } }
       if (this.main && refillFromState(queue, S, Date.now())) saveState();
       if (!unreachable) await this.flushMissed();
     } finally { this.rounding = false; }
@@ -773,7 +784,8 @@ function saveAlive(ms) {
   try { fs.writeFileSync(ALIVE, String(ms), { mode: 0o600 }); lastSavedAlive = ms; } catch {}
 }
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
-function saveState() {
+let saveBatch = 0, saveDirty = false, stateWrites = 0; // coalescing: inside a batch, saves only mark dirty and flush once (see flushSaves/batchSaves)
+function flushState() {
   if (DRY) return;
   const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt); // fold the alive tick in before the one stringify
   if (nextAlive !== S.lastAlive) S.lastAlive = nextAlive;
@@ -785,9 +797,19 @@ function saveState() {
   if (lastSavedState !== null && stripAlive(payload) === stripAlive(lastSavedState)) { lastSavedState = payload; return; }
   const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, payload, { mode: 0o600 });
   for (let i = 0; ; i++) {
-    try { fs.renameSync(t, STATE); lastSavedState = payload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
+    try { fs.renameSync(t, STATE); lastSavedState = payload; stateWrites++; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
     catch (e) { if (i >= 40 || !RENAME_BUSY.includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
   }
+}
+function saveState() { // the save-before-post call sites keep writing immediately; only explicitly batched stretches coalesce
+  if (DRY) return;
+  if (saveBatch > 0) { saveDirty = true; return; }
+  flushState();
+}
+function flushSaves() { if (!saveDirty) return; saveDirty = false; flushState(); } // a failed flush leaves lastSavedState stale, so the next save rewrites anyway
+function batchSaves(fn) { // run fn with saves coalesced to one write at the end (synchronous stretches only: flushWave marking)
+  saveBatch++;
+  try { return fn(); } finally { saveBatch--; if (!saveBatch) flushSaves(); }
 }
 const known = new Map(); // threadId -> pendingRuntimeRequest.id last seen (null = none)
 const meta = { projects: new Map(), threads: new Map() };
@@ -1089,19 +1111,39 @@ async function reportUnhealthy(reason, detail) {
   if (!r.ok) { S.unhealthyAt = prevUnhealthyAt; saveState(); }
 }
 
+// Per-thread work lanes: items for one thread stay in stream order, but a slow read for thread A no longer blocks
+// thread B's events behind it on one global chain. The null lane is the global one (snapshots, project updates): a
+// thread lane's first job chains off the last global job, so snapshot registration still precedes the thread work
+// that follows it in the stream, while later global items do not wait for lane work. busyChain tracks everything
+// for finish() (connection teardown waits for all lanes to drain).
+const lanes = new Map();
+let busyChain = Promise.resolve(), globalTail = Promise.resolve();
+function enqueue(key, fn) {
+  const prev = key === null ? globalTail : (lanes.get(key) || globalTail);
+  const run = prev.then(fn).catch((err) => log("error:", err.message));
+  if (key === null) globalTail = run;
+  else {
+    lanes.set(key, run);
+    const cleanup = () => { if (lanes.get(key) === run) lanes.delete(key); };
+    run.then(cleanup, cleanup);
+  }
+  busyChain = busyChain.then(() => run).catch(() => {});
+  return run;
+}
+const laneKeyOf = (v) => v && v.kind === "thread.updated" ? (v.thread && v.thread.id) || null : v && v.kind === "thread.removed" ? v.threadId || null : null;
+
 function connect(ep) {
   return new Promise((resolve) => {
     const ws = new WebSocket(`${ep.base.replace("http", "ws")}/ws?orchestrationProtocol=2`, { headers: ep.H });
     const gen = ++liveGen;
-    let first = true, last = Date.now(), busy = Promise.resolve(), closed = false, settled = false, graceTimer = null;
+    let first = true, last = Date.now(), closed = false, settled = false, graceTimer = null;
     const id = String(Date.now());
-    const work = (fn) => { busy = busy.then(fn).catch((err) => log("error:", err.message)); };
     const finish = (result) => {
       if (settled) return;
       settled = true; closed = true; listening = false;
       if (liveGen === gen) liveGen++;
       clearInterval(hb); clearTimeout(graceTimer);
-      busy.then(() => resolve(result));
+      busyChain.then(() => resolve(result));
     };
     const hb = setInterval(() => {
       if (Date.now() - last <= SILENT_MS) { try { ws.send(JSON.stringify({ _tag: "Ping" })); } catch {} return; }
@@ -1122,7 +1164,7 @@ function connect(ep) {
         if (m._tag === "Exit" || m._tag === "Defect") { log("T3 ended the stream:", clean(JSON.stringify(m.exit || m)).slice(0, 300)); ws.close(); continue; }
         if (m._tag !== "Chunk") continue;
         ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
-        for (const v of m.values || []) work(() => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen }));
+        for (const v of m.values || []) { const full = first && v.kind === "snapshot" && (first = false, true); enqueue(laneKeyOf(v), () => onItem(ep, v, full, { ws, gen })); }
       }
     };
     ws.onerror = () => {};
@@ -1204,18 +1246,22 @@ async function onItem(ep, v, full, ctx = {}) {
     const live = new Set();
     for (const t of v.snapshot.threads || []) { live.add(t.id); noteThread(t); known.set(t.id, reqId(t)); }
     const check = [...new Set([...v.snapshot.threads.filter((t) => reqId(t)).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)])];
-    // Reconciles are per-thread independent; run them 6 at a time (the catch-up pattern) instead of one slow thread
-    // read gating every live event behind it on the busy chain. Registration above stays synchronous, so per-thread
-    // ordering is unchanged.
-    let ci = 0;
-    await Promise.all(Array.from({ length: Math.min(6, check.length) }, async () => { while (ci < check.length) { const tid = check[ci++]; await reconcile(ep, tid, { startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) }); } }));
     const liveOrCheck = new Set([...live, ...check]);
     pruneThreadMaps([known, runSeen], liveOrCheck);
     pruneThreadMaps([meta.threads], keepWithLineage(liveOrCheck, meta.threads));
     for (const t of v.snapshot.threads || []) noteRun(t);
     const watching = () => log(`watching ${live.size} threads (${[...runSeen.values()].filter(isActive).length} running); ${Object.values(S.sent).filter((s) => !s.skipped).length} open question(s) sent, ${Object.values(S.sent).filter((s) => s.skipped).length} older one(s) skipped; run ends on`);
-    if (DRY) watching();
-    else { pruneFinished(); saveState(); queueCatchUp(ep, v.snapshot.threads, ctx, watching); }
+    const reconcileOpts = (tid) => ({ startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) });
+    if (DRY) { // dry runs keep the awaited shape (nothing else waits on the stream; logs stay in reconcile order)
+      let ci = 0;
+      await Promise.all(Array.from({ length: Math.min(6, check.length) }, async () => { while (ci < check.length) { const tid = check[ci++]; await reconcile(ep, tid, reconcileOpts(tid)); } }));
+      watching();
+    } else {
+      // Registration above is complete and synchronous; reconciles run on their threads' lanes now, so live events
+      // for other threads are not stuck behind snapshot reads (a thread's own later events serialize behind its reconcile).
+      for (const tid of check) enqueue(tid, () => reconcile(ep, tid, reconcileOpts(tid)));
+      pruneFinished(); saveState(); queueCatchUp(ep, v.snapshot.threads, ctx, watching);
+    }
   } else if (v.kind === "project.updated") meta.projects.set(v.project.id, v.project.title);
   else if (v.kind === "thread.updated") {
     const t = v.thread; noteThread(t);
@@ -1576,7 +1622,7 @@ t3listen bot add <name> [--project p]... [--events a,b] [--threads tots|others] 
 t3listen subscribe|unsubscribe <bot|main> [--project p]... [--events a,b] [--threads tots|others]   change what a bot gets; events: questions, approvals, finished, cancelled, failed; threads: tots (T3 Tots started them) or others
 t3listen preview-finish --thread id|title   print the run-end event for a thread's latest ended run (sends nothing)
 t3listen install [--approvals] [--allow-remote] | uninstall | status   start at login (macOS LaunchAgent, Windows logon task, Linux systemd --user). T3_ALLOW_REMOTE=1 at install time is saved as --allow-remote`;
-if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, staleClosing, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, autostartEnv, installArgs, canonicalHost, startsLastHour, loadStarted, pruneThreadMaps, keepWithLineage };
+if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, staleClosing, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, autostartEnv, installArgs, canonicalHost, startsLastHour, loadStarted, pruneThreadMaps, keepWithLineage, saveState, batchSaves, stateWrites: () => stateWrites };
 else {
   if (DRY && DRY_UNSUPPORTED.has(cmd)) die("DRY_RUN_UNSUPPORTED", `${cmd} changes this computer; remove --dry-run to apply`);
   ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });

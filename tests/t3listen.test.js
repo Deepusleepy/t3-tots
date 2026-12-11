@@ -674,6 +674,7 @@ test("filters, live: a runaway pattern doesn't stall the listener; the finish is
     f.update(idle("A", "a1"), { runs: [{ ...run("a1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "a1", text: "a".repeat(60) }] });
     f.update(idle("B", "b1"), { runs: [{ ...run("b1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "b1", text: "All done." }] });
     await f.waitFor(() => /not sent: thread\.finished "Thread B"/.test(f.out), 8000, "the second finish to be judged");
+    await f.waitFor(() => f.posts.length === 1, 8000, "the first finish to be sent");
     assert.deepEqual(f.posts.map((e) => [e.event, e.runId]), [["thread.finished", "a1"]]);
     assert.match(f.out, /thread\.finished "Thread A" a1 is sent: filters\.finished took longer than 1000 ms on this reply/);
   } finally { await f.close(); }
@@ -1439,6 +1440,28 @@ test("catch-up, live: a thread with many old runs is read once, not once per run
   } finally { await f.close(); }
 });
 
+test("lanes, live: a slow read for thread A does not stall thread B's failure behind it", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    f.setThread(busy("A", "rA"), { runs: [{ id: "rA", status: "running", startedAt: now() }], turnItems: [] });
+    f.setThread(busy("B", "rB"), { runs: [{ id: "rB", status: "running", startedAt: now() }], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "snapshot");
+    f.setReadDelay((id) => (id === "A" ? 1500 : 0));
+    const req = { id: "req-A", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const item = { type: "user_input_request", requestId: "req-A", questions: [{ id: "q", header: "Pick", question: "Which?", options: [{ label: "Blue" }] }] };
+    f.update({ ...busy("A", "rA"), pendingRuntimeRequest: { id: "req-A" } }, { runs: [{ id: "rA", status: "running", startedAt: now() }], turnItems: [item], runtimeRequests: [req] });
+    await fakeT3.sleep(100); // A's reconcile read is now in flight (1500ms)
+    const t0 = Date.now();
+    f.update({ id: "B", title: "Thread B", status: "failed", activeRunId: null, latestRunId: "rB" }, { runs: [failRun("rB")], turnItems: [errItem("rB", "boom")] });
+    await f.waitFor(() => f.posts.length >= 1, 8000, "B's failure post");
+    const bLatency = Date.now() - t0;
+    assert.equal(f.posts[0].event, "thread.failed"); assert.equal(f.posts[0].threadId, "B");
+    assert.ok(bLatency < 1200, `B posted in ${bLatency}ms despite A's 1500ms read (per-thread lanes)`);
+    await f.waitFor(() => f.posts.some((e) => e.event === "request.opened" && e.threadId === "A"), 8000, "A's question eventually posts");
+    assert.ok(f.posts.findIndex((e) => e.threadId === "B") < f.posts.findIndex((e) => e.threadId === "A"), "B's post beats A's despite A being queued first");
+  } finally { await f.close(); }
+});
+
 test("live: one update that ends a run and resolves its question reads the thread once, not twice", async () => {
   const f = await fakeT3.startFake();
   try {
@@ -1569,6 +1592,21 @@ test("post: a timeout is reported as possibly delivered, so the event isn't retr
   const r2 = await l.post({ event: "thread.failed", runId: "r1" }, { send: async () => { throw refused; }, config: { url: "https://x.example/h", headers: {} }, state: { sent: {} } });
   assert.deepEqual([r2.ok, r2.retry, r2.timedOut, r2.body], [false, true, false, "ECONNREFUSED"]);
 });
+test("saveState batching: batched saves coalesce to one write; unchanged state is not rewritten", () => {
+  const fs = require("fs"), os = require("os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-batch-"));
+  for (const f of ["t3listen", "thread-match.js"]) fs.copyFileSync(path.join(__dirname, "..", "tools", f), path.join(tmp, f));
+  try {
+    const mod = require(path.join(tmp, "t3listen")); // STATE lives next to the copy, in the temp dir
+    const before = mod.stateWrites();
+    mod.batchSaves(() => { mod.saveState(); mod.saveState(); mod.saveState(); });
+    assert.equal(mod.stateWrites() - before, 1, "three saves inside one batch write the state file once");
+    assert.ok(fs.existsSync(path.join(tmp, "listen-state.json")), "the batched save landed");
+    mod.saveState();
+    assert.equal(mod.stateWrites() - before, 1, "an unchanged state is not rewritten (flushState's own check)");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("post: a huge webhook error body is capped instead of buffered whole", async () => {
   let pulled = 0;
   const stream = new ReadableStream({ pull(c) { pulled++; c.enqueue(new TextEncoder().encode("x".repeat(16384))); if (pulled > 400) c.close(); } });
