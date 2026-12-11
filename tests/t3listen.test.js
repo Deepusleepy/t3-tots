@@ -1693,6 +1693,23 @@ test("mutating commands with --dry-run fail closed and write nothing", async () 
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("loadStarted: caches by mtime+size, picks up rewrites, keeps last good content on corrupt reads", () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-started-")), "started.json");
+  try {
+    assert.deepEqual(l.loadStarted(f), {});
+    fs.writeFileSync(f, JSON.stringify({ a: 1 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1 });
+    assert.equal(l.loadStarted(f), l.loadStarted(f), "unchanged file returns the cached object, not a reparse");
+    fs.writeFileSync(f, JSON.stringify({ a: 1, b: 2 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 });
+    fs.writeFileSync(f, "{not json");
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 }, "a corrupt rewrite keeps the last good content");
+    fs.rmSync(f);
+    assert.deepEqual(l.loadStarted(f), {});
+  } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
+});
+
 test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
   const now = Date.parse("2026-12-03T17:30:00Z"), day = 24 * 3600e3;
   assert.equal(l.staleClosing({ closing: true, closedAt: now - 2 * day }, now, 1440), true);

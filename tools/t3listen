@@ -631,13 +631,16 @@ function syncBots() { // match the running bots to listen.json: the main bot alw
 // A question's close goes to the bots its opening went to, whatever the subscriptions say by then. An event the main bot kept
 // from before a restart goes to the main bot alone: the other bots resend from their own lists.
 const mainOnly = new WeakSet();
-let lastGoodStarted = {};
-function loadStarted() {
-  if (!fs.existsSync(STARTED)) { lastGoodStarted = {}; return lastGoodStarted; }
+let lastGoodStarted = {}, startedCacheKey = null;
+function loadStarted(file = STARTED) {
+  let st; try { st = fs.statSync(file); } catch { lastGoodStarted = {}; startedCacheKey = null; return lastGoodStarted; }
+  const key = `${st.mtimeMs}:${st.size}`;
+  if (key === startedCacheKey) return lastGoodStarted;
   try {
-    const parsed = JSON.parse(fs.readFileSync(STARTED, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) lastGoodStarted = parsed;
   } catch {}
+  startedCacheKey = key;
   return lastGoodStarted;
 }
 function startedByTots(threadId, started = loadStarted()) {
@@ -1357,7 +1360,7 @@ t3listen bot add <name> [--project p]... [--events a,b] [--threads tots|others] 
 t3listen subscribe|unsubscribe <bot|main> [--project p]... [--events a,b] [--threads tots|others]   change what a bot gets; events: questions, approvals, finished, cancelled, failed; threads: tots (T3 Tots started them) or others
 t3listen preview-finish --thread id|title   print the run-end event for a thread's latest ended run (sends nothing)
 t3listen install [--approvals] [--allow-remote] | uninstall | status   start at login (macOS LaunchAgent, Windows logon task, Linux systemd --user). T3_ALLOW_REMOTE=1 at install time is saved as --allow-remote`;
-if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, staleClosing, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, autostartEnv, installArgs, canonicalHost, startsLastHour };
+if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, staleClosing, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, autostartEnv, installArgs, canonicalHost, startsLastHour, loadStarted };
 else {
   if (DRY && DRY_UNSUPPORTED.has(cmd)) die("DRY_RUN_UNSUPPORTED", `${cmd} changes this computer; remove --dry-run to apply`);
   ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });
