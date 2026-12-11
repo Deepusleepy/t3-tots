@@ -48,6 +48,11 @@ function canonicalHost(raw) {
   if (net.isIP(h) === 6) { try { return new URL(`http://[${h}]`).hostname.replace(/^\[|\]$/g, ""); } catch {} }
   return h;
 }
+function isLocalIP(h) { // loopback, RFC1918, link-local, IPv6 ULA and RFC6598 shared space (100.64/10: CGNAT/tailnet addresses, not globally routable)
+  if (net.isIP(h) === 4) { const [a, b] = h.split(".").map(Number); return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127); }
+  if (net.isIP(h) === 6) return h === "::1" || /^f[cd]/i.test(h) || /^fe[89ab]/i.test(h);
+  return false;
+}
 function localInterfaceHosts(ifaces = os.networkInterfaces()) {
   const out = new Set();
   for (const list of Object.values(ifaces || {})) {
@@ -78,7 +83,9 @@ function validateRuntime(rt, { allowRemote = false, tool = "t3ctl", interfaces }
   let h = canonicalHost(inner);
   if (h === "0.0.0.0" || h === "::") h = "127.0.0.1";
   const loopback = h === "localhost" || h === "::1" || (net.isIP(h) === 4 && h.startsWith("127."));
-  const isLocal = loopback || localInterfaceHosts(interfaces).has(h);
+  // An own-interface address counts as local only in a non-routed range: a VPS's public IP is also "its own interface",
+  // and treating it as local would send the bearer token over plaintext HTTP that may hairpin over the internet.
+  const isLocal = loopback || (isLocalIP(h) && localInterfaceHosts(interfaces).has(h));
   if (!isLocal && !allowRemote) {
     return { ok: false, code: "T3_REMOTE_HOST", message: `server-runtime.json names a remote host, and ${tool} sends a bearer token over plain HTTP. Use a local T3 Code, or set T3_ALLOW_REMOTE=1 only on a trusted network.` };
   }

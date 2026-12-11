@@ -35,6 +35,10 @@ function log(...a) {
   } catch {}
 }
 const die = (code, msg) => { if (TOLOG) log(`${code}: ${msg}`); console.error(`${code}: ${msg}`); process.exit(1); };
+// LABEL/TASK come from the environment and become file paths and plist/systemd content below; a value with separators
+// or traversal would write the autostart entry outside its folder. Refuse it for the commands that use it.
+if (["install", "uninstall", "status"].includes(cmd) && process.env.T3LISTEN_LABEL && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(process.env.T3LISTEN_LABEL))
+  die("BAD_LABEL", `T3LISTEN_LABEL ${JSON.stringify(process.env.T3LISTEN_LABEL)} is not a plain label (letters, digits, dot, dash, underscore; max 64 chars)`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
 function makeJsonCache() {
@@ -1099,6 +1103,7 @@ function connect(ep) {
       if (closed) return;
       last = heardAt = Date.now(); let msgs; try { msgs = JSON.parse(ev.data); } catch { return; } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue; // a malformed frame must not kill the listener process
         if (m._tag === "Ping") { ws.send(JSON.stringify({ _tag: "Pong" })); continue; }
         if (m._tag === "Exit" || m._tag === "Defect") { log("T3 ended the stream:", clean(JSON.stringify(m.exit || m)).slice(0, 300)); ws.close(); continue; }
         if (m._tag !== "Chunk") continue;
@@ -1266,7 +1271,7 @@ async function run() {
 }
 
 // ---------- login autostart ----------
-const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...o });
+const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"], ...o }); // a hung powershell/systemctl must not hang install/status/uninstall forever (callers may override)
 const tryRun = (c, a) => { try { return { ok: true, out: sh(c, a) }; } catch (e) { return { ok: false, out: String(e.stdout || "") + String(e.stderr || e.message) }; } };
 const SELF = path.join(DIR, "t3listen"), extra = argv.filter((a) => a === "--approvals" || a === "--allow-remote");
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1323,7 +1328,7 @@ function install() {
   const node = stableNode(process.execPath), args = installArgs();
   if (process.platform === "darwin") {
     const env = Object.entries(autostartEnv()).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join("");
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${LABEL}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(LABEL)}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
     fs.mkdirSync(path.dirname(plistPath()), { recursive: true }); fs.writeFileSync(plistPath(), plist);
     const dom = `gui/${process.getuid()}`; tryRun("launchctl", ["bootout", `${dom}/${LABEL}`]);
     let r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); if (!r.ok) { cp.spawnSync("sleep", ["1"]); r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); }

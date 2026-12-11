@@ -78,6 +78,7 @@ function rpc(tag, payload) {
     ws.onmessage = (ev) => {
       let msgs; try { msgs = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue; // a malformed frame must not crash the CLI with a stack trace
         if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
         if (m._tag === "Exit" && m.requestId === "1") return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify(redactValue((m.exit && m.exit.cause) || m.exit || m)).slice(0, 1500)));
         if (m._tag === "Defect") return done(reject, new Error("defect " + JSON.stringify(redactValue(m)).slice(0, 800)));
@@ -146,6 +147,7 @@ function rpcFirst(tag, payload) {
     ws.onmessage = (ev) => {
       let msgs; try { msgs = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue; // a malformed frame must not crash the CLI with a stack trace
         if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
         if (m._tag === "Chunk" && m.requestId === "1") { ws.send(JSON.stringify({ _tag: "Ack", requestId: "1" })); if ((m.values || []).length) return done(resolve, m.values[0]); }
         if (m._tag === "Exit" && m.requestId === "1") return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify(redactValue((m.exit && m.exit.cause) || m.exit || m)).slice(0, 1500)));
@@ -248,6 +250,7 @@ function waitViaWs(id, end) {
       let msgs; try { msgs = JSON.parse(ev.data); } catch { return; }
       if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue;
         if (m._tag === "Ping") { ws.send(JSON.stringify({ _tag: "Pong" })); continue; }
         if (m._tag === "Exit" || m._tag === "Defect") return finish(reject, new Error("ws_fallback"));
         if (m._tag !== "Chunk") continue;

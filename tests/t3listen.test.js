@@ -1698,6 +1698,20 @@ test("mutating commands with --dry-run fail closed and write nothing", async () 
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("install with a traversal T3LISTEN_LABEL fails BAD_LABEL before writing anything", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-label-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  try {
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), "install"],
+      { env: { ...process.env, T3LISTEN_LABEL: "../../evil", HOME: tmp, APPDATA: tmp } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /BAD_LABEL/, r.out);
+    assert.equal(fs.readdirSync(tmp).sort().join(","), "t3listen,thread-match.js", "nothing was created outside the tools copy");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("pruneThreadMaps and keepWithLineage: drop gone threads while preserving ancestors of live subagents", () => {
   const meta = new Map([["live", { parent: "archived-parent" }], ["archived-parent", { parent: "root" }], ["root", { parent: null }], ["sent", { parent: null }], ["gone", { parent: null }]]);
   const known = new Map([["live", "r"], ["gone", null]]), runSeen = new Map([["gone", {}], ["sent", {}]]);

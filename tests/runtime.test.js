@@ -34,6 +34,14 @@ test("validateRuntime accepts canonical loopback, bracketed IPv6 wildcards, null
   assert.equal(tm.validateRuntime({ host: "192.168.1.44", port: 43521 }, { interfaces: ifaces }).base, "http://192.168.1.44:43521");
   assert.equal(tm.validateRuntime({ host: "fe80::1", port: 43521 }, { interfaces: ifaces }).base, "http://[fe80::1]:43521");
   assert.equal(tm.validateRuntime({ host: REMOTE_TEST_IP, port: 43521 }, { interfaces: ifaces }).code, "T3_REMOTE_HOST");
+  // an own-interface PUBLIC address is not local either: the token would go over plaintext HTTP that may hairpin publicly
+  const pubIfaces = { eth0: [{ address: REMOTE_TEST_IP, family: "IPv4", internal: false }, { address: "2600::1", family: "IPv6", internal: false }] };
+  assert.equal(tm.validateRuntime({ host: REMOTE_TEST_IP, port: 43521 }, { interfaces: pubIfaces }).code, "T3_REMOTE_HOST");
+  assert.equal(tm.validateRuntime({ host: "2600::1", port: 43521 }, { interfaces: pubIfaces }).code, "T3_REMOTE_HOST");
+  assert.equal(tm.validateRuntime({ host: REMOTE_TEST_IP, port: 43521 }, { interfaces: pubIfaces, allowRemote: true }).base, `http://${REMOTE_TEST_IP}:43521`);
+  const ulaIfaces = { eth0: [{ address: "fd00::5", family: "IPv6", internal: false }, { address: "172.16.0.9", family: "IPv4", internal: false }] };
+  assert.equal(tm.validateRuntime({ host: "fd00::5", port: 43521 }, { interfaces: ulaIfaces }).base, "http://[fd00::5]:43521");
+  assert.equal(tm.validateRuntime({ host: "172.16.0.9", port: 43521 }, { interfaces: ulaIfaces }).base, "http://172.16.0.9:43521");
   assert.equal(tm.validateRuntime({ host: REMOTE_TEST_IP, port: 43521 }, { interfaces: ifaces, allowRemote: true }).base, `http://${REMOTE_TEST_IP}:43521`);
   assert.equal(t3ctl.runtimeBase({ host: "LOCALHOST", port: 1 }), "http://localhost:1");
   assert.equal(t3listen.canonicalHost("0:0:0:0:0:0:0:1"), "::1");
