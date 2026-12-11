@@ -65,8 +65,8 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "9b7c5d14a7cb5e420c55e78c449d09d4b455423e50a8b053126a9e4b7f925bb8"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "f10379323582d8891c5f1b8963d6b134642d7bba186864ee8164154854788e85"],
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "c4daa65d5a0f33306ab375c8ac24f7df0761370afb73498584361ffc535ceaa0"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "b2de24b41a297578a3734dfc3bfa89e2eda67004f4e0dd9200b6fa0c33f54ebe"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))

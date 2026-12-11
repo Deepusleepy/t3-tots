@@ -361,6 +361,18 @@ class SmallTools(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
         shutil.rmtree(copy, ignore_errors=True)
 
+    def test_make_manifest_rejects_a_duplicate_dest(self):
+        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-dup-"))
+        for d in ("scripts", "tools", "skills"):
+            shutil.copytree(ROOT / d, copy / d)
+        for f in ("VERSION", "manifest.json"):
+            shutil.copy(ROOT / f, copy)
+        p = copy / "scripts/make-manifest.py"
+        p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "thread-match.js"'))
+        r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr); self.assertIn("duplicate dest", r.stdout + r.stderr)
+        shutil.rmtree(copy, ignore_errors=True)
+
 
 class SkillOsascript(unittest.TestCase):
     """Shell snippets that launch AppleScript helpers: paths stay in argv, escaping is documented, quotes are not claimed safe."""

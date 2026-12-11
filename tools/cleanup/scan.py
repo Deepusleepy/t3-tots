@@ -71,59 +71,90 @@ class Scanner:
         s.has_blocks=hasattr(rst,"st_blocks")
         s.has_win_attrs=hasattr(rst,"st_file_attributes")
     def walk(s, path, dev, d=0, rel="", in_sensitive=False, check_accounts=None):
-        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ)."""
-        reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
-        try: it=os.scandir(path)
-        except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
+        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ).
+
+        Iterative post-order on an explicit stack: a recursive walk crashed whole scans with RecursionError on trees
+        deeper than the interpreter limit (~1,100 nested dirs reproduced), and --max-depth only pruned retained tree
+        data, never the descent. Frame/pending bookkeeping below preserves the recursive version's semantics exactly:
+        hardlink small-to-large merging, stale-artifact slice deletion, and kids retention by depth.
+        """
         dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
         if check_accounts is None:
             check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
-        with it:
-            for e in it:
-                try:
-                    if e.is_symlink(): s.symlinks+=1; continue
-                    st=e.stat(follow_symlinks=False)
-                except OSError: s.errors+=1; continue
-                if has_win_attrs and (st.st_file_attributes & 0x400): s.symlinks+=1; continue
-                mode=st.st_mode
-                if stat.S_ISDIR(mode):
-                    if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
-                    if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
-                    child_rel=f"{rel}/{e.name}" if rel else e.name
-                    child_sens=in_sensitive or (dupes_on and _sensitive_part(e.name))
-                    stale_idx=len(s.stale)
-                    t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel, child_sens, e.name.lower() in ACCOUNT_PARENTS)
-                    if e.name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(e.path, nw, s.a.stale_days, now):
-                        del s.stale[stale_idx:]
-                        s.stale.append({"path":e.path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
-                    if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
-                    reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
-                    if ch:
-                        if len(ch)>len(hlinks):
-                            hlinks,ch=ch,hlinks
-                            htot,c_htot=c_htot,htot
-                            happ,c_happ=c_happ,happ
-                        for hk,hv in ch.items():
-                            if hk in hlinks: s.hardlink_dupes+=1
-                            else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
-                elif stat.S_ISREG(mode):
-                    sz=st.st_size; al=st.st_blocks*512 if has_blocks else sz; newest=max(newest,st.st_mtime)
-                    if st.st_nlink>1 and st.st_ino:
-                        key=(st.st_dev,st.st_ino)
-                        if key in hlinks: s.hardlink_dupes+=1; continue
-                        hlinks[key]=(al,sz); htot+=al; happ+=sz
-                    else:
-                        reg_tot+=al; reg_app+=sz
-                    if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
-                    if sz>=big_min and now-st.st_mtime>old_sec:
-                        s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
-                    if dupes_on and sz>=dupe_min and not in_sensitive and not _sensitive_part(e.name):
-                        s.files_for_dupes.setdefault(sz,set()).add(e.path)
-        if not newest:
-            try: newest=os.stat(path).st_mtime
-            except OSError: pass
-        return reg_tot+htot,reg_app+happ,newest,kids,hlinks,htot,happ
+        def make_frame(path, dev, d, rel, in_sensitive, check_accounts):
+            try: it=os.scandir(path)
+            except OSError: s.errors+=1; return None
+            return {"path":path,"dev":dev,"d":d,"rel":rel,"in_sensitive":in_sensitive,"check_accounts":check_accounts,"it":it,"pending":None,
+                    "reg_tot":0,"reg_app":0,"htot":0,"happ":0,"newest":0,"kids":{} if d<=s.a.max_depth else None,"hlinks":{}}
+        def failed_result(d):
+            return (0,0,0,{} if d<=s.a.max_depth else None,{},0,0)
+        rootf=make_frame(path,dev,d,rel,in_sensitive,check_accounts)
+        if rootf is None: return failed_result(d)
+        stack=[rootf]; result=None
+        while stack:
+            fr=stack[-1]
+            if fr["pending"] is not None:
+                t,ap,nw,ck,ch,c_htot,c_happ=result; result=None
+                pend=fr["pending"]; fr["pending"]=None
+                if pend["name"] in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(pend["path"], nw, s.a.stale_days, now):
+                    del s.stale[pend["stale_idx"]:]
+                    s.stale.append({"path":pend["path"],"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
+                if fr["kids"] is not None: fr["kids"][pend["path"]]=(t,ap,nw,ck if t>=min_exp else None)
+                fr["reg_tot"]+=t-c_htot; fr["reg_app"]+=ap-c_happ; fr["newest"]=max(fr["newest"],nw)
+                if ch:
+                    if len(ch)>len(fr["hlinks"]):
+                        fr["hlinks"],ch=ch,fr["hlinks"]
+                        fr["htot"],c_htot=c_htot,fr["htot"]
+                        fr["happ"],c_happ=c_happ,fr["happ"]
+                    for hk,hv in ch.items():
+                        if hk in fr["hlinks"]: s.hardlink_dupes+=1
+                        else: fr["hlinks"][hk]=hv; fr["htot"]+=hv[0]; fr["happ"]+=hv[1]
+                continue
+            try: e=next(fr["it"])
+            except StopIteration:
+                fr["it"].close()
+                if not fr["newest"]:
+                    try: fr["newest"]=os.stat(fr["path"]).st_mtime
+                    except OSError: pass
+                result=(fr["reg_tot"]+fr["htot"],fr["reg_app"]+fr["happ"],fr["newest"],fr["kids"],fr["hlinks"],fr["htot"],fr["happ"])
+                stack.pop(); continue
+            except OSError:
+                s.errors+=1; fr["it"].close()
+                if not fr["newest"]:
+                    try: fr["newest"]=os.stat(fr["path"]).st_mtime
+                    except OSError: pass
+                result=(fr["reg_tot"]+fr["htot"],fr["reg_app"]+fr["happ"],fr["newest"],fr["kids"],fr["hlinks"],fr["htot"],fr["happ"])
+                stack.pop(); continue
+            try:
+                if e.is_symlink(): s.symlinks+=1; continue
+                st=e.stat(follow_symlinks=False)
+            except OSError: s.errors+=1; continue
+            if has_win_attrs and (st.st_file_attributes & 0x400): s.symlinks+=1; continue
+            mode=st.st_mode
+            if stat.S_ISDIR(mode):
+                if (st.st_dev and fr["dev"] and st.st_dev!=fr["dev"]) or e.path in SYSTEM_SKIP: continue
+                if fr["check_accounts"] and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
+                child_rel=f"{fr['rel']}/{e.name}" if fr["rel"] else e.name
+                child_sens=fr["in_sensitive"] or (dupes_on and _sensitive_part(e.name))
+                fr["pending"]={"name":e.name,"path":e.path,"stale_idx":len(s.stale)}
+                child=make_frame(e.path, fr["dev"], fr["d"]+1, child_rel, child_sens, e.name.lower() in ACCOUNT_PARENTS)
+                if child is None: result=failed_result(fr["d"]+1)
+                else: stack.append(child)
+            elif stat.S_ISREG(mode):
+                sz=st.st_size; al=st.st_blocks*512 if has_blocks else sz; fr["newest"]=max(fr["newest"],st.st_mtime)
+                if st.st_nlink>1 and st.st_ino:
+                    key=(st.st_dev,st.st_ino)
+                    if key in fr["hlinks"]: s.hardlink_dupes+=1; continue
+                    fr["hlinks"][key]=(al,sz); fr["htot"]+=al; fr["happ"]+=sz
+                else:
+                    fr["reg_tot"]+=al; fr["reg_app"]+=sz
+                if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
+                if sz>=big_min and now-st.st_mtime>old_sec:
+                    s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
+                if dupes_on and sz>=dupe_min and not fr["in_sensitive"] and not _sensitive_part(e.name):
+                    s.files_for_dupes.setdefault(sz,set()).add(e.path)
+        return result
 
 def category(p):
     q=p.replace("\\","/").lower()+"/"

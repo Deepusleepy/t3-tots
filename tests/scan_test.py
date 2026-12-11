@@ -154,11 +154,14 @@ class OtherUsers(unittest.TestCase):
         plan_p.write_text(json.dumps({
             "title": "Plan __DATA__ <tag>", "machine": "m", "date": "2026-12-11",
             "drives": [{"machine": "m", "name": "c:", "total_bytes": 0, "used_bytes": 0}],
-            "items": [{"id": "a 1", "name": "x", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
+            "items": [{"id": "a 1", "name": "x __TITLE__ y", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
         }), encoding="utf-8")
         mr.main(str(plan_p), str(out_p))
         html_out = out_p.read_text(encoding="utf-8")
         self.assertIn("<title>Plan __DATA__ &lt;tag&gt;</title>", html_out)
+        self.assertIn('"name": "x __TITLE__ y"', html_out.split("const P=")[1].split(";const RISK")[0], "a plan field containing __TITLE__ is not rewritten to the page title")
+        plan_p.write_text(json.dumps({"title": "t", "machine": "m", "date": "2026-12-11", "drives": [{"name": "C:", "total_bytes": 0, "used_bytes": 0}], "items": []}), encoding="utf-8")
+        with self.assertRaises(AssertionError): mr.main(str(plan_p), str(out_p))
         self.assertNotIn("<!--", html_out.split("const P=")[1].split(";const RISK")[0])
         # report.py: --tz before positional args, md() bold not crossing <code>, T() escaping, preparing badge
         exp_p = tmp / "exp.json"; rep_p = tmp / "rep.html"
@@ -201,6 +204,39 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(by_name.get("b"), 0.01)
         self.assertEqual(r["tree"]["apparent_gb"], 0.01)
 
+
+    def test_deep_tree_does_not_crash_the_scan(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3scan-deep-"))
+        depth = 1050  # just past the default recursion limit: the old recursive walk died here
+        def remove_deep(): # relative stepping only: absolute paths down here exceed MAX_PATH on Windows
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                for _ in range(depth): os.chdir("d")
+                try: os.remove("file.bin")
+                except OSError: pass
+                for _ in range(depth): os.chdir(".."); os.rmdir("d")
+            except OSError: pass
+            finally: os.chdir(cwd)
+            shutil.rmtree(tmp, True)
+        self.addCleanup(remove_deep)
+        cwd0 = os.getcwd()
+        try: # relative stepping here too: absolute paths exceed MAX_PATH long before depth 1050 on Windows
+            os.chdir(tmp)
+            for _ in range(depth): os.mkdir("d"); os.chdir("d")
+            pathlib.Path("file.bin").write_bytes(b"x" * 6000000)
+        except OSError:
+            self.skipTest("filesystem refused a deep tree")
+        finally: os.chdir(cwd0)
+        out, argv = io.StringIO(), sys.argv
+        sys.argv = [SCAN, str(tmp), "--min-gb", "0", "--jobs", "1"]
+        try:
+            with contextlib.redirect_stdout(out): runpy.run_path(SCAN, run_name="__main__")
+        finally:
+            sys.argv = argv
+        r = json.loads(out.getvalue())["results"][0]
+        self.assertEqual(r["errors"], 0)
+        self.assertGreater(r["tree"]["apparent_gb"], 0, "the file at the bottom of the deep tree is counted")
 
 class PublicSafetyFixtures(unittest.TestCase):
     """The public-safety scan allows only the exact fixture values in the test files that need them."""
