@@ -112,12 +112,25 @@ def safe_sha(value, what):
     if not isinstance(value, str) or not SAFE_SHA.fullmatch(value):
         sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
     return value
+def safe_tag(tag):  # a release tag becomes a path component (SYNC/<tag>, backup stamps): one component, never a traversal
+    if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tag or ""):
+        sys.exit(f"BAD_TAG: unsafe release tag {tag!r} - nothing written")
+    return tag
+def safe_id(sid):  # a skill id from a plan/CLI becomes a path component under LIVE/SYNC: same single-component rule
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid or ""):
+        sys.exit(f"BAD_ID: unsafe skill id {sid!r} - nothing written")
+    return sid
 def tools(m):
     out = []
     for f in m["files"]:
         if f.get("kind", "tool") != "tool": continue
         p = safe_rel(f.get("path"), "path")
         out.append({**f, "path": p, "dest": safe_rel(f.get("dest", p), "dest"), "sha256": safe_sha(f.get("sha256"), "sha256")})
+    seen_paths, seen_dests = set(), set()  # duplicates would silently last-win in install_box's dicts and drop a file
+    for f in out:
+        if f["path"] in seen_paths: sys.exit(f"BAD_MANIFEST: duplicate path {f['path']} - nothing installed")
+        if f["dest"] in seen_dests: sys.exit(f"BAD_MANIFEST: duplicate dest {f['dest']} - nothing installed")
+        seen_paths.add(f["path"]); seen_dests.add(f["dest"])
     return out
 def fetch_many(tag, paths, reader=None):
     rd = reader or (lambda p: fetch(tag, p))
@@ -126,6 +139,7 @@ def fetch_many(tag, paths, reader=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(paths))) as ex:
         return dict(zip(paths, ex.map(rd, paths)))
 def install_box(tag, mb):
+    tag = safe_tag(tag)
     m = json.loads(mb)
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing installed")
     want = {f["path"]: [f["dest"], f["sha256"]] for f in tools(m)}
@@ -245,6 +259,7 @@ def merge3(base, yours, theirs):  # your edit and the release's change in one te
     return out + base[pos:]
 pick = lambda o, a, b: (b, True) if a == o else (a, True) if b == o or a == b else (None, False)  # one field, three ways
 def backup(tag, files):  # copies of live skills in a folder of their own -> that folder, or None when there was nothing to copy
+    safe_tag(tag)
     if not files: return None
     root = SYNC / "backups"; root.mkdir(parents=True, exist_ok=True); stamp = f"{tag}-{time.strftime('%Y%m%d-%H%M%S')}"
     for n in range(1000):
@@ -264,7 +279,9 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
         p = safe_rel(f.get("path"), "path")
         want_sha = safe_sha(f.get("sha256"), "sha256")
         sid = dest.split("/")[0]
-        if not sid.startswith("t3-") or dest != sid + "/SKILL.md": continue
+        if not sid.startswith("t3-"): continue
+        if dest != sid + "/SKILL.md": sys.exit(f"BAD_MANIFEST: skill {sid} dest {dest} is not {sid}/SKILL.md - nothing written")  # a multi-file t3 skill must fail loudly here, not silently never reach the box
+        if any(s == sid for s, _, _ in items): sys.exit(f"BAD_MANIFEST: duplicate skill {sid} - nothing written")
         items.append((sid, p, want_sha))
     fetched = fetch_many(tag, [p for _, p, _ in items], reader=rd)
     rel, bad = {}, []
@@ -275,6 +292,7 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
     if bad: sys.exit("HASH_MISMATCH " + " ".join(bad) + " - nothing written")
     return m, rel
 def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=None):
+    tag = safe_tag(tag)  # before anything reads SYNC/<tag> (the --write path rmtree's it)
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
     m, rel = rel_skills(tag, SRC)
@@ -434,7 +452,7 @@ elif cmd == "recheck":  # right before applying a plan: was any live skill chang
     need_args(args, 2, "recheck DIR [ID...]")
     out = pathlib.Path(args[1]); plan = json.loads((out / "PLAN.json").read_text("utf-8")); only = set(args[2:]); moved = []
     for e in plan["apply_in_order"] + plan["ask_the_owner"]:
-        f = LIVE / e["id"] / "SKILL.md"
+        f = LIVE / safe_id(e["id"]) / "SKILL.md"
         if (only and e["id"] not in only) or "live" not in e: continue
         if not f.is_file() or digest(e["id"], norm(skill_text(f))) != e["live"]: moved.append(f)
     if not moved: print(f"OK nothing changed since this plan was made ({out})"); sys.exit(0)
@@ -443,7 +461,7 @@ elif cmd == "recheck":  # right before applying a plan: was any live skill chang
     sys.exit(1)
 elif cmd in ("rebase", "keep"):
     need_args(args, 3, f"{cmd} ID TAG")
-    sid, t = args[1], args[2]; f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
+    sid, t = safe_id(args[1]), safe_tag(args[2]); f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
     try: e = json.loads(f.read_text("utf-8")); new = digest(sid, (e["name"], e["description"], e["body"].strip("\n")))
     except Exception: new = None
     st = load_state()

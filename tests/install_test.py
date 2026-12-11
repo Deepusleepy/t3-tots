@@ -113,6 +113,30 @@ class Fetcher(unittest.TestCase):
         r = run(self.f, "skills", "v1.5.2", "--from", str(src), dst=self.dst, env={"T3TOTS_LIVE_SKILLS": str(live)})
         self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
 
+    def test_bad_manifest_duplicate_dest_installs_nothing(self):
+        src = self.tmp / "dup"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
+        m = json.loads((src / "manifest.json").read_text())
+        m["files"][0]["dest"] = m["files"][1]["dest"]
+        (src / "manifest.json").write_text(json.dumps(m))
+        r = run(self.f, "box", "--from", str(src), dst=self.dst)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr); self.assertIn("duplicate dest", r.stdout + r.stderr)
+        self.assertFalse(self.dst.exists())
+
+    def test_bad_manifest_skill_dest_shape_is_rejected_loudly(self):
+        src = self.tmp / "bad-shape"; src.mkdir(); live = self.tmp / "live-shape"; live.mkdir()
+        (src / "manifest.json").write_text(json.dumps({"version": "v1.5.2", "files": [{"kind": "skill", "path": "skills/t3-x/extra.md", "dest": "t3-x/extra.md", "sha256": "0" * 64}]}))
+        r = run(self.f, "skills", "v1.5.2", "--from", str(src), dst=self.dst, env={"T3TOTS_LIVE_SKILLS": str(live)})
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+
+    def test_skills_tag_traversal_is_refused_and_touches_nothing(self):
+        live = self.tmp / "live-tag"; live.mkdir(); sync = self.tmp / "sync"
+        victim = self.tmp / "victim"; victim.mkdir(); (victim / "keep.txt").write_text("keep me")
+        src = self.tmp / "src-tag"; src.mkdir()
+        env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(sync)}
+        r = run(self.f, "skills", "../victim", "--write", "--from", str(src), dst=self.dst, env=env)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_TAG", r.stdout + r.stderr)
+        self.assertEqual((victim / "keep.txt").read_text(), "keep me"); self.assertFalse(sync.exists())
+
     def test_bad_hash_installs_nothing(self):
         src = self.tmp / "src"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
         (src / "tools" / "t3q.py").write_text("tampered\n")
@@ -206,6 +230,12 @@ class SyncSkills(unittest.TestCase):
     def test_name_must_match_folder(self):
         self.skill("t3-a", "ok\n"); (self.live / "t3-b").mkdir(); shutil.copy(self.live / "t3-a" / "SKILL.md", self.live / "t3-b")
         r = self.sync(); self.assertEqual(r.returncode, 1); self.assertIn("frontmatter name must be t3-b", r.stdout)
+
+    def test_repo_skills_pass_the_frontmatter_gate(self):
+        env = {k: v for k, v in os.environ.items() if k != "T3TOTS_PRIVATE_WORDS"}
+        env.update(HOME=str(self.tmp), T3TOTS_NO_PRIVATE_WORDS="1")
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "sync-skills"), "--from", str(ROOT / "skills"), "--dry-run"], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_dry_run_and_prune(self):
         self.skill("t3-a", "a\n"); self.skill("t3-b", "b\n"); self.sync()

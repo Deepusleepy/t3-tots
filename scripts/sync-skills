@@ -49,7 +49,7 @@ def frontmatter_problem(slug, text):
     desc = re.search(r"^description:\s*(.*?)(?=^\S|\Z)", m.group(1), re.M | re.S)
     if not desc or not desc.group(1).strip():
         return "frontmatter needs a description"
-    if not re.search(r"\b(when|before|use\s+(?:only\s+|it\s+)?(?:for|on|when))\b", desc.group(1), re.I):
+    if not re.search(r"\b(when|before|use\s+(?:only\s+|it\s+)?(?:for|on|when)|only\s+for)\b", desc.group(1), re.I):
         return "description must say when to use the skill (for example \"Use for ...\" or \"... when ...\")"
     return None
 
