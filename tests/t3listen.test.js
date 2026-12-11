@@ -1693,6 +1693,16 @@ test("mutating commands with --dry-run fail closed and write nothing", async () 
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("pruneThreadMaps: snapshot pruning drops threads that left T3 but keeps live and still-sent ones", () => {
+  const meta = new Map([["live", 1], ["sent", 2], ["gone", 3]]), known = new Map([["live", "r"], ["gone", null]]), runSeen = new Map([["gone", {}], ["sent", {}]]);
+  l.pruneThreadMaps([meta, known, runSeen], new Set(["live", "sent"]));
+  assert.deepEqual([...meta.keys()], ["live", "sent"]);
+  assert.deepEqual([...known.keys()], ["live"]);
+  assert.deepEqual([...runSeen.keys()], ["sent"]);
+  l.pruneThreadMaps([meta], new Set());
+  assert.equal(meta.size, 0);
+});
+
 test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
   const now = Date.parse("2026-12-03T17:30:00Z"), day = 24 * 3600e3;
   assert.equal(l.staleClosing({ closing: true, closedAt: now - 2 * day }, now, 1440), true);
