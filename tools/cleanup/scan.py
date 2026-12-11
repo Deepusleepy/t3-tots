@@ -92,8 +92,10 @@ class Scanner:
                     if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
                     child_rel=f"{rel}/{e.name}" if rel else e.name
                     child_sens=in_sensitive or (dupes_on and _sensitive_part(e.name))
+                    stale_idx=len(s.stale)
                     t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel, child_sens, e.name.lower() in ACCOUNT_PARENTS)
                     if e.name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(e.path, nw, s.a.stale_days, now):
+                        del s.stale[stale_idx:]
                         s.stale.append({"path":e.path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
                     if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
                     reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)

@@ -125,19 +125,22 @@ class OtherUsers(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         proj = tmp / "small-proj"
         nm = proj / "node_modules"
-        nm.mkdir(parents=True)
+        nested = nm / "pkg" / "node_modules"
+        nested.mkdir(parents=True)
         (proj / "package.json").write_text("{}", encoding="utf-8")
-        f = nm / "pkg.bin"
-        f.write_bytes(b"x" * 1000)
+        pkg_json = nm / "pkg" / "package.json"
+        pkg_json.write_text("{}", encoding="utf-8")
+        f = nm / "pkg.bin"; f.write_bytes(b"x" * 1000)
+        f2 = nested / "inner.bin"; f2.write_bytes(b"y" * 1000)
         old = 1_600_000_000
-        os.utime(f, (old, old)); os.utime(nm, (old, old))
+        for p in (pkg_json, f, f2, nested, nm): os.utime(p, (old, old))
         spec = importlib.util.spec_from_file_location("scan_mod2", SCAN)
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
         a = type("A", (), {"min_gb": 10, "share": 0.5, "max_depth": 8, "stale_days": 30, "dupes": False, "dupe_min_mb": 50, "big_mb": 1000, "old_days": 365, "jobs": 1})()
         with mock.patch.object(mod, "STALE_MIN_BYTES", 500):
             res = mod.scan_one(str(tmp), a)
         self.assertEqual(len(res["stale_artifacts"]), 1, res["stale_artifacts"])
-        self.assertTrue(res["stale_artifacts"][0]["path"].endswith("node_modules"))
+        self.assertEqual(pathlib.Path(res["stale_artifacts"][0]["path"]), nm)
 
     def test_make_report_and_report_escape_and_drive_matching(self):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3rep-"))

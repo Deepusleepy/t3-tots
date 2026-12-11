@@ -91,8 +91,8 @@ function homeRedactor(home = os.homedir()) {
   if (!home || home.length <= 1) return (s) => s;
   const trimmed = home.replace(/[\\/]+$/, "");
   if (trimmed.length <= 1) return (s) => s;
-  const esc = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\\|\//g, "[\\\\/]");
-  const re = new RegExp(`${esc}(?=$|[\\\\/:"'\`,;\\s)}\\]])`, process.platform === "win32" ? "gi" : "g");
+  const esc = trimmed.split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]");
+  const re = new RegExp(`${esc}(?![A-Za-z0-9_-])`, process.platform === "win32" ? "gi" : "g");
   return (s) => String(s).replace(re, "~");
 }
 module.exports = { LIVE_RUN, homeRedactor, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

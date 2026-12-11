@@ -39,3 +39,11 @@ test("lookupThread: a thread in both the shell list and T3's archived list is on
   const arch = { id: "arch-1", title: "Old archived thread", updatedAt: "2026-09-01" };
   assert.equal((await tm.lookupThread("archived", [live, arch], async () => [{ ...arch }])).id, "arch-1");
 });
+
+test("homeRedactor: redacts slash variants and punctuation-followed paths without touching sibling users", () => {
+  const win = tm.homeRedactor("C:\\Users\\you");
+  assert.equal(win("at C:\\Users\\you. PS C:\\Users\\you> dir C:/Users/you/a C:\\Users\\you! C:\\Users\\you|x"), "at ~. PS ~> dir ~/a ~! ~|x");
+  assert.equal(win("C:\\Users\\your\\proj"), "C:\\Users\\your\\proj");
+  const nix = tm.homeRedactor("/Users/you");
+  assert.equal(nix("in /Users/you. and /Users/you/app not /Users/your/app"), "in ~. and ~/app not /Users/your/app");
+});

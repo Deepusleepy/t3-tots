@@ -91,7 +91,7 @@ code{{font:12.5px ui-monospace,Menlo,monospace;background:rgba(127,127,127,.15);
 <h2>Needs you</h2><ul>{lst(waiting,"Nothing is waiting on you.")}</ul>
 <h2>Running now</h2><ul>{lst(running,"Nothing is running.")}</ul>
 <h2>Still open (not settled)</h2><ul>{lst(open_,"Everything is settled.")}</ul>
-<h2>Timeline</h2>{"".join(f"<h4>{E(day)}</h4>"+"".join(card(t) for t in ts) for day, ts in byday.items())}
+<h2>Timeline</h2>{"".join(f"<h4>{day}</h4>"+"".join(card(t) for t in ts) for day, ts in byday.items())}
 <h2>Most-edited files</h2><ul>{"".join(f"<li><code>{E(f)}</code> <span class='meta'>×{n}</span></li>" for f,n in files.most_common(20)) or "<li class='meta'>No file edits recorded (non-git projects only show edits made with the edit tool).</li>"}</ul>
 <h2>Models used</h2><div class="bars">{"".join(f'<div><span class="bar" style="width:{max(6,int(220*n/max(models.values())))}px"></span>{E(m)} <span class="meta">{n}</span></div>' for m,n in models.most_common(10))}</div>
 </main></body></html>'''

@@ -21,8 +21,13 @@ def t3_dir():  # T3 Code stores state in <T3CODE_HOME or ~/.t3>/userdata (dev bu
 D = t3_dir()
 P = os.path.join(D, "statev2.sqlite")
 HOME = os.path.expanduser("~")
-_HOME_TRIM = HOME.rstrip("\\/")
-_HOME_RE = re.compile(re.escape(_HOME_TRIM).replace(r"\\", r"[\\/]").replace("/", r"[\\/]") + r'(?=$|[\\/:"\'`,;\s)}\]])', re.I if os.name == "nt" else 0) if len(_HOME_TRIM) > 1 else None
+def _make_home_re(home, ignore_case=os.name == "nt"):
+    trimmed = (home or "").rstrip("\\/")
+    if len(trimmed) <= 1: return None
+    parts = re.split(r"[\\/]+", trimmed)
+    pat = r"[\\/]".join(re.escape(part) for part in parts) + r"(?![A-Za-z0-9_-])"
+    return re.compile(pat, re.I if ignore_case else 0)
+_HOME_RE = _make_home_re(HOME)
 def tilde(p): return _HOME_RE.sub("~", p, count=1) if _HOME_RE and p else p
 def loc(s):
     try:
@@ -110,9 +115,10 @@ def _thread_details(tids, with_pend_list=False):
             out[row[0]] = row[1:]
     return out
 
+_MAT = "materialized " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 def overview():
     DAYS = env_int("T3_DAYS", 7); ALL = os.environ.get("T3_ALL") == "1"
-    rows = q(f"""with active as materialized (
+    rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
      from {TH} t where t.archived_at is null and t.deleted_at is null
     )
@@ -137,7 +143,7 @@ def overview():
 
 def waiting():
     DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
-    rows = q(f"""with active as materialized (
+    rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
      from {TH} t where t.archived_at is null and t.deleted_at is null
     )

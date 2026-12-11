@@ -41,7 +41,7 @@ const projMap=new Map(projs.map(p=>[p.id,red(p.title)]));
 const out={generatedAt:new Date().toISOString(),days,computer:os.hostname(),projects:projs.map(p=>({title:red(p.title),root:red(p.workspaceRoot)})),threads:new Array(ts.length)};
 const CONC=8;let nextIdx=0;
 const worker=async()=>{for(;;){const idx=nextIdx++;if(idx>=ts.length)return;const t=ts[idx];
- let p;try{p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection}catch(e){out.threads[idx]={title:red(t.title),project:projMap.get(t.projectId),status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,error:red(e.message)};continue}
+ let p;try{p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection}catch(e){if(/^(TOKEN_REJECTED|T3_NOT_REACHABLE)/.test(e.message))throw e;out.threads[idx]={title:red(t.title),project:projMap.get(t.projectId),status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,error:red(e.message)};continue}
  const items=p.turnItems;
  const files=new Map();for(const i of items)if(i.type==="file_change"){const fn=red(i.fileName);files.set(fn,(files.get(fn)||0)+1)}
  for(const c of p.checkpoints||[])for(const f of c.files||[])files.set(red(f.path||f),1);

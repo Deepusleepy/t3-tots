@@ -271,14 +271,17 @@ class T3qTest(unittest.TestCase):
     def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
         with open(T3Q, encoding="utf-8") as f: src = f.read()
         ns = {}
+        exec("import os, re\n" + src[src.index("HOME = os.path.expanduser"):src.index("def loc")], ns)
         exec("import os, re\n" + src[src.index("SENSITIVE_NAME = r"):src.index("def health():")], ns)
-        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub/author.md", 1234), ("sub/notes.txt", 2345)):
+        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub1/author.md", 1234), ("sub2/notes.txt", 2345), ("sub3/deep/x.bin", 3456)):
             p = os.path.join(self.dir, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as f: f.write(b"x" * size)
-        self.assertEqual(ns["_dir_size"](self.dir), 1234 + 2345)
+        self.assertEqual(ns["_dir_size"](self.dir, workers=4), 1234 + 2345 + 3456)
         self.assertEqual(ns["_bind_host"]("::1:3773", 3773), "::1")
         self.assertEqual(ns["_bind_host"]("::1.3773", 3773), "::1")
         self.assertEqual(ns["_bind_host"]("[::]:3773", 3773), "[::]")
         self.assertEqual(ns["_bind_host"]("0.0.0.0:3773", 3773), "0.0.0.0")
+        wre = ns["_make_home_re"](r"C:\Users\you", ignore_case=True)
+        self.assertEqual(wre.sub("~", r"at C:\Users\you. PS c:/users/you> dir C:\Users\your\x"), r"at ~. PS ~> dir C:\Users\your\x")
 
 if __name__ == "__main__": unittest.main(verbosity=1)

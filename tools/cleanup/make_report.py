@@ -52,9 +52,9 @@ def main(src, out):
     drives = plan.get("drives", [])
     ids = set()
     for it in plan["items"]:
+        it["id"] = re.sub(r"[\s|]+", "-", str(it["id"]).strip())
         assert it["id"] not in ids, "duplicate id " + it["id"]; ids.add(it["id"])
         assert it["risk"] in RISK, it["risk"]
-        it["id"] = re.sub(r"[\s|]+", "-", str(it["id"]).strip())
         it.setdefault("action", "keep" if it["risk"] == "keep" else "delete")
         it["action"] = re.sub(r"[\s|]+", "-", str(it["action"]).strip())
         it["drive"] = guess_drive(it, drives)

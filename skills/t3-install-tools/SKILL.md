@@ -51,13 +51,13 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.5"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "859898ce24e1c76ee305f22a0b0b6238badaca41ae5cbeb793a2b07d3221a5a5"],
- "tools/thread-match.js": ["thread-match.js", "57aa7dd36c34c1f4723ba686a96d78e7ba4bb81d5b416491507d5f635d7a2caf"],
- "tools/t3ctl": ["t3ctl", "73a7ec2a2b00144047ab89f7aad6f20f04295da7f5fb2412b47c9cdb75d0fda2"],
+ "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
+ "tools/thread-match.js": ["thread-match.js", "2a5fe3007e275c55eb21e1ac904d7d3e78b0adb137a716f6bb62a6571cae4b2f"],
+ "tools/t3ctl": ["t3ctl", "8180d855991226fbb84813d34e94692ef8bc18e0a1ab62ec436cfd91b124784d"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "065c057d92c1b8ef0696091d40c14b968fda37559ce6209933c8680b6ce910fd"],
+ "tools/t3listen": ["t3listen", "0a827c95670104f2e59a35cbc0b011ae08f09f8aabbd14ea63b1e0e0f6d6507c"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "fa75c50ceee59bc0f1ddbc0ad8d07136c5378aed6c1f7be21b01479b1060aa31"],
+ "tools/export.js": ["export.js", "bebff0e5c0b36307d336f897708029d258e5287ccd6843e70c2f71c05959b733"],
  "tools/survey.js": ["survey.js", "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c"],
  "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
@@ -65,9 +65,9 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "694698c957e10a874d16bd824846687a6fb0362ed87dc01ed650abb9709b7acd"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "75fd84ffa5d983d56de5998fdc00b428ecc1cad5780ab3d244256e880d3f2094"],
- "tools/report/report.py": ["report/report.py", "050990410082743852678a67c22b03fed7658630b745073d0aad01274d89e87d"]
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "9b7c5d14a7cb5e420c55e78c449d09d4b455423e50a8b053126a9e4b7f925bb8"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "f10379323582d8891c5f1b8963d6b134642d7bba186864ee8164154854788e85"],
+ "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))
 LIVE = pathlib.Path(os.environ.get("T3TOTS_LIVE_SKILLS", "/home" + "/box/agent-data/workflows"))
