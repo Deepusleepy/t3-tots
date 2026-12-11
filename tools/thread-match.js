@@ -5,6 +5,7 @@
 // lookupThread asks loadArchived() (an array of threads) only when the first list has no strong match.
 // A failed read is appended to NOT_FOUND; a weak match already in hand is kept; AMBIGUOUS is left as it is.
 "use strict";
+const net = require("net"), os = require("os");
 const norm = (s) => String(s == null ? "" : s).toLowerCase().replace(/\s+/g, " ").trim();
 const idLike = (q) => /^[A-Za-z0-9_:-]{8,}$/.test(String(q)); // no whitespace, 8+ chars; colons allowed (thread:project:…)
 const strongMatch = (t, q) => { q = String(q); return t.id === q || (q.length >= 8 && String(t.id).startsWith(q)) || norm(t.title) === norm(q); };
@@ -38,4 +39,51 @@ async function lookupThread(q, listed, loadArchived) {
   const seen = new Set(listed.map((t) => t.id));
   return pickThread([...listed, ...(archived || []).filter((t) => !seen.has(t.id))], q);
 }
-module.exports = { norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread };
+const runtimeInt = (v) => (Number.isInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? +v : NaN);
+function canonicalHost(raw) {
+  let h = String(raw).trim();
+  if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  h = h.toLowerCase();
+  if (h === "localhost") return h;
+  if (net.isIP(h) === 6) { try { return new URL(`http://[${h}]`).hostname.replace(/^\[|\]$/g, ""); } catch {} }
+  return h;
+}
+function localInterfaceHosts(ifaces = os.networkInterfaces()) {
+  const out = new Set();
+  for (const list of Object.values(ifaces || {})) {
+    for (const entry of list || []) {
+      if (!entry || typeof entry.address !== "string") continue;
+      const addr = entry.address.split("%")[0];
+      if (addr) out.add(canonicalHost(addr));
+    }
+  }
+  return out;
+}
+function validateRuntime(rt, { allowRemote = false, tool = "t3ctl", interfaces } = {}) {
+  const bad = (msg) => ({ ok: false, code: "BAD_RUNTIME", message: msg });
+  if (!rt || typeof rt !== "object" || Array.isArray(rt)) return bad("server-runtime.json is malformed; start T3 Code again.");
+  const port = runtimeInt(rt.port);
+  if (!(port >= 1 && port <= 65535)) return bad("server-runtime.json has no usable port; start T3 Code again.");
+  if (rt.pid !== undefined && rt.pid !== null) {
+    const pid = runtimeInt(rt.pid);
+    if (!(pid >= 1 && pid <= 2 ** 31 - 1)) return bad("server-runtime.json has an unusable pid; start T3 Code again.");
+  }
+  let raw = rt.host === undefined || rt.host === null || rt.host === "" ? "127.0.0.1" : rt.host;
+  if (typeof raw !== "string" || raw.length > 64) return bad("server-runtime.json has an unusable host; start T3 Code again.");
+  const bracketed = raw.startsWith("[") || raw.endsWith("]");
+  if (bracketed && !(raw.startsWith("[") && raw.endsWith("]"))) return bad("server-runtime.json has an unusable host; start T3 Code again.");
+  const inner = bracketed ? raw.slice(1, -1) : raw;
+  if (!inner || !/^[A-Za-z0-9.:-]+$/.test(inner)) return bad("server-runtime.json has an unusable host; start T3 Code again.");
+  if ((bracketed || inner.includes(":")) && net.isIP(inner) !== 6) return bad("server-runtime.json has an unusable host; start T3 Code again.");
+  let h = canonicalHost(inner);
+  if (h === "0.0.0.0" || h === "::") h = "127.0.0.1";
+  const loopback = h === "localhost" || h === "::1" || (net.isIP(h) === 4 && h.startsWith("127."));
+  const isLocal = loopback || localInterfaceHosts(interfaces).has(h);
+  if (!isLocal && !allowRemote) {
+    return { ok: false, code: "T3_REMOTE_HOST", message: `server-runtime.json names a remote host, and ${tool} sends a bearer token over plain HTTP. Use a local T3 Code, or set T3_ALLOW_REMOTE=1 only on a trusted network.` };
+  }
+  const base = `http://${h.includes(":") ? `[${h}]` : h}:${port}`;
+  try { new URL(base); } catch { return bad("server-runtime.json has an unusable host; start T3 Code again."); }
+  return { ok: true, base, host: h, port };
+}
+module.exports = { norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
