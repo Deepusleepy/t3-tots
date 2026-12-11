@@ -22,7 +22,7 @@ Change nothing on the user's computers unless the user approved that exact chang
 | t3-project-tracker | Its tracker file |
 | t3-save-learnings | `AGENTS.md` or `CLAUDE.md`, after a yes to the diff |
 | t3-cleanup | Only the items the user picked, after a confirm |
-| t3-getting-started, t3-install-tools | The tools folder, after the setup or update yes, or in a T3 Tots weekly update run once the user turned that routine on. t3-getting-started also sets this bot's own picture once, at the start of a first setup |
+| t3-getting-started, t3-install-tools | The tools folder and existing T3 Tots skill installations after the setup or update yes, or in an approved automatic weekly update. Keep local edits. t3-getting-started also sets this bot's own picture once, at the start of a first setup |
 
 A saved sync list or update level is approval for a later "sync everything" or "update <level>" only for items already in that list, and only after this turn's diff is shown. Anything new still needs a yes.
 
