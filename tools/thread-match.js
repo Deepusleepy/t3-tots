@@ -15,8 +15,15 @@ function pickThread(all, q) {
   const amb = (m) => { throw new Error(`AMBIGUOUS: ${m.length} threads match "${q}". Pass the full id:\n  ${list(m)}`); };
   const exact = all.find((t) => t.id === q); if (exact) return exact;
   if (q.length >= 8) { const pre = all.filter((t) => String(t.id).startsWith(q)); if (pre.length === 1) return pre[0]; if (pre.length > 1) amb(pre); }
-  const same = all.filter((t) => norm(t.title) === norm(q)); if (same.length === 1) return same[0]; if (same.length > 1) amb(same);
-  const m = all.filter((t) => norm(t.title).includes(norm(q))).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  const query = norm(q), same = [], m = [];
+  for (const t of all) {
+    const title = norm(t.title);
+    if (title === query) same.push(t);
+    else if (title.includes(query)) m.push(t);
+  }
+  if (same.length === 1) return same[0];
+  if (same.length > 1) amb(same);
+  m.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   if (!m.length) throw new Error(`NOT_FOUND: no thread matches "${q}"${/^[0-9a-f-]{1,7}$/i.test(q) ? " (an id prefix needs 8 or more characters)" : ""}. Find it with: T3_Q='<words>' python3 t3q.py thread`);
   if (m.length > 1) amb(m);
   return m[0];
@@ -37,7 +44,13 @@ async function lookupThread(q, listed, loadArchived) {
     throw archiveUnchecked(miss, err);
   }
   const seen = new Set(listed.map((t) => t.id));
-  return pickThread([...listed, ...(archived || []).filter((t) => !seen.has(t.id))], q);
+  const combined = [...listed];
+  for (const t of archived || []) {
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    combined.push(t);
+  }
+  return pickThread(combined, q);
 }
 const runtimeInt = (v) => (Number.isInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? +v : NaN);
 function canonicalHost(raw) {
@@ -47,6 +60,11 @@ function canonicalHost(raw) {
   if (h === "localhost") return h;
   if (net.isIP(h) === 6) { try { return new URL(`http://[${h}]`).hostname.replace(/^\[|\]$/g, ""); } catch {} }
   return h;
+}
+function isLocalIP(h) {
+  if (net.isIP(h) === 4) { const [a, b] = h.split(".").map(Number); return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127); }
+  if (net.isIP(h) === 6) return h === "::1" || /^f(?:[cd][0-9a-f]{2}|e[89ab][0-9a-f]):/i.test(h);
+  return false;
 }
 function localInterfaceHosts(ifaces = os.networkInterfaces()) {
   const out = new Set();
@@ -78,7 +96,7 @@ function validateRuntime(rt, { allowRemote = false, tool = "t3ctl", interfaces }
   let h = canonicalHost(inner);
   if (h === "0.0.0.0" || h === "::") h = "127.0.0.1";
   const loopback = h === "localhost" || h === "::1" || (net.isIP(h) === 4 && h.startsWith("127."));
-  const isLocal = loopback || localInterfaceHosts(interfaces).has(h);
+  const isLocal = loopback || (isLocalIP(h) && localInterfaceHosts(interfaces).has(h));
   if (!isLocal && !allowRemote) {
     return { ok: false, code: "T3_REMOTE_HOST", message: `server-runtime.json names a remote host, and ${tool} sends a bearer token over plain HTTP. Use a local T3 Code, or set T3_ALLOW_REMOTE=1 only on a trusted network.` };
   }
@@ -93,7 +111,7 @@ function homeRedactor(home = os.homedir()) {
   if (trimmed.length <= 1) return (s) => s;
   const esc = trimmed.split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]");
   const re = new RegExp(`${esc}(?![A-Za-z0-9_-])`, process.platform === "win32" ? "gi" : "g");
-  return (s) => String(s).replace(re, "~");
+  return (s) => String(s ?? "").replace(re, "~");
 }
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks).
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;

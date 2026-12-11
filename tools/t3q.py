@@ -85,6 +85,8 @@ def spawned(src, tid): return src in SPAWNED and tid not in STARTED
 # last real activity: newest message or run. updated_at also moves when a thread is settled, renamed or snoozed
 ACT = f"""max(coalesce(t.created_at,''), coalesce((select max(m.created_at) from {MS} m where m.thread_id=t.thread_id),''),
  coalesce((select max(coalesce(r.completed_at, r.requested_at)) from {RU} r where r.thread_id=t.thread_id),''))"""
+GROUPED_ACT = "max(coalesce(t.created_at,''), coalesce(ma.mx,''), coalesce(ra.mx,''))"
+ACT_JOIN = f"left join (select thread_id, max(created_at) mx from {MS} group by thread_id) ma on ma.thread_id=t.thread_id left join (select thread_id, max(coalesce(completed_at,requested_at)) mx from {RU} group by thread_id) ra on ra.thread_id=t.thread_id"
 SETTLED = "(json_extract(t.payload_json,'$.settledOverride')='settled' or (json_extract(t.payload_json,'$.settledAt') is not null and coalesce(json_extract(t.payload_json,'$.settledOverride'),'')<>'unsettled'))"
 def asks_q(text):
     tail = [l.strip(" *_>`)") for l in (text or "").splitlines() if l.strip()][-2:]
@@ -113,9 +115,35 @@ def _chunks(seq, n=400):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
 
-def _thread_details(tids, with_pend_list=False):
+def thread_indexes():
+    if sqlite3.sqlite_version_info < (3, 25, 0): return True
+    for table in (MS, RU, RQ):
+        if not q("""select 1 from pragma_index_list(?) i join pragma_index_info(i.name) k
+                    where i.partial=0 and k.seqno=0 and k.name='thread_id' limit 1""", (table,)):
+            return False
+    return True
+
+def _thread_details_grouped(tids, with_pend_list=False):
+    out = {}
+    for part in _chunks(tids):
+        ph = ",".join("?" * len(part))
+        settled = dict(q(f"select t.thread_id, {SETTLED} from {TH} t where t.thread_id in ({ph})", part))
+        runs = dict(q(f"select r.thread_id, {RUNST} from (select thread_id, status, payload_json, row_number() over (partition by thread_id order by ordinal desc) rn from {RU} where thread_id in ({ph})) r where r.rn=1", part))
+        if with_pend_list:
+            pend = dict(q(f"select thread_id, group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
+        else:
+            pend = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
+        ans = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ANSWERABLE} group by thread_id", part))
+        appr = {} if APPROVALS == "0" else dict(q(f"select thread_id, count(*) from projection_pending_approvals a where a.thread_id in ({ph}) and a.status='pending' group by thread_id", part))
+        last = dict(q(f"select thread_id, role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from (select thread_id, role, payload_json, row_number() over (partition by thread_id order by created_at desc) rn from {MS} where thread_id in ({ph})) where rn=1", part))
+        for tid in part:
+            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), appr.get(tid, 0), last.get(tid), settled[tid])
+    return out
+
+def _thread_details(tids, indexed, with_pend_list=False):
     out = {}
     if not tids: return out
+    if not indexed: return _thread_details_grouped(tids, with_pend_list)
     pend_expr = f"(select group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})" if with_pend_list else f"(select count(*) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})"
     for part in _chunks(tids):
         ph = ",".join("?" * len(part))
@@ -133,9 +161,11 @@ def _thread_details(tids, with_pend_list=False):
 _MAT = "materialized " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 def overview():
     DAYS = env_int("T3_DAYS", 7); ALL = os.environ.get("T3_ALL") == "1"
+    indexed = thread_indexes()
+    activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
     rows = q(f"""with active as {_MAT}(
-     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
-     from {TH} t where t.archived_at is null and t.deleted_at is null
+     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
+     from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
     )
     select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act, a.src
     from active a left join projection_projects p on p.project_id=a.project_id
@@ -144,7 +174,7 @@ def overview():
     for r in rows:
         if ALL or not spawned(r[4], r[0]): mine.append(r)
         else: hidden[r[1]] = hidden.get(r[1], 0) + 1
-    details = _thread_details([r[0] for r in mine], with_pend_list=False)
+    details = _thread_details([r[0] for r in mine], indexed, with_pend_list=False)
     print(f"T3 threads active in last {DAYS} days: {len(mine)} shown, {len(rows)-len(mine)} agent-spawned hidden (T3_ALL=1 shows them)")
     for tid, proj, title, upd, src in mine:
         det = details.get(tid)
@@ -158,9 +188,11 @@ def overview():
 
 def waiting():
     DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
+    indexed = thread_indexes()
+    activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
     rows = q(f"""with active as {_MAT}(
-     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
-     from {TH} t where t.archived_at is null and t.deleted_at is null
+     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
+     from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
      (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
@@ -168,7 +200,7 @@ def waiting():
     from active t left join projection_projects p on p.project_id=t.project_id
     where t.act >= ? order by t.act desc""", (since(DAYS),))
     keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5] or r[6]]
-    details = _thread_details([r[0] for r in keep], with_pend_list=True)
+    details = _thread_details([r[0] for r in keep], indexed, with_pend_list=True)
     n = 0
     for tid, proj, title, upd, src, _, _ in keep:
         det = details.get(tid)

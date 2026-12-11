@@ -35,6 +35,8 @@ function log(...a) {
   } catch {}
 }
 const die = (code, msg) => { if (TOLOG) log(`${code}: ${msg}`); console.error(`${code}: ${msg}`); process.exit(1); };
+if (["install", "uninstall", "status"].includes(cmd) && process.env.T3LISTEN_LABEL && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(process.env.T3LISTEN_LABEL))
+  die("BAD_LABEL", `T3LISTEN_LABEL ${JSON.stringify(process.env.T3LISTEN_LABEL)} is not a plain label (letters, digits, dot, dash, underscore; max 64 chars)`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
 function makeJsonCache() {
@@ -210,11 +212,28 @@ async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Nam
   return { url, headers };
 }
 function saveConf(c) { const tmp = `${CONF}.${process.pid}.part`; fs.writeFileSync(tmp, JSON.stringify(c, null, 1) + "\n", { mode: 0o600 }); fs.renameSync(tmp, CONF); lockDown(CONF); }
+async function editConfig(edit) {
+  const lock = CONF + ".lock", deadline = Date.now() + 5000;
+  for (;;) {
+    try { fs.mkdirSync(lock, { mode: 0o700 }); break; }
+    catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) die("CONFIG_BUSY", "Another command is editing listen.json. If no editor is running, check for a leftover listen.json.lock directory.");
+      await sleep(40);
+    }
+  }
+  const release = () => fs.rmdirSync(lock);
+  process.once("exit", release);
+  try { edit(); }
+  finally { process.off("exit", release); release(); }
+}
 async function setup() {
   const { url, headers } = await readHook("T3 Tots listener setup");
-  const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
-  saveConf(c);
-  console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  return editConfig(() => {
+    const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
+    saveConf(c);
+    console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  });
 }
 
 // ---------- T3 connection (same discovery as t3ctl) ----------
@@ -571,7 +590,7 @@ class Bot {
     if (perishable(copy) && Object.keys(this.st.pending).length >= MAX_BOT_PENDING) return this.combine(copy, "too many kept for this bot");
     this.st.pending[copy.eventId] = { e: copy, rounds: 0, since: Date.now() }; if (save) saveState();
     this.inFlight.add(copy.eventId);
-    this.chain = this.chain.then(() => this.deliver(copy)).catch((err) => log("error:", err.message)).finally(() => this.inFlight.delete(copy.eventId));
+    this.deliver(copy).catch((err) => log("error:", err.message)).finally(() => this.inFlight.delete(copy.eventId));
   }
   keep(item) { // undelivered: kept for the retry rounds and across a restart
     if (this.main) return retryLater(item);
@@ -600,7 +619,12 @@ class Bot {
       this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
     }
   }
-  async deliver(e) { // one stamped event -> true when nothing is left to keep for this bot
+  deliver(e) {
+    const result = this.chain.then(() => this.deliverNext(e));
+    this.chain = result.catch(() => {});
+    return result;
+  }
+  async deliverNext(e) { // one stamped event -> true when nothing is left to keep for this bot
     let timeouts = 0;
     if (this.gone) return true; // removed from listen.json while this waited its turn
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
@@ -1074,13 +1098,27 @@ function connect(ep) {
     const gen = ++liveGen;
     let first = true, last = Date.now(), busy = Promise.resolve(), closed = false, settled = false, graceTimer = null;
     const id = String(Date.now());
-    const work = (fn) => { busy = busy.then(fn).catch((err) => log("error:", err.message)); };
+    const pending = new Map();
+    const drain = () => Promise.all([busy, ...pending.values()]);
+    const work = (v) => {
+      const key = v?.kind === "thread.updated" ? v.thread?.id : v?.kind === "thread.removed" ? v.threadId : null;
+      const run = () => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen });
+      const report = (err) => log("error:", err.message);
+      if (!key || (!pending.has(key) && pending.size >= 6)) {
+        busy = drain().then(run).catch(report);
+        pending.clear();
+        return;
+      }
+      const next = (pending.get(key) || busy).then(run).catch(report);
+      pending.set(key, next);
+      next.then(() => { if (pending.get(key) === next) pending.delete(key); });
+    };
     const finish = (result) => {
       if (settled) return;
       settled = true; closed = true; listening = false;
       if (liveGen === gen) liveGen++;
       clearInterval(hb); clearTimeout(graceTimer);
-      busy.then(() => resolve(result));
+      drain().then(() => resolve(result));
     };
     const hb = setInterval(() => {
       if (Date.now() - last <= SILENT_MS) { try { ws.send(JSON.stringify({ _tag: "Ping" })); } catch {} return; }
@@ -1097,11 +1135,12 @@ function connect(ep) {
       if (closed) return;
       last = heardAt = Date.now(); let msgs; try { msgs = JSON.parse(ev.data); } catch { return; } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue;
         if (m._tag === "Ping") { ws.send(JSON.stringify({ _tag: "Pong" })); continue; }
         if (m._tag === "Exit" || m._tag === "Defect") { log("T3 ended the stream:", clean(JSON.stringify(m.exit || m)).slice(0, 300)); ws.close(); continue; }
         if (m._tag !== "Chunk") continue;
         ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
-        for (const v of m.values || []) work(() => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen }));
+        for (const v of m.values || []) work(v);
       }
     };
     ws.onerror = () => {};
@@ -1264,7 +1303,7 @@ async function run() {
 }
 
 // ---------- login autostart ----------
-const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...o });
+const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"], ...o });
 const tryRun = (c, a) => { try { return { ok: true, out: sh(c, a) }; } catch (e) { return { ok: false, out: String(e.stdout || "") + String(e.stderr || e.message) }; } };
 const SELF = path.join(DIR, "t3listen"), extra = argv.filter((a) => a === "--approvals" || a === "--allow-remote");
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1321,7 +1360,7 @@ function install() {
   const node = stableNode(process.execPath), args = installArgs();
   if (process.platform === "darwin") {
     const env = Object.entries(autostartEnv()).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join("");
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${LABEL}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(LABEL)}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
     fs.mkdirSync(path.dirname(plistPath()), { recursive: true }); fs.writeFileSync(plistPath(), plist);
     const dom = `gui/${process.getuid()}`; tryRun("launchctl", ["bootout", `${dom}/${LABEL}`]);
     let r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); if (!r.ok) { cp.spawnSync("sleep", ["1"]); r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); }
@@ -1457,34 +1496,51 @@ function saveBots(c) { try { compileRouting(c); } catch (err) { die("BAD_LISTEN_
 const confOrDie = () => { const c = readJSON(CONF, null); if (!c) die("NO_LISTEN_CONFIG", `run setup first: node "${path.join(DIR, "t3listen")}" setup`); return c; };
 async function botsCmd() { console.log(botLines(confOrDie()).join("\n")); }
 async function botCmd() {
-  const sub = argv[1], name = argv[2], c = confOrDie(); c.bots = c.bots || {};
+  const sub = argv[1], name = argv[2];
   if (!["add", "remove"].includes(sub) || !name) die("USAGE", "t3listen bot add <name> [--project p]... [--events a,b] [--threads tots|others] | bot remove <name>");
-  if (sub === "remove") { if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; return saveBots(c); }
+  if (sub === "remove") return editConfig(() => {
+    const c = confOrDie();
+    if (!c.bots?.[name]) die("NOT_FOUND", 'no bot called "' + clean(name) + '"');
+    delete c.bots[name];
+    saveBots(c);
+  });
   if (!BOT_NAME.test(name) || name.toLowerCase() === "main") die("USAGE", `"${clean(name)}" is not a usable bot name (letters, digits, - and _; "main" is the main bot)`);
-  const rule = await ruleFromArgs(), had = c.bots[name], ruled = Object.keys(rule).length > 0;
-  if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
-  if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+  const rule = await ruleFromArgs(), ruled = Object.keys(rule).length > 0;
+  const validate = (had) => {
+    if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
+    if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+  };
+  validate(confOrDie().bots?.[name]);
   const hook = await readHook(`T3 Tots bot "${name}"`);
-  c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
-  saveBots(c);
+  return editConfig(() => {
+    const c = confOrDie();
+    c.bots ||= {};
+    const had = c.bots[name];
+    validate(had);
+    c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
+    saveBots(c);
+  });
 }
 async function subscribeCmd(un) {
-  const name = argv[1], c = confOrDie(), rule = await ruleFromArgs();
+  const name = argv[1], rule = await ruleFromArgs();
   if (!name || !Object.keys(rule).length) die("USAGE", `t3listen ${un ? "unsubscribe" : "subscribe"} <bot|main> [--project p]... [--events ${EVENT_GROUPS.join(",")}] [--threads tots|others]`);
-  const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
-  const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
-  if (un) {
-    const i = only.findIndex(same);
-    if (i < 0) { if (!skip.some(same)) skip.push(rule); }
-    else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
-    else only.splice(i, 1);
-  } else {
-    const i = skip.findIndex(same);
-    if (i >= 0) skip.splice(i, 1);
-    else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
-    else if (!only.some(same)) only.push(rule);
-  }
-  saveBots(c);
+  return editConfig(() => {
+    const c = confOrDie();
+    const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
+    const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
+    if (un) {
+      const i = only.findIndex(same);
+      if (i < 0) { if (!skip.some(same)) skip.push(rule); }
+      else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
+      else only.splice(i, 1);
+    } else {
+      const i = skip.findIndex(same);
+      if (i >= 0) skip.splice(i, 1);
+      else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
+      else if (!only.some(same)) only.push(rule);
+    }
+    saveBots(c);
+  });
 }
 async function test() {
   C = loadConfig(); const bot = optv("--bot"), hook = bot && bot !== "main" ? C.routing.bots[bot] : C;

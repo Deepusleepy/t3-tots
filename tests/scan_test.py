@@ -154,11 +154,14 @@ class OtherUsers(unittest.TestCase):
         plan_p.write_text(json.dumps({
             "title": "Plan __DATA__ <tag>", "machine": "m", "date": "2026-12-11",
             "drives": [{"machine": "m", "name": "c:", "total_bytes": 0, "used_bytes": 0}],
-            "items": [{"id": "a 1", "name": "x", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
+            "items": [{"id": "a 1", "name": "x __TITLE__ y", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
         }), encoding="utf-8")
         mr.main(str(plan_p), str(out_p))
         html_out = out_p.read_text(encoding="utf-8")
         self.assertIn("<title>Plan __DATA__ &lt;tag&gt;</title>", html_out)
+        self.assertIn('"name": "x __TITLE__ y"', html_out.split("const P=")[1].split(";const RISK")[0], "a plan field containing __TITLE__ is not rewritten to the page title")
+        plan_p.write_text(json.dumps({"title": "t", "machine": "m", "date": "2026-12-11", "drives": [{"name": "C:", "total_bytes": 0, "used_bytes": 0}], "items": []}), encoding="utf-8")
+        with self.assertRaises(AssertionError): mr.main(str(plan_p), str(out_p))
         self.assertNotIn("<!--", html_out.split("const P=")[1].split(";const RISK")[0])
         # report.py: --tz before positional args, md() bold not crossing <code>, T() escaping, preparing badge
         exp_p = tmp / "exp.json"; rep_p = tmp / "rep.html"
@@ -200,6 +203,7 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(by_name.get("a"), 0.01)
         self.assertEqual(by_name.get("b"), 0.01)
         self.assertEqual(r["tree"]["apparent_gb"], 0.01)
+
 
 
 class PublicSafetyFixtures(unittest.TestCase):

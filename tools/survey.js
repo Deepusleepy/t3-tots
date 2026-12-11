@@ -13,17 +13,24 @@ const H={Authorization:"Bearer "+T,"x-t3-orchestration-protocol":"2"};const B=rv
 const get=async p=>{let r;try{r=await fetch(B+p,{headers:H,signal:AbortSignal.timeout(30000)})}catch(e){throw new Error(`T3_NOT_REACHABLE: can't reach T3 at ${B} (${(e.cause&&e.cause.code)||e.message}). Is T3 Code open?`)}
  if(r.status===401||r.status===403)throw new Error(`TOKEN_REJECTED (HTTP ${r.status}): the T3 Tots token expired or was revoked. Reissue it (see Token in t3-tots-rules).`);if(!r.ok)throw new Error(p+" "+r.status);return r.json()};
 const red=s=>clean(s??"");
-(async()=>{const j=await get("/api/orchestration/shell");for(const t of j.threads)t.title=red(t.title);
-const P=Object.fromEntries(j.projects.map(p=>[p.id,red(p.title)]));const now=Date.now(),d=s=>(now-Date.parse(s))/864e5;
+(async()=>{const j=await get("/api/orchestration/shell");
+const P=Object.fromEntries(j.projects.map(p=>[p.id,red(p.title)]));const now=Date.now();
 let started={};try{started=JSON.parse(fs.readFileSync(path.join(__dirname,"started-here.json"),"utf8"))||{}}catch{} // threads T3 Tots started count as the user's (same rule as t3ctl)
 const user=j.threads.filter(t=>!/^(mcp|provider)$/.test(t.creationSource)||!!started[t.id]);
 console.log("threads",j.threads.length,"user-made",user.length,"projects",j.projects.length);
-const by={};for(const t of user){const k=P[t.projectId]||"?";by[k]=by[k]||{n:0,n7:0,n30:0,last:""};by[k].n++;if(d(t.updatedAt)<7)by[k].n7++;if(d(t.updatedAt)<30)by[k].n30++;if(t.updatedAt>by[k].last)by[k].last=t.updatedAt}
+const by=Object.create(null),m=Object.create(null),st={},waiting=[],stale=[],recent=[];
+for(const t of user){
+  const age=(now-Date.parse(t.updatedAt))/864e5, k=P[t.projectId]||"?", b=by[k]=by[k]||{n:0,n7:0,n30:0,last:""};
+  b.n++; if(age<7)b.n7++; if(age<30)b.n30++; if(t.updatedAt>b.last)b.last=t.updatedAt;
+  st[t.status]=(st[t.status]||0)+1;
+  if(age<30){const mk=t.modelSelection?.model+" "+((t.modelSelection?.options||[]).find(o=>/effort|variant/i.test(o.id))?.value||"");m[mk]=(m[mk]||0)+1;recent.push(t)}
+  if(t.pendingRuntimeRequest||t.hasActionableProposedPlan||t.lastError)waiting.push(t);
+  if(!(t.settledOverride==="settled"||(!!t.settledAt&&t.settledOverride!=="unsettled"))&&!t.archivedAt&&age>3&&age<30)stale.push(t);
+}
 console.log("\nproject total/7d/30d/last");for(const [k,v] of Object.entries(by).sort((a,b)=>b[1].n30-a[1].n30))console.log(k,v.n,v.n7,v.n30,v.last.slice(0,10));
-const m={};for(const t of user.filter(t=>d(t.updatedAt)<30)){const k=t.modelSelection?.model+" "+((t.modelSelection?.options||[]).find(o=>/effort|variant/i.test(o.id))?.value||"");m[k]=(m[k]||0)+1}
 console.log("\nmodels 30d");for(const [k,v] of Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,12))console.log(v,k);
-console.log("\nstatus");const st={};for(const t of user)st[t.status]=(st[t.status]||0)+1;console.log(st);
-console.log("\nwaiting (pending request / actionable plan / error)");for(const t of user)if(t.pendingRuntimeRequest||t.hasActionableProposedPlan||t.lastError)console.log("-",P[t.projectId],"|",t.title,"|",t.pendingRuntimeRequest?"request":t.hasActionableProposedPlan?"plan":"error",t.updatedAt.slice(0,10));
-console.log("\nstale active (not settled, idle 3-30d)");for(const t of user)if(!(t.settledOverride==="settled"||(!!t.settledAt&&t.settledOverride!=="unsettled"))&&!t.archivedAt&&d(t.updatedAt)>3&&d(t.updatedAt)<30)console.log("-",P[t.projectId],"|",t.title,"|",t.updatedAt.slice(0,10));
-console.log("\nrecent titles 30d");for(const t of user.filter(t=>d(t.updatedAt)<30).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).slice(0,70))console.log(t.updatedAt.slice(5,10),P[t.projectId],"|",t.title);
+console.log("\nstatus");console.log(st);
+console.log("\nwaiting (pending request / actionable plan / error)");for(const t of waiting)console.log("-",P[t.projectId],"|",red(t.title),"|",t.pendingRuntimeRequest?"request":t.hasActionableProposedPlan?"plan":"error",t.updatedAt.slice(0,10));
+console.log("\nstale active (not settled, idle 3-30d)");for(const t of stale)console.log("-",P[t.projectId],"|",red(t.title),"|",t.updatedAt.slice(0,10));
+console.log("\nrecent titles 30d");recent.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));for(const t of recent.slice(0,70))console.log(t.updatedAt.slice(5,10),P[t.projectId],"|",red(t.title));
 })().catch(e=>{console.error("error:",e.message);process.exit(1)});

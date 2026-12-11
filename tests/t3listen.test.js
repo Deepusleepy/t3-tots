@@ -1588,6 +1588,40 @@ test("timeouts: a finish goes into the summary after 3, a question or failure is
   for (const event of ["thread.finished", "thread.cancelled"]) assert.deepEqual([1, 2, 3, 4].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "combine", "combine"], event);
   for (const event of ["request.opened", "request.resolved", "thread.failed", "thread.failed.batch"]) assert.deepEqual([1, 2, 3, 9].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "slow", "slow"], event);
 });
+test("live: a slow read for thread A does not stall thread B's failure behind it", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    f.setThread(busy("A", "rA"), { runs: [{ id: "rA", status: "running", startedAt: now() }], turnItems: [] });
+    f.setThread(busy("B", "rB"), { runs: [{ id: "rB", status: "running", startedAt: now() }], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "snapshot");
+    let reading = false;
+    f.setReadDelay(id => { if (id === "A") reading = true; return id === "A" ? 1200 : 0; });
+    const req = { id: "req-A", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const item = { type: "user_input_request", requestId: "req-A", questions: [{ id: "q", header: "Pick", question: "Which?", options: [{ label: "Blue" }] }] };
+    f.update({ ...busy("A", "rA"), pendingRuntimeRequest: { id: "req-A" } }, { runs: [{ id: "rA", status: "running", startedAt: now() }], turnItems: [item], runtimeRequests: [req] });
+    await f.waitFor(() => reading, 5000, "A is reading");
+    f.update({ id: "B", title: "Thread B", status: "failed", activeRunId: null, latestRunId: "rB" }, { runs: [failRun("rB")], turnItems: [errItem("rB", "boom")] });
+    await f.waitFor(() => f.posts.length >= 1, 8000, "B's failure post");
+    assert.equal(f.posts[0].event, "thread.failed"); assert.equal(f.posts[0].threadId, "B");
+    await f.waitFor(() => f.posts.some((e) => e.event === "request.opened" && e.threadId === "A"), 8000, "A's question eventually posts");
+    assert.ok(f.posts.findIndex((e) => e.threadId === "B") < f.posts.findIndex((e) => e.threadId === "A"), "B's post beats A's despite A being queued first");
+  } finally { await f.close(); }
+});
+
+test("install with an invalid T3LISTEN_LABEL fails BAD_LABEL before writing anything", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-label-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  try {
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), "install"],
+      { env: { ...process.env, T3LISTEN_LABEL: "invalid label", HOME: tmp, APPDATA: tmp } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /BAD_LABEL/, r.out);
+    assert.equal(fs.readdirSync(tmp).sort().join(","), "t3listen,thread-match.js", "nothing was created outside the tools copy");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("request context masks credentials without hiding the question on the next line", () => {
   for (const header of ["Authorization: Bot sample-value", 'password="sample-value']) {
     const p = askProjection(true);

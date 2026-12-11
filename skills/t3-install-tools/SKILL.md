@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.8` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.9` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
@@ -49,24 +49,24 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.8"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.9"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "355a3835602104253fcfdf78ec0dc57a1608b9ddf223d802edeea85497436f7e"],
- "tools/thread-match.js": ["thread-match.js", "cb3d212425ffada63ae2607f86039bca7e69909079465a76d0bbb9465f6d1e54"],
- "tools/t3ctl": ["t3ctl", "29f0b96999cda26da409ec211db1e1613e41aad336b7d9a76130810a430a32b2"],
+ "tools/t3q.py": ["t3q.py", "531fc75aa35daebf40552e9ea93a10574e632aea493e8a8d0e6d3cd3048d3052"],
+ "tools/thread-match.js": ["thread-match.js", "5da69b64ebde84fac9465c82c17436a9766216c7097c3572cb7a2d2a69f1998e"],
+ "tools/t3ctl": ["t3ctl", "ad4a195c0cc396938e70705132295b9d860a12a186201249ac1bb49fac273f3f"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "db6cfb4f7c9829638974ad67da1ac359ac05cab0453b2fc10d61456752a2c452"],
+ "tools/t3listen": ["t3listen", "d4f61f23c497df813eed8633f6f00f233d68611632a63eda6b5383362f0109fe"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
- "tools/survey.js": ["survey.js", "6401b79ad44fd073e667f3b3cbb6b77fa01e8c8e106e277828d8b28c723cbd7a"],
- "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
+ "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],
+ "tools/t3ui": ["t3ui", "ec034293a33a4127047e96f7dfa9256a0156e986574823db6049c94cce1c5cf6"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
  "tools/macos/ui-menuitem.applescript": ["ui-menuitem.applescript", "58280f8b42140398d98481549abb1a99cd5d83457e41cd53553813687732b111"],
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
  "tools/cleanup/scan.py": ["cleanup/scan.py", "9b7c5d14a7cb5e420c55e78c449d09d4b455423e50a8b053126a9e4b7f925bb8"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "f10379323582d8891c5f1b8963d6b134642d7bba186864ee8164154854788e85"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "fe351815f5cf8368340c2d8870d10dc42a174d9a5606d5ec78b2d5fc647ceba1"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))
@@ -112,12 +112,25 @@ def safe_sha(value, what):
     if not isinstance(value, str) or not SAFE_SHA.fullmatch(value):
         sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
     return value
+def safe_tag(tag):
+    if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tag or ""):
+        sys.exit(f"BAD_TAG: unsafe release tag {tag!r} - nothing written")
+    return tag
+def safe_id(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid or ""):
+        sys.exit(f"BAD_ID: unsafe skill id {sid!r} - nothing written")
+    return sid
 def tools(m):
     out = []
     for f in m["files"]:
         if f.get("kind", "tool") != "tool": continue
         p = safe_rel(f.get("path"), "path")
         out.append({**f, "path": p, "dest": safe_rel(f.get("dest", p), "dest"), "sha256": safe_sha(f.get("sha256"), "sha256")})
+    seen_paths, seen_dests = set(), set()
+    for f in out:
+        if f["path"] in seen_paths: sys.exit(f"BAD_MANIFEST: duplicate path {f['path']} - nothing installed")
+        if f["dest"] in seen_dests: sys.exit(f"BAD_MANIFEST: duplicate dest {f['dest']} - nothing installed")
+        seen_paths.add(f["path"]); seen_dests.add(f["dest"])
     return out
 def fetch_many(tag, paths, reader=None):
     rd = reader or (lambda p: fetch(tag, p))
@@ -126,6 +139,7 @@ def fetch_many(tag, paths, reader=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(paths))) as ex:
         return dict(zip(paths, ex.map(rd, paths)))
 def install_box(tag, mb):
+    tag = safe_tag(tag)
     m = json.loads(mb)
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing installed")
     want = {f["path"]: [f["dest"], f["sha256"]] for f in tools(m)}
@@ -245,6 +259,7 @@ def merge3(base, yours, theirs):  # your edit and the release's change in one te
     return out + base[pos:]
 pick = lambda o, a, b: (b, True) if a == o else (a, True) if b == o or a == b else (None, False)  # one field, three ways
 def backup(tag, files):  # copies of live skills in a folder of their own -> that folder, or None when there was nothing to copy
+    safe_tag(tag)
     if not files: return None
     root = SYNC / "backups"; root.mkdir(parents=True, exist_ok=True); stamp = f"{tag}-{time.strftime('%Y%m%d-%H%M%S')}"
     for n in range(1000):
@@ -253,19 +268,22 @@ def backup(tag, files):  # copies of live skills in a folder of their own -> tha
         except FileExistsError: continue
     for f in files: shutil.copy(f, d / f"{f.parent.name}.SKILL.md")
     return d
-def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against that tag's manifest.json
+def rel_skills(tag, src=None, only=None):  # the tag's t3-* skills, each verified against that tag's manifest.json
     if src and (src / tag).is_dir(): src = src / tag  # a folder that holds several releases, one per tag
     rd = (lambda p: (src / p).read_bytes()) if src else None
     m = json.loads((rd or (lambda p: fetch(tag, p)))("manifest.json"))
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing written")
-    items = []
+    items, seen = [], set()
     for f in [f for f in m["files"] if f.get("kind") == "skill"]:
         dest = safe_rel(f.get("dest"), "dest")
         p = safe_rel(f.get("path"), "path")
         want_sha = safe_sha(f.get("sha256"), "sha256")
         sid = dest.split("/")[0]
-        if not sid.startswith("t3-") or dest != sid + "/SKILL.md": continue
-        items.append((sid, p, want_sha))
+        if not sid.startswith("t3-"): continue
+        if dest != sid + "/SKILL.md": sys.exit(f"BAD_MANIFEST: skill {sid} dest {dest} is not {sid}/SKILL.md - nothing written")
+        if sid in seen: sys.exit(f"BAD_MANIFEST: duplicate skill {sid} - nothing written")
+        seen.add(sid)
+        if only is None or only == sid: items.append((sid, p, want_sha))
     fetched = fetch_many(tag, [p for _, p, _ in items], reader=rd)
     rel, bad = {}, []
     for sid, p, want_sha in items:
@@ -275,9 +293,11 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
     if bad: sys.exit("HASH_MISMATCH " + " ".join(bad) + " - nothing written")
     return m, rel
 def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=None):
+    tag = safe_tag(tag)
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
-    m, rel = rel_skills(tag, SRC)
+    m, rel = rel_skills(tag, SRC, only=show)
+    if show and show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
     if not rel: print(f"skills: {tag} manifest lists no skills (before v1.4.0) - skill sync skipped"); return
     if IT in rel:
         t = rel[IT]; lv = LIVE / IT / "SKILL.md"
@@ -293,7 +313,7 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     cache = {tag: rel}
     def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline)
         if t not in cache:
-            try: cache[t] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None)[1]
+            try: cache[t] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None, only=show)[1]
             except (SystemExit, OSError, ValueError): cache[t] = {}
         return cache[t].get(sid)
     repin = lambda sid, text: pin_fix(text, m, tag) if sid == IT else text  # its pins must be this release's in whatever is saved
@@ -341,7 +361,6 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
         both[sid] = {"base": bt, "o": o2, "a": a2, "b": b, "merged": mg}
     gone = sorted(set(live) - set(rel))
     if show:
-        if show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
         x = both.get(show)
         if x and x["o"] is not None:
             print(f"--- your edit of {show} (compared with {x['base']}) ---\n" + udiff(x["o"], x["a"], f"{x['base']}/{show}", f"live/{show}"))
@@ -434,7 +453,7 @@ elif cmd == "recheck":  # right before applying a plan: was any live skill chang
     need_args(args, 2, "recheck DIR [ID...]")
     out = pathlib.Path(args[1]); plan = json.loads((out / "PLAN.json").read_text("utf-8")); only = set(args[2:]); moved = []
     for e in plan["apply_in_order"] + plan["ask_the_owner"]:
-        f = LIVE / e["id"] / "SKILL.md"
+        f = LIVE / safe_id(e["id"]) / "SKILL.md"
         if (only and e["id"] not in only) or "live" not in e: continue
         if not f.is_file() or digest(e["id"], norm(skill_text(f))) != e["live"]: moved.append(f)
     if not moved: print(f"OK nothing changed since this plan was made ({out})"); sys.exit(0)
@@ -443,7 +462,7 @@ elif cmd == "recheck":  # right before applying a plan: was any live skill chang
     sys.exit(1)
 elif cmd in ("rebase", "keep"):
     need_args(args, 3, f"{cmd} ID TAG")
-    sid, t = args[1], args[2]; f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
+    sid, t = safe_id(args[1]), safe_tag(args[2]); f = SYNC / t / f"{sid}.new.json"
     try: e = json.loads(f.read_text("utf-8")); new = digest(sid, (e["name"], e["description"], e["body"].strip("\n")))
     except Exception: new = None
     st = load_state()
