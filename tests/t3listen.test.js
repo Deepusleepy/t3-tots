@@ -1480,8 +1480,8 @@ test("catch-up, live: a failure that happens while catch-up is still reading old
     f.start(); await f.waitFor(() => /watching 1 threads/.test(f.out), 8000, "first snapshot");
     await f.stop();
     for (const id of ["A", "B", "C", "D"]) f.setThread(doneT(id, `${id}1`), doneRun(`${id}1`));
-    f.setReadDelay((id) => (id === "L" ? 0 : 700)); await fakeT3.sleep(50);
-    f.start(); await f.waitFor(() => f.count(/connected to T3/) === 2, 8000, "restart"); await fakeT3.sleep(300);
+    f.setReadDelay((id) => (id === "L" ? 0 : 1200)); await fakeT3.sleep(50);
+    f.start(); await f.waitFor(() => f.count(/connected to T3/) === 2, 8000, "restart"); await fakeT3.sleep(150);
     f.update(failedT("L", "l1"), { runs: [failRun("l1")], turnItems: [errItem("l1", "boom")] });
     await f.waitFor(() => f.posts.length === 2, 12000, "failure and summary");
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.failed", undefined], ["thread.missed.summary", 4]]);
