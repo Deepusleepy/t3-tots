@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 135704,
-   "sha256": "d4f61f23c497df813eed8633f6f00f233d68611632a63eda6b5383362f0109fe",
+   "bytes": 136101,
+   "sha256": "15b99c83b4bde52ffcf0c9e3530af99ddce60b9ab903ca9badf7a94b73d2b25b",
    "targets": [
     "macos",
     "linux",
@@ -206,8 +206,8 @@
    "path": "tools/cleanup/make_report.py",
    "dest": "cleanup/make_report.py",
    "kind": "tool",
-   "bytes": 15799,
-   "sha256": "fe351815f5cf8368340c2d8870d10dc42a174d9a5606d5ec78b2d5fc647ceba1",
+   "bytes": 16065,
+   "sha256": "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673",
    "targets": [
     "macos",
     "linux",
@@ -283,8 +283,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 65971,
-   "sha256": "990867815c55df31664bcbc7245d70a92f00a3650229a1a9f624b307f8e73bf5"
+   "bytes": 66044,
+   "sha256": "a74aea502b53a022cb88880930436611c1f57338710551537cd28b5060621b6b"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

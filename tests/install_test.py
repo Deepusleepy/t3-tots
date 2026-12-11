@@ -158,6 +158,18 @@ class Fetcher(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_TAG", r.stdout + r.stderr)
         self.assertEqual((victim / "keep.txt").read_text(), "keep me"); self.assertFalse(sync.exists())
 
+    def test_invalid_update_and_base_tags_stop_before_manifest_access(self):
+        live = self.tmp / "live"
+        live.mkdir()
+        env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(self.tmp / "sync")}
+        for args in [("update", "bad tag"), ("skills", MANIFEST["version"], "--base", "bad tag", "--write")]:
+            with self.subTest(args=args):
+                r = run(self.f, *args, "--from", str(self.tmp / "missing"), dst=self.dst, env=env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("BAD_TAG", r.stderr)
+                self.assertFalse(self.dst.exists())
+                self.assertFalse((self.tmp / "sync").exists())
+
     def test_bad_hash_installs_nothing(self):
         src = self.tmp / "src"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
         (src / "tools" / "t3q.py").write_text("tampered\n")
@@ -321,12 +333,18 @@ class ScanPrivate(unittest.TestCase):
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), *args, str(f)], capture_output=True, text=True, env=env)
 
     def test_folder_scan_prunes_git_and_pycache(self):
+        from unittest.mock import patch
         gitobj = self.tmp / ".git" / "objects" / "ab"; gitobj.mkdir(parents=True)
         (gitobj / "blob").write_text("ghp_" + "a" * 30 + "\n")
         cache = self.tmp / "__pycache__"; cache.mkdir()
         (cache / "x.pyc").write_text("ghp_" + "b" * 30 + "\n")
-        (self.tmp / "clean.txt").write_text("nothing to see here\n")
-        self.assertEqual(self.m.scan(list(self.m.files([str(self.tmp)])), []), [])
+        clean = self.tmp / "clean.txt"
+        clean.write_text("nothing to see here\n")
+        with patch("os.scandir", wraps=os.scandir) as scanned:
+            self.assertEqual(list(self.m.files([str(self.tmp)])), [clean])
+        visited = {pathlib.Path(call.args[0]) for call in scanned.call_args_list}
+        self.assertNotIn(self.tmp / ".git", visited)
+        self.assertNotIn(cache, visited)
 
     def test_redact_hits_never_prints_the_secret(self):
         f = self.tmp / "leak.txt"; f.write_text("key ghp_" + "a" * 30 + " end\n")

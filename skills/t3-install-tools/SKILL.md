@@ -55,7 +55,7 @@ PINNED = {
  "tools/thread-match.js": ["thread-match.js", "5da69b64ebde84fac9465c82c17436a9766216c7097c3572cb7a2d2a69f1998e"],
  "tools/t3ctl": ["t3ctl", "ad4a195c0cc396938e70705132295b9d860a12a186201249ac1bb49fac273f3f"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "d4f61f23c497df813eed8633f6f00f233d68611632a63eda6b5383362f0109fe"],
+ "tools/t3listen": ["t3listen", "15b99c83b4bde52ffcf0c9e3530af99ddce60b9ab903ca9badf7a94b73d2b25b"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],
@@ -66,7 +66,7 @@ PINNED = {
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
  "tools/cleanup/scan.py": ["cleanup/scan.py", "9b7c5d14a7cb5e420c55e78c449d09d4b455423e50a8b053126a9e4b7f925bb8"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "fe351815f5cf8368340c2d8870d10dc42a174d9a5606d5ec78b2d5fc647ceba1"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))
@@ -138,8 +138,9 @@ def fetch_many(tag, paths, reader=None):
         return {p: rd(p) for p in paths}
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(paths))) as ex:
         return dict(zip(paths, ex.map(rd, paths)))
-def install_box(tag, mb):
+def install_box(tag):
     tag = safe_tag(tag)
+    mb = fetch(tag, "manifest.json")
     m = json.loads(mb)
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing installed")
     want = {f["path"]: [f["dest"], f["sha256"]] for f in tools(m)}
@@ -294,6 +295,7 @@ def rel_skills(tag, src=None, only=None):  # the tag's t3-* skills, each verifie
     return m, rel
 def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=None):
     tag = safe_tag(tag)
+    if base is not None: safe_tag(base)
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
     m, rel = rel_skills(tag, SRC, only=show)
@@ -313,7 +315,10 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     cache = {tag: rel}
     def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline)
         if t not in cache:
-            try: cache[t] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None, only=show)[1]
+            try:
+                safe_tag(t)
+                src = base_src if base_src and (t == boot or (base_src / t).is_dir()) else None
+                cache[t] = rel_skills(t, src, only=show)[1]
             except (SystemExit, OSError, ValueError): cache[t] = {}
         return cache[t].get(sid)
     repin = lambda sid, text: pin_fix(text, m, tag) if sid == IT else text  # its pins must be this release's in whatever is saved
@@ -419,9 +424,9 @@ if cmd == "box":
     # An update installs the new tools first and this script last. Until it is replaced (for example while the owner still
     # has to answer about their edit of t3-install-tools), it must not put its own older release back.
     if cur and vt(cur) > vt(PIN): print(f"OK box tools are {cur}, newer than this script's pin {PIN}: left as they are. This script is replaced when t3-install-tools is updated.")
-    else: install_box(PIN, fetch(PIN, "manifest.json"))
+    else: install_box(PIN)
 elif cmd == "check":
-    rel = latest(); tag = rel["tag_name"]
+    rel = latest(); tag = safe_tag(rel["tag_name"])
     cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else "none"
     print(f"installed {cur} | latest {tag} ({rel.get('published_at', '')[:10]})")
     if tag != cur:
@@ -432,7 +437,7 @@ elif cmd == "check":
         print("release notes:\n" + (rel.get("body") or "(none)"))
     skills(tag)
 elif cmd == "update":
-    need_args(args, 2, "update <tag>"); tag = args[1]; install_box(tag, fetch(tag, "manifest.json"))
+    need_args(args, 2, "update <tag>"); install_box(args[1])
 elif cmd == "skills":
     show = pop_flag(args, "--diff")
     w = "--write" in args
@@ -478,7 +483,7 @@ elif cmd == "emit":
     need_args(args, 3, "emit <macos|linux|windows> <tools dir>")
     os_, d = args[1], args[2]
     if any(c in d for c in "'\"`$;\n"): sys.exit("tools dir must not contain quotes, $, ` or ;")
-    tag, fl = files(os_); tag = safe_rel(tag, "version"); base = raw(tag, "")
+    tag, fl = files(os_); tag = safe_tag(tag); base = raw(tag, "")
     api = f"repos/{REPO}/contents/"
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d

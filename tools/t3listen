@@ -939,7 +939,9 @@ function wsRpc(ep, tag, payload) {
     ws.onmessage = (ev) => {
       let ms; try { ms = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); }
       if (!Array.isArray(ms)) ms = [ms];
-      for (const m of ms) { if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+      for (const m of ms) {
+        if (!m || typeof m !== "object") continue;
+        if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
         if (m._tag === "Exit" && m.requestId === "1") { return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify((m.exit && m.exit.cause) || m.exit || m).slice(0, 300))); }
         if (m._tag === "Defect") return done(reject, new Error("defect")); } };
     ws.onerror = (e) => done(reject, new Error(`ws error ${e.message || ""}`));
@@ -1303,7 +1305,14 @@ async function run() {
 }
 
 // ---------- login autostart ----------
-const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"], ...o });
+function sh(c, a, o = {}) {
+  const timeout = c === "powershell.exe" ? 60000 : 15000;
+  try { return cp.execFileSync(c, a, { encoding: "utf8", timeout, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...o }); }
+  catch (err) {
+    if (c === "powershell.exe" && err.code === "ETIMEDOUT") die("SERVICE_TIMEOUT", `${c} timed out during listener ${cmd}. Check listener status before retrying.`);
+    throw err;
+  }
+}
 const tryRun = (c, a) => { try { return { ok: true, out: sh(c, a) }; } catch (e) { return { ok: false, out: String(e.stdout || "") + String(e.stderr || e.message) }; } };
 const SELF = path.join(DIR, "t3listen"), extra = argv.filter((a) => a === "--approvals" || a === "--allow-remote");
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1326,8 +1335,13 @@ function pidIsListener(pid, platform = process.platform, exec = askOs, alive = (
   if (!r.ok) return alive(pid); // the OS couldn't be asked (no ps, PowerShell blocked): fall back to "is that pid alive", as before
   return /\bnode[\w.@-]*["']?\s.*t3listen["']?\s*(?:$|["']?(?:run\b|--))/i.test(r.out.trim()); // node running "t3listen", "t3listen run" or "t3listen --log": not an editor, and not a one-off command such as status
 }
-function winProcs() { // node processes running THIS t3listen (never touches other node processes)
-  try { return ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ${psq("*" + SELF + "*")} -and $_.CommandLine -like '* run*' } | ForEach-Object { $_.ProcessId }`).split(/\s+/).filter(Boolean).map(Number); } catch { return []; }
+function stopWinListeners() { // node processes running THIS t3listen (never touches other node processes)
+  const procs = ps(`Get-CimInstance Win32_Process -ErrorAction Stop -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ${psq("*" + SELF + "*")} -and $_.CommandLine -like '* run*' } | ForEach-Object { $_.ProcessId }`).split(/\s+/).filter(Boolean).map(Number);
+  for (const pid of procs) {
+    try { process.kill(pid); }
+    catch (err) { if (err.code !== "ESRCH") throw err; }
+  }
+  return procs;
 }
 // systemd unit values: ExecStart and Environment are double-quoted with \\ and \" escaped; % is doubled (specifiers) everywhere and $ in
 // ExecStart (variable expansion). WorkingDirectory takes no quotes, so only % is escaped there. A newline can't be written safely: refuse.
@@ -1367,7 +1381,7 @@ function install() {
     if (!r.ok) die("INSTALL_FAILED", r.out.trim());
     installedLine(`installed: LaunchAgent ${plistPath()} (starts at login, restarts if it crashes; log ${LOG})`);
   } else if (process.platform === "win32") {
-    for (const p of winProcs()) try { process.kill(p); } catch {}
+    stopWinListeners();
     const action = `New-ScheduledTaskAction -Execute ${psq(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "conhost.exe"))} -Argument ${psq(["--headless", node, ...args].map((a) => `"${a}"`).join(" "))} -WorkingDirectory ${psq(DIR)}`;
     const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
       `$ErrorActionPreference='Stop'; $a=${action}; $t=New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"; $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew; $p=New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName ${psq(TASK)} -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName ${psq(TASK)}`]);
@@ -1386,7 +1400,7 @@ function uninstall() {
   if (process.platform === "darwin") { tryRun("launchctl", ["bootout", `gui/${process.getuid()}/${LABEL}`]); const had = fs.existsSync(plistPath()); if (had) fs.unlinkSync(plistPath()); console.log(had ? `removed LaunchAgent ${LABEL}` : "not installed"); }
   else if (process.platform === "win32") {
     const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `if (Get-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName ${psq(TASK)}; Unregister-ScheduledTask -TaskName ${psq(TASK)} -Confirm:$false; 'task' }`]);
-    const lnk = fs.existsSync(startupLnk()); if (lnk) fs.unlinkSync(startupLnk()); const procs = winProcs(); for (const p of procs) try { process.kill(p); } catch {}
+    const lnk = fs.existsSync(startupLnk()); if (lnk) fs.unlinkSync(startupLnk()); const procs = stopWinListeners();
     console.log(r.out.includes("task") || lnk ? `removed ${r.out.includes("task") ? `task "${TASK}"` : ""}${lnk ? " startup shortcut" : ""}${procs.length ? `, stopped ${procs.length} listener process(es)` : ""}` : `not installed${procs.length ? `; stopped ${procs.length} listener process(es)` : ""}`);
   } else { tryRun("systemctl", ["--user", "disable", "--now", unitName()]); const had = fs.existsSync(unitPath()); if (had) fs.unlinkSync(unitPath()); tryRun("systemctl", ["--user", "daemon-reload"]); console.log(had ? `removed ${unitName()}` : "not installed"); }
   try { fs.unlinkSync(PID); } catch {}
