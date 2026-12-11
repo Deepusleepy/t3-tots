@@ -83,47 +83,70 @@ def legacy_approvals():
     if CMD != "usage" and q("select 1 from sqlite_master where type='table' and name='projection_pending_approvals'"):
         APPROVALS = "(select count(*) from projection_pending_approvals a where a.thread_id=t.thread_id and a.status='pending')"
 
+def _chunks(seq, n=400):
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+def _thread_details(tids, with_pend_list=False):
+    out = {}
+    if not tids: return out
+    pend_expr = f"(select group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})" if with_pend_list else f"(select count(*) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})"
+    for part in _chunks(tids):
+        ph = ",".join("?" * len(part))
+        for row in q(f"""select t.thread_id,
+         (select {RUNST} from {RU} r where r.thread_id=t.thread_id order by ordinal desc limit 1),
+         {pend_expr},
+         (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ANSWERABLE}),
+         {APPROVALS},
+         (select role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from {MS} m where m.thread_id=t.thread_id order by created_at desc limit 1),
+         {SETTLED}
+         from {TH} t where t.thread_id in ({ph})""", part):
+            out[row[0]] = row[1:]
+    return out
+
 def overview():
     DAYS = env_int("T3_DAYS", 7); ALL = os.environ.get("T3_ALL") == "1"
-    rows = q(f"""select * from (select t.thread_id, coalesce(p.title,'(no project)'), t.title, {ACT} act,
-     coalesce(json_extract(t.payload_json,'$.creationSource'),'?'),
-     (select {RUNST} from {RU} r where r.thread_id=t.thread_id order by ordinal desc limit 1),
-     (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER}),
-     (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ANSWERABLE}),
-     (select role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from {MS} m where m.thread_id=t.thread_id order by created_at desc limit 1),
-     {SETTLED}
-     from {TH} t left join projection_projects p on p.project_id=t.project_id
-     where t.archived_at is null and t.deleted_at is null) where act >= ? order by act desc""", (since(DAYS),))
-    mine = [r for r in rows if ALL or not spawned(r[4], r[0])]
+    rows = q(f"""with active as (
+     select t.thread_id, t.project_id, t.title, t.payload_json, {ACT} act
+     from {TH} t where t.archived_at is null and t.deleted_at is null
+    )
+    select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act,
+     coalesce(json_extract(a.payload_json,'$.creationSource'),'?')
+    from active a left join projection_projects p on p.project_id=a.project_id
+    where a.act >= ? order by a.act desc""", (since(DAYS),))
+    mine = []; hidden = {}
+    for r in rows:
+        if ALL or not spawned(r[4], r[0]): mine.append(r)
+        else: hidden[r[1]] = hidden.get(r[1], 0) + 1
+    details = _thread_details([r[0] for r in mine], with_pend_list=False)
     print(f"T3 threads active in last {DAYS} days: {len(mine)} shown, {len(rows)-len(mine)} agent-spawned hidden (T3_ALL=1 shows them)")
-    for tid, proj, title, upd, src, run, pend, blocks, last, settled in mine:
+    for tid, proj, title, upd, src in mine:
+        run, pend, blocks, _, last, settled = details[tid]
         role, _, text = (last or "\x1f").partition("\x1f")
         st = "needs you" if blocks else "running" if run in LIVE else "needs you" if pend or run in ("waiting", "queue held") else "settled" if settled \
             else "needs you" if role == "assistant" and asks_you(text) else (run or "idle")
         print(f"- [{proj}] {title} | {st} | {loc(upd)} | {role or '-'}: {flat(text,140)}")
-    hidden = {}
-    for r in rows:
-        if r not in mine: hidden[r[1]] = hidden.get(r[1], 0) + 1
     if hidden: print("agent-spawned by project:", ", ".join(f"{k} {v}" for k, v in hidden.items()))
 
 def waiting():
-    DAYS = env_int("T3_DAYS", 14)
-    rows = q(f"""select * from (select t.thread_id, coalesce(p.title,'(no project)'), t.title, {ACT} act,
-     (select {RUNST} from {RU} r where r.thread_id=t.thread_id order by ordinal desc limit 1),
-     (select group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER}),
-     (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ANSWERABLE}),
-     {APPROVALS},
-     coalesce(json_extract(t.payload_json,'$.creationSource'),'?'),
-     (select role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from {MS} m where m.thread_id=t.thread_id order by created_at desc limit 1),
-     {SETTLED}
-     from {TH} t left join projection_projects p on p.project_id=t.project_id
-     where t.archived_at is null and t.deleted_at is null) where act >= ? order by act desc""", (since(DAYS),))
+    DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
+    rows = q(f"""with active as (
+     select t.thread_id, t.project_id, t.title, t.payload_json, {ACT} act
+     from {TH} t where t.archived_at is null and t.deleted_at is null
+    )
+    select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act,
+     coalesce(json_extract(a.payload_json,'$.creationSource'),'?'),
+     (select 1 from {RQ} x where x.thread_id=a.thread_id and {ASKS_USER} limit 1),
+     {APPROVALS.replace('t.thread_id', 'a.thread_id')}
+    from active a left join projection_projects p on p.project_id=a.project_id
+    where a.act >= ? order by a.act desc""", (since(DAYS),))
+    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5] or r[6]]
+    details = _thread_details([r[0] for r in keep], with_pend_list=True)
     n = 0
-    ALL = os.environ.get("T3_ALL") == "1"
-    for tid, proj, title, upd, run, pend, blocks, appr, src, last, settled in rows:
-        if spawned(src, tid) and not ALL and not (pend or appr): continue
+    for tid, proj, title, upd, src, _, _ in keep:
+        run, pend, blocks, appr, last, settled = details[tid]
         role, _, text = (last or "\x1f").partition("\x1f")
-        asks = role == "assistant" and asks_you(text) and not settled  # settling a thread means its hand-back was dealt with
+        asks = role == "assistant" and asks_you(text) and not settled
         if run in LIVE and not (blocks or appr): continue
         if run not in LIVE and not (pend or appr or run in ("waiting", "queue held") or asks): continue
         n += 1
@@ -140,33 +163,43 @@ def waiting():
     print(f"\n{n} thread(s) waiting on you (last {DAYS} days)" if n else f"Nothing waiting on you (last {DAYS} days)")
 
 def thread():  # fuzzy match a user thread; prints state, git context, goal, last N messages
-    import subprocess, re
+    import subprocess
     Q = " ".join(os.environ.get("T3_Q", "").lower().split()); ALL = os.environ.get("T3_ALL") == "1"
-    th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null order by 7 desc")
-    byid = [r for r in th if Q and (r[0].lower() == Q or (len(Q) >= 8 and r[0].lower().startswith(Q)))]
-    if not ALL: th = [r for r in th if not spawned(r[7], r[0])]  # agent-spawned threads only with T3_ALL=1 (or by id), unless T3 Tots started them
-    if byid: th = byid
+    byid = []
+    if Q and " " not in Q:
+        if len(Q) >= 8:
+            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or lower(t.thread_id) like ?) order by 7 desc", (Q, Q + "%"))
+        else:
+            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 7 desc", (Q,))
+    if byid:
+        th = byid
+    else:
+        use_sql_started = (not ALL) and len(STARTED) <= 500
+        src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(STARTED))})" if STARTED else "") + ")") if use_sql_started else ""
+        params = tuple(STARTED) if (use_sql_started and STARTED) else ()
+        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null{src_filter} order by 7 desc", params)
+        if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[7], r[0])]
     if not th: print("no threads"); return
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
-    words = Q.split()
-    def score(r):  # 0..1: query words in the title, whole phrase, similarity, project named in the query, recent activity
+    words = Q.split(); words_al = [al(w) for w in words]; q_al = al(Q)
+    def score(r):
         if byid: return 1.0
         t = r[1].lower(); proj = al(r[2])
         cov = sum(w in t for w in words) / len(words)
-        named = bool(proj) and (al(Q) == proj or any(al(w) == proj for w in words))
+        named = bool(proj) and (q_al == proj or proj in words_al)
         recent = max(0.0, 1 - ago_h(r[6]) / 720)
         return 0.5 * cov + 0.2 * (Q in t) + 0.15 * difflib.SequenceMatcher(None, Q, t).ratio() + 0.1 * named + 0.05 * recent
-    ranked = sorted(th, key=score, reverse=True) if Q else th
-    line = lambda r: f"{r[1]} [{r[2]}] {score(r):.2f} | last activity {loc(r[6])} | id {r[0]}"
+    scored = sorted(((score(r), r) for r in th), key=lambda x: x[0], reverse=True) if Q else [(1.0, r) for r in th]
+    line = lambda sc, r: f"{r[1]} [{r[2]}] {sc:.2f} | last activity {loc(r[6])} | id {r[0]}"
     if Q:
-        print("matches:", " | ".join(f"{r[1]} [{r[2]}] {score(r):.2f}" for r in ranked[:4]))
-        best = score(ranked[0]); second = score(ranked[1]) if len(ranked) > 1 else 0
+        print("matches:", " | ".join(f"{r[1]} [{r[2]}] {sc:.2f}" for sc, r in scored[:4]))
+        best = scored[0][0]; second = scored[1][0] if len(scored) > 1 else 0
         if best < 0.6:
-            print(f'\nNO_GOOD_MATCH: no thread title matches "{Q}" well (best {best:.2f}). Closest:'); [print("-", line(r)) for r in ranked[:5]]; sys.exit(1)
+            print(f'\nNO_GOOD_MATCH: no thread title matches "{Q}" well (best {best:.2f}). Closest:'); [print("-", line(sc, r)) for sc, r in scored[:5]]; sys.exit(1)
         if best - second < 0.1:
-            close = [r for r in ranked[:8] if best - score(r) < 0.1]
-            print(f'\nAMBIGUOUS: {len(close)} threads match "{Q}" about equally. Ask which one, or rerun with a fuller name or the id:'); [print("-", line(r)) for r in close]; sys.exit(1)
-    tid, title, proj, root, pj, c, u, _, settled = ranked[0]; pj = json.loads(pj or "{}")
+            close = [(sc, r) for sc, r in scored[:8] if best - sc < 0.1]
+            print(f'\nAMBIGUOUS: {len(close)} threads match "{Q}" about equally. Ask which one, or rerun with a fuller name or the id:'); [print("-", line(sc, r)) for sc, r in close]; sys.exit(1)
+    tid, title, proj, root, pj, c, u, _, settled = scored[0][1]; pj = json.loads(pj or "{}")
     runs = q(f"select status, count(*) from {RU} where thread_id=? group by 1", (tid,))
     last_run = q(f"select {RUNST} from {RU} r where thread_id=? order by ordinal desc limit 1", (tid,))
     pend = q(f"select count(*) from {RQ} where thread_id=? and status='pending'", (tid,))[0][0]
@@ -311,26 +344,48 @@ def usage():
         for k in (m, f"{prov}/{m}", m.split("@")[0], "-".join(m.split("-")[:-1])):
             if k in rates and token_rates(rates[k]): return rates[k]
     seen = set(); agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}; unpriced = collections.Counter()
+    agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
+    models_len = len(models); rate_cache = {}; day_cache = {}; fromts = dt.datetime.fromtimestamp
     for path, f in u.get("files", {}).items():
         prov = f.get("p", "?")
-        for r in (f.get("r") or []) + (f.get("t") or []):
-            ts, mi, _, inp, cr, cw, out = r[:7]; key = r[8] if len(r) > 8 else None
-            if ts < cut: continue
-            if key:
-                if key in seen: continue
-                seen.add(key)
-            m = models[mi] if isinstance(mi, int) and mi < len(models) else str(mi)
-            if m == "<synthetic>": continue
-            rep = r[9] if len(r) > 9 else None; spd = r[10] if len(r) > 10 else 0
-            pmi = r[11] if len(r) > 11 else None
-            priced_as = models[pmi] if isinstance(pmi, int) and 0 <= pmi < len(models) else m
-            rt = speed_rates(rate(priced_as, prov) or rate(m, prov), spd); cost = 0.0
-            if is_num(rep): cost = rep
-            elif rt: cost = inp * rt["in"] + cr * rt["cr"] + cw * rt["cw"] + out * rt["out"]
-            else: unpriced[m] += inp + cr + cw + out
-            day = dt.datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d %a")
-            for k, v in (("model", m), ("provider", prov), ("day", day)):
-                a = agg[k][v]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+        for group in (f.get("r"), f.get("t")):
+            if not group: continue
+            for r in group:
+                ts = r[0]
+                if ts < cut: continue
+                rlen = len(r); key = r[8] if rlen > 8 else None
+                if key:
+                    if key in seen: continue
+                    seen.add(key)
+                mi, _, inp, cr, cw, out = r[1], r[2], r[3], r[4], r[5], r[6]
+                m = models[mi] if type(mi) is int and mi < models_len else str(mi)
+                if m == "<synthetic>": continue
+                rep = r[9] if rlen > 9 else None
+                if is_num(rep):
+                    cost = rep
+                else:
+                    spd = r[10] if rlen > 10 else 0
+                    pmi = r[11] if rlen > 11 else None
+                    priced_as = models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m
+                    rk = (priced_as, m, prov, spd)
+                    rt = rate_cache.get(rk)
+                    if rt is None and rk not in rate_cache:
+                        raw = speed_rates(rate(priced_as, prov) or rate(m, prov), spd)
+                        rt = (raw["in"], raw["out"], raw["cr"], raw["cw"]) if raw else None
+                        rate_cache[rk] = rt
+                    if rt:
+                        cost = inp * rt[0] + cr * rt[2] + cw * rt[3] + out * rt[1]
+                    else:
+                        cost = 0.0
+                        unpriced[m] += inp + cr + cw + out
+                hk = int(ts // 900000)
+                day = day_cache.get(hk)
+                if day is None:
+                    day = fromts(ts / 1000).strftime("%Y-%m-%d %a")
+                    day_cache[hk] = day
+                a = agg_m[m]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+                a = agg_p[prov]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+                a = agg_d[day]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
     T = lambda n: f"{n/1e6:.1f}M"
     tot = [sum(a[i] for a in agg["provider"].values()) for i in range(5)]
     print(f"{DAYS if isinstance(DAYS, str) else f'last {DAYS} days,'} all figures ESTIMATES: {T(sum(tot[:4]))} tokens (input {T(tot[0])}, cache read {T(tot[1])}, cache write {T(tot[2])}, output {T(tot[3])}) ≈ ${tot[4]:,.2f}")
