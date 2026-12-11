@@ -207,7 +207,7 @@ function endpoint({ waitOnError = false } = {}) {
   return { base: r.base, H: { Authorization: "Bearer " + token, "x-t3-orchestration-protocol": "2" }, token };
 }
 async function threadSnap(ep, id) {
-  const r = await fetch(`${ep.base}/api/orchestration/threads/${encodeURIComponent(id)}`, { headers: ep.H });
+  const r = await fetch(`${ep.base}/api/orchestration/threads/${encodeURIComponent(id)}`, { headers: ep.H, signal: AbortSignal.timeout(15000) });
   if (r.status === 404) return null; if (!r.ok) throw new Error(`thread fetch HTTP ${r.status}`); return (await r.json()).projection;
 }
 
@@ -956,10 +956,12 @@ async function reportUnhealthy(reason, detail) {
   const e = { event: "listener.unhealthy", kind: "listener-unhealthy", machine: C.machine, reason, lastAlive: aliveIso,
     startsLastHour: startsLastHour(S).length, text: `T3 Tots listener unhealthy on ${C.machine}: ${detail}`, sentAt: new Date().toISOString(), eventId: crypto.randomUUID() };
   if (DRY) return log("DRY-RUN payload " + JSON.stringify(e));
+  const prevUnhealthyAt = S.unhealthyAt;
+  S.unhealthyAt = Date.now(); saveState();
   const r = await post(e, { config: C });
   if (r.pauseMs) mainBot.pause(r.pauseMs);
   log(r.ok ? `sent listener.unhealthy (${reason}) -> HTTP ${r.status}` : `listener.unhealthy (${reason}) not sent: ${r.status ? `webhook answered HTTP ${r.status}` : `webhook not reachable (${r.body})`}`);
-  if (r.ok) { S.unhealthyAt = Date.now(); saveState(); }
+  if (!r.ok) { S.unhealthyAt = prevUnhealthyAt; saveState(); }
 }
 
 function connect(ep) {
@@ -983,7 +985,7 @@ function connect(ep) {
       graceTimer = setTimeout(() => {
         if (closed) return;
         log(`T3_SILENT: nothing from T3 since ${new Date(last).toISOString()} and the connection won't close; abandoning socket and reconnecting`);
-        finish({ ok: false, silent: true, last });
+        finish({ ok: false, silent: true, last, recovered: !first });
       }, CLOSE_GRACE_MS);
     }, HEARTBEAT_MS);
     ws.onopen = () => { if (!closed) { log(`connected to T3 at ${ep.base}`); ws.send(JSON.stringify({ _tag: "Request", id, tag: "orchestration.subscribeShell", payload: {}, headers: [] })); } };
@@ -1085,11 +1087,12 @@ async function run() {
     const res = await connect(ep);
     if (res.ok) { delay = RECONNECT_MS; warned = ""; silentStreak = 0; }
     else if (res.silent) {
-      silentStreak++;
+      silentStreak = res.recovered ? 1 : silentStreak + 1;
       const detail = `T3 stopped answering at ${localTime(new Date(res.last).toISOString())}; the listener reconnects and catches up`;
       try { await reportUnhealthy("t3-silent", detail); } catch (err) { log("error:", err.message); }
-      if (silentStreak >= MAX_SILENT_RECONNECTS) {
-        log(`T3_SILENT: ${silentStreak} consecutive silent connections; exiting so the service starts a fresh listener`);
+      const allowExit = process.platform !== "win32" || process.env.T3LISTEN_ALLOW_WIN_EXIT === "1";
+      if (allowExit && silentStreak >= MAX_SILENT_RECONNECTS) {
+        log(`T3_SILENT: ${silentStreak} consecutive silent connections without recovery; exiting so the service starts a fresh listener`);
         process.exit(1);
       }
       delay = Math.min(delay, RECONNECT_MS);

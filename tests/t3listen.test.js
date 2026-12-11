@@ -1727,17 +1727,21 @@ test("staleClosing, live: drops stale closing close at startup and resends fresh
   } finally { await f.close(); }
 });
 
-test("silent T3, live: a half-open connection recovers in-process and posts listener.unhealthy; repeated silence exits 1", async () => {
+test("silent T3, live: healthy reconnects reset the silent streak; consecutive unrecovered silence exits 1", async () => {
   const f = await fakeT3.startFake();
   try {
-    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_MAX_SILENT_RECONNECTS: "2" });
+    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_RECONNECT_MS: "200", T3LISTEN_MAX_SILENT_RECONNECTS: "2", T3LISTEN_ALLOW_WIN_EXIT: "1" });
     await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     await fakeT3.sleep(900);
     assert.doesNotMatch(f.out, /stopped answering/, "a T3 that answers each Ping is not silent");
     f.silence(true);
-    await f.waitFor(() => /T3_SILENT: nothing from T3 since/.test(f.out) && f.posts.some((p) => p.event === "listener.unhealthy"), 10000, "silent socket detected and unhealthy posted");
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 1 && f.posts.some((p) => p.event === "listener.unhealthy"), 10000, "first silent socket detected");
     f.silence(false);
     await f.waitFor(() => f.count(/watching 0 threads/) >= 2, 10000, "in-process reconnect after T3 answers again");
+    f.silence(true);
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 2, 10000, "second silent socket after healthy reconnect");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 3, 10000, "healthy reconnect reset the streak so second silence still recovered in-process");
     const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
     assert.equal(sent.length, 1);
     assert.equal(sent[0].reason, "t3-silent");
@@ -1745,7 +1749,7 @@ test("silent T3, live: a half-open connection recovers in-process and posts list
     assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: T3 stopped answering at /);
     f.silence(true);
     const code = await Promise.race([c.exited, fakeT3.sleep(15000).then(() => "timeout")]);
-    assert.equal(code, 1, "consecutive silent sockets eventually exit 1 as a last resort");
+    assert.equal(code, 1, "consecutive silent connections without recovery eventually exit 1");
   } finally { await f.close(); }
 });
 
@@ -1766,4 +1770,4 @@ test("restarts, live: more than 3 starts in an hour post listener.unhealthy once
   } finally { await f.close(); }
 });
 
-describe("t3listen", { concurrency: 4 }, () => { for (const a of suite) rawTest(...a); });
+describe("t3listen", { concurrency: 6 }, () => { for (const a of suite) rawTest(...a); });

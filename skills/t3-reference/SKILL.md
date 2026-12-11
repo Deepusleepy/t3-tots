@@ -60,7 +60,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | `WEBHOOK_REJECTED` | The webhook refused the event. HTTP 401 or 403 means a wrong key, so redo setup. A rate-limit reply clears on its own; the listener keeps retrying |
 | `WEBHOOK_UNREACHABLE` | The webhook can't be reached. The listener keeps retrying |
 | `ALREADY_RUNNING` | A listener already runs there |
-| `T3_SILENT` | In `listen.log`: T3 stopped answering on an open connection, so the listener reconnects in-process and catches up (or exits after 3 consecutive silent connections). Nothing to do unless it repeats; `t3listen status` shows last alive and starts in the last hour |
+| `T3_SILENT` | In `listen.log`: T3 stopped answering on an open connection, so the listener reconnects in-process and catches up (on macOS and Linux, exits after 3 consecutive silent connections without recovery). Nothing to do unless it repeats; `t3listen status` shows last alive and starts in the last hour |
 | `DRY_RUN_UNSUPPORTED` | `--dry-run` was passed to a command that changes the computer (`setup`, `install`, `uninstall`, `bot`, `subscribe`, `unsubscribe`). Nothing was written; remove `--dry-run` to apply |
 | `BAD_RUNTIME` | `server-runtime.json` is malformed or has an unusable host, port or pid. Restart T3 Code |
 | `T3_REMOTE_HOST` | `server-runtime.json` points to a remote host and local tools send the bearer token over plain HTTP. Use a local T3 Code, or set `T3_ALLOW_REMOTE=1` (or `t3listen install --allow-remote`) only on a trusted network |
