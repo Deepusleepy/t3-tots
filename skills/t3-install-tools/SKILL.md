@@ -93,8 +93,24 @@ def fetch(tag, p):
     f = SRC / p
     if not f.is_file(): sys.exit(f"MISSING_IN_FROM {f} - nothing installed")
     return f.read_bytes()
-def tools(m):  # tool entries with dest; manifests before v1.4.0 have no kind or dest (path is the installed path)
-    return [{**f, "dest": f.get("dest", f["path"])} for f in m["files"] if f.get("kind", "tool") == "tool"]
+SAFE_REL = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+SAFE_SHA = re.compile(r"^[0-9a-f]{64}$")
+def safe_rel(value, what):
+    if (not isinstance(value, str) or not value or len(value) > 240 or "\\" in value or value.startswith("/")
+            or any(part in ("", ".", "..") for part in value.split("/")) or not SAFE_REL.fullmatch(value)):
+        sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
+    return value
+def safe_sha(value, what):
+    if not isinstance(value, str) or not SAFE_SHA.fullmatch(value):
+        sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
+    return value
+def tools(m):
+    out = []
+    for f in m["files"]:
+        if f.get("kind", "tool") != "tool": continue
+        p = safe_rel(f.get("path"), "path")
+        out.append({**f, "path": p, "dest": safe_rel(f.get("dest", p), "dest"), "sha256": safe_sha(f.get("sha256"), "sha256")})
+    return out
 def install_box(tag, mb):
     m = json.loads(mb)
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing installed")
@@ -229,10 +245,13 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing written")
     rel, bad = {}, []
     for f in [f for f in m["files"] if f.get("kind") == "skill"]:
-        sid = f["dest"].split("/")[0]
-        if not sid.startswith("t3-") or f["dest"] != sid + "/SKILL.md": continue
-        b = rd(f["path"])
-        if sha(b) != f["sha256"]: bad.append(f["path"])
+        dest = safe_rel(f.get("dest"), "dest")
+        p = safe_rel(f.get("path"), "path")
+        want_sha = safe_sha(f.get("sha256"), "sha256")
+        sid = dest.split("/")[0]
+        if not sid.startswith("t3-") or dest != sid + "/SKILL.md": continue
+        b = rd(p)
+        if sha(b) != want_sha: bad.append(p)
         rel[sid] = b.decode("utf-8")
     if bad: sys.exit("HASH_MISMATCH " + " ".join(bad) + " - nothing written")
     return m, rel
@@ -418,7 +437,7 @@ elif cmd == "hashes":
 elif cmd == "emit":
     os_, d = args[1], args[2]
     if any(c in d for c in "'\"`$;\n"): sys.exit("tools dir must not contain quotes, $, ` or ;")
-    tag, fl = files(os_); base = raw(tag, "")
+    tag, fl = files(os_); tag = safe_rel(tag, "version"); base = raw(tag, "")
     api = f"repos/{REPO}/contents/"
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
@@ -441,9 +460,9 @@ Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSI
 '@))""")
     else:
         d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        rows = "\n".join(f"get {f['path']} {f['dest']} {f['sha256']}" for f in fl)
+        rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
         ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
-        mv = " ".join(f["dest"] for f in fl)
+        mv = " ".join(f'"{f["dest"]}"' for f in fl)
         dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
               'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
         print(f"""sh -s <<'T3TOTS_EOF'

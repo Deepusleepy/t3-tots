@@ -525,7 +525,12 @@ function skillsSource(from) {
   const names = fs.readdirSync(dir).filter((n) => !n.startsWith(".") && fs.existsSync(path.join(dir, n, "SKILL.md"))).sort();
   const mf = path.join(dir, "..", "manifest.json"); let pinned = null;
   if (fs.existsSync(mf)) { let m; try { m = JSON.parse(fs.readFileSync(mf, "utf8")); } catch (e) { die("BAD_MANIFEST", `${mf}: ${e.message}`); }
-    pinned = new Map((m.files || []).filter((f) => f.kind === "skill").map((f) => [f.path, f.sha256]));
+    const safeRel = (v) => typeof v === "string" && v.length > 0 && v.length <= 240 && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) && !v.split("/").some((part) => part === "." || part === "..");
+    pinned = new Map();
+    for (const f of (m.files || []).filter((x) => x.kind === "skill")) {
+      if (!safeRel(f.path)) die("BAD_MANIFEST", `unsafe skill path ${JSON.stringify(f.path)} in ${mf}`);
+      pinned.set(f.path, f.sha256);
+    }
     const bad = [];
     for (const n of names) for (const r of skillFiles(path.join(dir, n))) { const p = `skills/${n}/${r}`; if (pinned.get(p) !== sha256(fs.readFileSync(path.join(dir, n, ...r.split("/"))))) bad.push(p); }
     for (const p of pinned.keys()) if (!fs.existsSync(path.join(dir, "..", ...p.split("/")))) bad.push(p);
