@@ -635,9 +635,9 @@ function replaceVerified(file, data, before, mode = 0o600) {
 }
 
 function hasLocalExtras(dir) {
-  return fs.readdirSync(dir, { withFileTypes: true }).some(e =>
+  return fs.readdirSync(dir, { withFileTypes: true }).some(e => !(e.isFile() && e.name === ".DS_Store") && (
     e.name.startsWith(".") || e.name === "__pycache__" || e.isSymbolicLink() ||
-    (e.isDirectory() && hasLocalExtras(path.join(dir, e.name))));
+    (e.isDirectory() && hasLocalExtras(path.join(dir, e.name)))));
 }
 
 function computerCmd(sub, o) {
@@ -689,30 +689,36 @@ function computerCmd(sub, o) {
     }
     const metadata = oldHash !== sha256(manifest) || !versionHash || fs.readFileSync(version, "utf8").trim() !== src.version;
     if (metadata) console.log("Release metadata needs updating");
-    const seen = new Set(), managed = new Set();
+    const previousSkills = (old?.files || []).filter(f => f.kind === "skill").map(f => f.dest.split("/")[0]);
+    const roots = new Map();
     for (const agent of [".agents", ".claude", ".codex", ".cursor", ".hermes"]) {
       const base = path.join(HOME, agent, "skills");
       if (!fs.existsSync(base)) continue;
       const to = fs.realpathSync(base);
-      if (seen.has(to)) continue;
-      seen.add(to);
+      if (!roots.has(to)) roots.set(to, agent);
+    }
+    let checked = 0;
+    for (const [to, agent] of roots) {
       const record = path.join(to, SKILLS_RECORD);
       const rec = fileHash(record) ? JSON.parse(fs.readFileSync(record, "utf8")) : { skills: {} };
       if (!rec?.skills || typeof rec.skills !== "object" || Array.isArray(rec.skills))
         die("CHECK_INCOMPLETE", agent + " has an invalid skill record");
+      const full = rec.fullInstall === true || (rec.fullInstall === undefined && previousSkills.length > 0 &&
+        previousSkills.every(n => rec.skills[n]?.hash));
       const names = [];
       for (const n of src.names) {
         if (!/^t3-[a-z0-9-]+$/.test(n)) continue;
         const dst = path.join(to, n), st = fs.lstatSync(dst, { throwIfNoEntry: false });
         const was = rec.skills[n]?.hash;
-        if (!st && !was) continue;
+        if (!st && !was && !full) continue;
         if (st && !st.isDirectory() && !st.isSymbolicLink())
           die("CHECK_INCOMPLETE", agent + " " + n + " is not a skill folder");
-        if (st) {
+        if (st?.isSymbolicLink()) {
+          if (!fs.existsSync(dst)) die("CHECK_INCOMPLETE", agent + " " + n + " has a broken link");
           const real = fs.realpathSync(dst);
-          if (st.isSymbolicLink() && managed.has(real)) continue;
-          if (!st.isSymbolicLink()) managed.add(real);
+          if (path.basename(real) === n && roots.has(path.dirname(real))) continue;
         }
+        checked++;
         const want = skillHash(path.join(src.dir, n));
         const have = skillHash(dst);
         if (have === want) continue;
@@ -728,7 +734,7 @@ function computerCmd(sub, o) {
       }
       if (names.length) folders.push({ to, names });
     }
-    console.log(target + " " + src.version + ": " + tools.length + " tools, " + managed.size + " local skills checked");
+    console.log(target + " " + src.version + ": " + tools.length + " tools, " + checked + " local skills checked");
     if (blocked) die("CHECK_INCOMPLETE", "Review local tool changes before updating.");
     if (!pending.length && !metadata && !folders.length) {
       console.log((edits ? "VERIFIED_WITH_EDITS " : "VERIFIED ") + src.version + " (" + tools.length + " tools, " + edits + " skill exceptions)");
@@ -749,12 +755,12 @@ function computerCmd(sub, o) {
   }
   for (const f of plan.pending)
     replaceVerified(f.file, f.data, f.have, ["t3ctl", "t3listen", "t3ui"].includes(f.dest) ? 0o700 : 0o600);
+  for (const { to, names } of plan.folders)
+    skillsCmd("install", { from: root, to, only: names.join(",") }, dir);
   if (plan.metadata) {
     replaceVerified(mf, manifest, plan.oldHash);
     replaceVerified(version, src.version + "\n", plan.versionHash);
   }
-  for (const { to, names } of plan.folders)
-    skillsCmd("install", { from: root, to, only: names.join(",") }, dir);
   if (inspect()) die("CHECK_INCOMPLETE", "Recheck this computer before calling it current.");
 }
 
@@ -798,7 +804,12 @@ function skillsCmd(sub, o, computerDir) {
   if (!to) console.log(`${rows.length} skills. Add --to <folder> to compare with an installed copy.`);
   else if (sub === "list") console.log(`${n("new")} not installed, ${n("update")} to update, ${n("same")} up to date, ${n("edited")} changed here`);
   else console.log(`${dry ? "dry run: would install" : "installed"} ${n("new")} new, ${dry ? "update" : "updated"} ${n("update") + (o.force ? n("edited") : 0)}, ${n("same")} up to date, ${o.force ? 0 : n("edited")} kept (changed here)`);
-  if (to && !dry) { rec.version = src.version; replaceVerified(path.join(to, SKILLS_RECORD), JSON.stringify(rec, null, 1) + "\n", recordHash); }
+  if (to && !dry) {
+    if (!only) rec.fullInstall = true;
+    else if (!recordHash) rec.fullInstall = false;
+    rec.version = src.version;
+    replaceVerified(path.join(to, SKILLS_RECORD), JSON.stringify(rec, null, 1) + "\n", recordHash);
+  }
 }
 const CMDS = ["queue", "projects", "models", "threads", "new", "send", "read", "settle", "unsettle", "archive", "unarchive", "rename", "interrupt", "pending", "answer", "diff", "files", "status", "raw", "limits", "resume-at-reset", "snooze-until-reset", "snooze", "unsnooze", "model", "search", "tasks", "prs", "pr", "fork", "stop", "subtasks", "subagent-stop", "watch"];
 const main = async () => {

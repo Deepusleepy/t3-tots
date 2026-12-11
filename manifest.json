@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 100626,
-   "sha256": "5049cb1886ac96f69492086bfbd3211067b833cbfb03035cd411c67f0566f250",
+   "bytes": 101193,
+   "sha256": "e1e8d00b574d23191a7586db7eb97577edaec6c61135fc4bd1d3c5d680deeb3f",
    "targets": [
     "macos",
     "linux",
@@ -283,8 +283,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 64813,
-   "sha256": "6f0da59f2dcd57b7fd1f78c070a758f9836d65b82252ea51a9d6b1fa428cc725"
+   "bytes": 64885,
+   "sha256": "d0bcb62c14cdc6cd19b5f5fb1b9f6396857725cd560bad0476268068ab17ce03"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

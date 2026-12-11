@@ -6,7 +6,7 @@ const hash = body => crypto.createHash("sha256").update(body).digest("hex");
 const write = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
 const read = p => fs.readFileSync(p, "utf8");
 
-function fixture(t) {
+function fixture(t, { addSkill = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tots computer "));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const tools = path.join(home, "my tools"), source = path.join(home, "release");
@@ -20,7 +20,9 @@ function fixture(t) {
   };
   function release(version) {
     const files = [];
-    for (const name of ["t3-a", "t3-b", "t3-c"]) {
+    const names = ["t3-a", "t3-b", "t3-c"];
+    if (addSkill && version === "v1.0.1") names.push("t3-new");
+    for (const name of names) {
       const dest = name + "/SKILL.md", body = version + name;
       write(path.join(source, "skills", dest), body);
       files.push({ kind: "skill", path: "skills/" + dest, dest, sha256: hash(body) });
@@ -42,12 +44,56 @@ function fixture(t) {
   release("v1.0.0");
   seedTools();
   for (const name of ["codex", "agents"]) {
-    const r = cli("skills", "install", "--from", source, "--to", skills(name), "--only", "t3-a,t3-b");
+    const selection = addSkill && name === "agents" ? [] : ["--only", "t3-a,t3-b"];
+    const r = cli("skills", "install", "--from", source, "--to", skills(name), ...selection);
     assert.equal(r.code, 0, r.out);
   }
   release("v1.0.1");
   return { home, tools, source, run, skill, skills, seedTools };
 }
+
+test("full installs get newly released skills without expanding a partial selection", t => {
+  const { run, skill, skills } = fixture(t, { addSkill: true });
+  const record = path.join(skills("agents"), ".t3-tots-skills.json");
+  const legacy = JSON.parse(read(record));
+  write(record, JSON.stringify({ version: legacy.version, skills: legacy.skills }));
+  write(skill("claude", "other"), "unrelated");
+  assert.match(run("check").out, /agents t3-new missing/);
+  const result = run("update");
+  assert.equal(result.code, 0, result.out);
+  assert.equal(read(skill("agents", "t3-new")), "v1.0.1t3-new");
+  assert.equal(fs.existsSync(skill("codex", "t3-new")), false);
+  assert.deepEqual(fs.readdirSync(skills("claude")), ["other"]);
+  assert.equal(run("check").code, 0);
+});
+
+test("an earlier link and its edited target count as one local edit", t => {
+  const { run, skill } = fixture(t);
+  const link = path.dirname(skill("agents", "t3-a"));
+  fs.rmSync(link, { recursive: true });
+  fs.symlinkSync(path.dirname(skill("codex", "t3-a")), link, "junction");
+  write(skill("codex", "t3-a"), "mine");
+  const result = run("update");
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /1 skill exceptions/);
+  assert.equal(read(skill("agents", "t3-a")), "mine");
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+});
+
+test("Finder metadata does not prevent updates and broken links stay unverified", t => {
+  const { skill, skills, run } = fixture(t);
+  write(path.join(skills("agents"), "t3-b", ".DS_Store"), "finder");
+  const result = run("update");
+  assert.equal(result.code, 0, result.out);
+  assert.equal(read(skill("agents", "t3-b")), "v1.0.1t3-b");
+  fs.mkdirSync(skills("cursor"), { recursive: true });
+  const target = path.join(skills("agents"), "t3-b");
+  fs.symlinkSync(target, path.join(skills("cursor"), "t3-b"), "junction");
+  fs.rmSync(target, { recursive: true });
+  const check = run("check");
+  assert.equal(check.code, 1, check.out);
+  assert.match(check.out, /CHECK_INCOMPLETE.*broken link/);
+});
 
 test("current tools cannot mask stale, missing or customized local skills", t => {
   const { run, skill, skills, seedTools } = fixture(t);

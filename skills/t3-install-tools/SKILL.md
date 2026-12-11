@@ -53,7 +53,7 @@ REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.8"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
  "tools/thread-match.js": ["thread-match.js", "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c"],
- "tools/t3ctl": ["t3ctl", "5049cb1886ac96f69492086bfbd3211067b833cbfb03035cd411c67f0566f250"],
+ "tools/t3ctl": ["t3ctl", "e1e8d00b574d23191a7586db7eb97577edaec6c61135fc4bd1d3c5d680deeb3f"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
  "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
@@ -529,7 +529,7 @@ Create `README.md` in the tools folder if it's missing (keep the user's edits ot
 ## Checking a computer
 Use ListMachines plus saved and pending T3 computers on every check, even at the same tag. Use each computer's dedicated tools folder.
 - On each online computer unpack the target tag in temp (gh release archive or transfer from box). Match manifest.json to the trusted tag manifest and verify tools/t3ctl and tools/thread-match.js against it before running them. Clean up even on failure.
-- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This reads OS tools and existing local Tots skills. `UPDATE_REQUIRED` (exit 2) lists repairs. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
+- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This checks OS tools and existing Tots skill installs. Full installs get new skills. Partial installs keep their selection. `UPDATE_REQUIRED` (exit 2) lists repairs. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
 - Require final `VERIFIED` for the target tag or `VERIFIED_WITH_EDITS` (report kept exceptions). Anything else is unverified. In the update note track offline, failed, skipped and restart-pending by machine ID and tag. Recheck next run, even at the same tag. No automatic repair of deliberate skips. Clear pending only after verification and any restart. Never report all current while any are pending.
 
 ## Update T3 Tots (scripts and skills)
