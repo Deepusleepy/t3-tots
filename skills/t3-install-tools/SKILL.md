@@ -51,14 +51,14 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.7"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
- "tools/thread-match.js": ["thread-match.js", "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c"],
+ "tools/t3q.py": ["t3q.py", "8ff6d0903cecca195b8c112741537a4875f407d1f94a6f119eb8c43f5c9be2d8"],
+ "tools/thread-match.js": ["thread-match.js", "bb9198294af40ea51a24b46ce5c0fc36a77ffc1f59f1f60459d915f701653097"],
  "tools/t3ctl": ["t3ctl", "9e2db236dbff69bd3f6c7b7ed975012ebd57fd623117721cc80781f2a6ee39e6"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
+ "tools/t3listen": ["t3listen", "bd7b68c0b4740dc45ca60add176dcff30f8e78a81abd455062dec5aa7770dacc"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "bebff0e5c0b36307d336f897708029d258e5287ccd6843e70c2f71c05959b733"],
- "tools/survey.js": ["survey.js", "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c"],
+ "tools/export.js": ["export.js", "c42083a5f98f686eec5720db69bb9c6905d61e9c7cc124551b38cb317a7d6c56"],
+ "tools/survey.js": ["survey.js", "214f81b04e2d089dc4a2f5f35e12d4f3b6dedae44c911003f79b23c40db90963"],
  "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
  "tools/macos/ui-menuitem.applescript": ["ui-menuitem.applescript", "58280f8b42140398d98481549abb1a99cd5d83457e41cd53553813687732b111"],

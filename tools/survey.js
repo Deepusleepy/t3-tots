@@ -2,7 +2,7 @@
 // survey.js (Node 18+): read-only activity survey of T3 threads (projects, models, waiting, stale). Token: `token` next to this script.
 const fs=require("fs"),path=require("path"),os=require("os");
 const die=(c,m)=>{console.error(c+": "+m);process.exit(1)};
-const {validateRuntime,homeRedactor}=(()=>{try{return require("./thread-match")}catch(e){if(e.code!=="MODULE_NOT_FOUND")throw e;die("TOOLS_INCOMPLETE","thread-match.js must be next to survey.js. Reinstall the tools (t3-install-tools).")}})();
+const {validateRuntime,clean}=(()=>{try{return require("./thread-match")}catch(e){if(e.code!=="MODULE_NOT_FOUND")throw e;die("TOOLS_INCOMPLETE","thread-match.js must be next to survey.js. Reinstall the tools (t3-install-tools).")}})();
 if(+process.versions.node.split(".")[0]<18||typeof fetch==="undefined")die("NODE_TOO_OLD","needs Node 18 or newer (found "+process.version+"). Install the current LTS from https://nodejs.org");
 const t3Dir=()=>{const H=os.homedir();for(let v of [process.env.T3_HOME,process.env.T3CODE_HOME]){v=(v||"").trim();if(!v)continue;if(v.startsWith("~"))v=path.join(H,v.slice(1));return fs.existsSync(path.join(v,"server-runtime.json"))||fs.existsSync(path.join(v,"statev2.sqlite"))?v:path.join(v,"userdata")}
  const b=path.join(H,".t3");return ["userdata","dev"].map(d=>path.join(b,d)).find(d=>fs.existsSync(path.join(d,"server-runtime.json")))||path.join(b,"userdata")};
@@ -12,11 +12,7 @@ let T="";try{T=fs.readFileSync(path.join(__dirname,"token"),"utf8").trim()}catch
 const H={Authorization:"Bearer "+T,"x-t3-orchestration-protocol":"2"};const B=rv.base;
 const get=async p=>{let r;try{r=await fetch(B+p,{headers:H,signal:AbortSignal.timeout(30000)})}catch(e){throw new Error(`T3_NOT_REACHABLE: can't reach T3 at ${B} (${(e.cause&&e.cause.code)||e.message}). Is T3 Code open?`)}
  if(r.status===401||r.status===403)throw new Error(`TOKEN_REJECTED (HTTP ${r.status}): the T3 Tots token expired or was revoked. Reissue it (see Token in t3-tots-rules).`);if(!r.ok)throw new Error(p+" "+r.status);return r.json()};
-// SECRET_KEYS: word for word the same as scripts/scan-private.py and tools/export.js (tests/install_test.py checks)
-const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
-const RED=new RegExp(`(${SECRET_KEYS}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|\\b(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
-const redactHome=homeRedactor();
-const red=s=>redactHome(String(s??"").replace(RED,"[redacted]")); // titles and project names are redacted like export.js
+const red=s=>clean(s??""); // titles and project names are redacted like export.js, with the shared clean() from thread-match.js
 (async()=>{const j=await get("/api/orchestration/shell");for(const t of j.threads)t.title=red(t.title);
 const P=Object.fromEntries(j.projects.map(p=>[p.id,red(p.title)]));const now=Date.now(),d=s=>(now-Date.parse(s))/864e5;
 let started={};try{started=JSON.parse(fs.readFileSync(path.join(__dirname,"started-here.json"),"utf8"))||{}}catch{} // threads T3 Tots started count as the user's (same rule as t3ctl)

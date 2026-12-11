@@ -20,6 +20,11 @@ test("redact: hides keys, PEM blocks, JWTs, auth headers, URL userinfo, and snak
     ["refreshToken=ref_val_98765", "[redacted]"],
     ["aws_secret_access_key = mySecretVal99", "[redacted]"],
     ["-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAK\nline2\n-----END RSA " + "PRIVATE KEY-----", "[redacted]"],
+    ["api_key=" + "A".repeat(300), "[redacted]"], // over the old 256-char cap: no tail may survive
+    ['api_key="' + "B".repeat(600) + '"', "[redacted]"], // over the old 512-char quoted cap: must not be missed entirely
+    ["Bearer " + "B".repeat(600), "[redacted]"],
+    ["Authorization: " + "C".repeat(600), "[redacted]"],
+    ["eyJ" + "a".repeat(600) + "." + "b".repeat(5000), "[redacted]"],
   ];
   for (const [inp, want] of samples) assert.equal(tm.redact(inp), want, inp);
 });

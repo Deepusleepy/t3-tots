@@ -54,7 +54,7 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
   ];
   const srv = http.createServer((req, res) => {
     if (req.url === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads }));
-    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [], runs: [], checkpoints: [] } }));
+    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [{ type: "assistant_message", text: "here is the key -----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY----- and myApiKey = \"supersecretvalue123\"", createdAt: now }], runs: [], checkpoints: [] } }));
     res.statusCode = 404; res.end("{}");
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -69,5 +69,6 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
     assert.equal(data.threads[0].error, undefined);
     assert.equal(data.threads[1].title, "Deleted");
     assert.match(data.threads[1].error, /404/);
+    assert.ok(!r.out.includes("BODYSECRETLINE") && !r.out.includes("supersecretvalue123"), "PEM bodies and camelCase credential values are redacted in exports");
   } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });

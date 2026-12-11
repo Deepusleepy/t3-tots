@@ -276,9 +276,15 @@ class ScanPrivate(unittest.TestCase):
         r = self.run_scan(); self.assertEqual(r.returncode, 0); self.assertIn("warning:", r.stdout)  # plain scans only warn
 
     def test_tools_redact_with_the_same_secret_patterns(self):
-        for f in ("tools/thread-match.js", "tools/t3listen", "tools/export.js", "tools/survey.js"):
-            m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / f).read_text(encoding="utf-8"))
-            self.assertTrue(m, f); self.assertEqual(m.group(1), self.m.SECRET_KEYS, f)
+        # thread-match.js holds the one JS copy; t3listen/export.js/survey.js must import its redactor, not redefine it
+        # (their old local copies lacked PEM bodies, camelCase keys and linear-time bounds).
+        m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / "tools/thread-match.js").read_text(encoding="utf-8"))
+        self.assertTrue(m, "tools/thread-match.js"); self.assertEqual(m.group(1), self.m.SECRET_KEYS, "tools/thread-match.js")
+        for f in ("tools/t3listen", "tools/export.js", "tools/survey.js"):
+            src = (ROOT / f).read_text(encoding="utf-8")
+            self.assertNotIn("const SECRET_KEYS", src, f)
+            self.assertNotRegex(src, r"const RED ?= ?new RegExp", f)
+            self.assertIn('require("./thread-match")', src, f)
         m = re.search(r'^SECRET_KEYS = r"(.*)"$', (ROOT / "tools/t3q.py").read_text(encoding="utf-8"), re.M)
         self.assertTrue(m, "tools/t3q.py"); self.assertEqual(m.group(1), self.m.SECRET_KEYS, "tools/t3q.py")
 
@@ -292,10 +298,21 @@ class ScanPrivate(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):  # titles, git remotes and commit subjects are printed without flat()
             ns["print"]("THREAD Use ghp_" + "abcdefghijklmnopqrstuvwxyz0123" + " for CI | remote https://deploy:" + "s3cretpass" + "@github.com/a/b.git | head 1a2b3c fix basic auth | Authorization: Basic " + "dXNlcjpwYXNzd29yZDEyMw==")
-        self.assertEqual(buf.getvalue(), "THREAD Use [redacted] for CI | remote https://[redacted]@github.com/a/b.git | head 1a2b3c fix basic auth | Authorization: Basic [redacted]\n")
+        self.assertEqual(buf.getvalue(), "THREAD Use [redacted] for CI | remote https://[redacted]@github.com/a/b.git | head 1a2b3c fix basic auth | [redacted]\n")
+        # credential assignments mirror thread-match.js: password/api_key/token values, camelCase keys, digit-less Bearer
+        # tokens and PEM bodies are all redacted (the JS redactor has never required a digit in a Bearer token either)
+        for secret in ("password: hunter2secret", 'api_key = "supersecretvalue123"', "token: abcdefghij1234567890",
+                       "Bearer abcdefghijklmnopqrstuv", 'myApiKey = "supersecretvalue123"', "secretAccessKey: myOpaqueSecret123",
+                       "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRET\n-----END OPENSSH PRIVATE KEY-----",
+                       "api_key=" + "A" * 300, 'api_key="' + "B" * 600 + '"'):
+            out = ns["flat"](secret, 500)
+            self.assertNotIn("hunter2secret", out); self.assertNotIn("supersecretvalue123", out)
+            self.assertNotIn("abcdefghij1234567890", out); self.assertNotIn("abcdefghijklmnopqrstuv", out)
+            self.assertNotIn("BODYSECRET", out); self.assertNotIn("A" * 50, out); self.assertNotIn("B" * 50, out)
+            self.assertNotIn("myOpaqueSecret123", out)
         for plain in ("Add basic IPv4-and-IPv6-support", "http://localhost:3000?user=a@b.com"):
             self.assertEqual(ns["RED"].sub("[redacted]", plain), plain)
-        for plain in ("Fix task-scheduler-retry-backoff-logic", "C:\\worktrees\\risk-assessment-for-payments-v2", "desk-booking-system-redesign", "Bearer authentication-middleware", "thread:project:20b7dd6b-aecd-42a3-a4dc-85fbcdee5f59"):
+        for plain in ("Fix task-scheduler-retry-backoff-logic", "C:\\worktrees\\risk-assessment-for-payments-v2", "desk-booking-system-redesign", "thread:project:20b7dd6b-aecd-42a3-a4dc-85fbcdee5f59", "max_tokens: 4096.", "tokens: 1234 used"):
             self.assertEqual(ns["flat"](plain, 400), plain, plain)
 
     def test_secret_patterns_catch_base64_webhook_secrets_and_underscored_stripe_keys(self):

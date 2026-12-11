@@ -40,7 +40,17 @@ def ago_h(s):
 # SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks). Thread text can hold a pasted key,
 # and everything this script prints goes into the bot's chat, so every text field is redacted on its way out.
 SECRET_KEYS = r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+"
-RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.-]+|(?i:\bbearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}|(?i:(?<=authorization: basic )|(?<=authorization:basic ))[A-Za-z0-9+/=]{8,}|(?<=://)[^/\s@?#]+(?=@)")
+# Credential assignments mirror tools/thread-match.js (KEY_NAME/TOK_NAME, quoted or bare values; a purely numeric
+# token count like "tokens: 4096" is not a secret). Quoted values are capped at 8192 chars to keep scans linear;
+# single-class runs are uncapped for the same reason they are in the JS pattern: a cap leaks the tail of longer secrets.
+# The JWT segment bounds are the exception: Python's re backtracks quadratically on unbounded eyJ runs (measured).
+_KEY_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|secrets?|passwds?|passwords?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token)"
+_TOK_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?"
+_QUOTED = r'"(?:[^"\\\n]|\\.){1,8192}"|' + r"'(?:[^'\\\n]|\\.){1,8192}'"
+_VAL = r"(?:" + _QUOTED + r"|[^\s\"',}\\\n]{4,})"
+_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=$|[\s,.;}\]]))[^\s\"',}\\\n]{4,})"
+_QUOTE = "\"'"
+RED = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|eyJ[A-Za-z0-9_-]{15,512}\.[A-Za-z0-9_.-]{1,4096}|(?<![A-Za-z0-9_])(?:" + _KEY_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _VAL + r"|(?<![A-Za-z0-9_])(?:" + _TOK_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _TOK_VAL + r"|[" + _QUOTE + r"]?\bauthorization[" + _QUOTE + r"]?\s*[:=]\s*[" + _QUOTE + r"]?(?:(?:bearer|basic|token)\s+)?[A-Za-z0-9._~+/=-]{4,}[" + _QUOTE + r"]?|(?<=://)[^/\s@?#]+(?=@)|\bbearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)
 _print = print
 def print(*a, **k): _print(*[RED.sub("[redacted]", x) if isinstance(x, str) else x for x in a], **k)  # titles, git remotes and commit subjects too
 def flat(s, n):
