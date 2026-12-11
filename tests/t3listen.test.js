@@ -1730,7 +1730,7 @@ test("staleClosing, live: drops stale closing close at startup and resends fresh
 test("silent T3, live: healthy reconnects reset the silent streak; consecutive unrecovered silence exits 1", async () => {
   const f = await fakeT3.startFake();
   try {
-    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_RECONNECT_MS: "200", T3LISTEN_MAX_SILENT_RECONNECTS: "2", T3LISTEN_ALLOW_WIN_EXIT: "1" });
+    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_RECONNECT_MS: "800", T3LISTEN_MAX_SILENT_RECONNECTS: "2", T3LISTEN_ALLOW_WIN_EXIT: "1" });
     await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     await fakeT3.sleep(900);
     assert.doesNotMatch(f.out, /stopped answering/, "a T3 that answers each Ping is not silent");

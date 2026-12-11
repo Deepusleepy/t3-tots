@@ -42,6 +42,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -65,14 +68,17 @@ jobs:
       - name: Python test suites (parallel)
         shell: bash
         run: |
-          python tests/install_test.py &
+          python tests/install_test.py > /tmp/install.log 2>&1 &
           p1=$!
-          python tests/scan_test.py &
+          python tests/scan_test.py > /tmp/scan.log 2>&1 &
           p2=$!
-          python tests/t3q_test.py &
+          python tests/t3q_test.py > /tmp/t3q.log 2>&1 &
           p3=$!
           rc=0
           wait $p1 || rc=1
           wait $p2 || rc=1
           wait $p3 || rc=1
+          echo "=== install_test.py ==="; cat /tmp/install.log
+          echo "=== scan_test.py ==="; cat /tmp/scan.log
+          echo "=== t3q_test.py ==="; cat /tmp/t3q.log
           exit $rc
