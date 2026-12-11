@@ -43,8 +43,8 @@ SECRET_KEYS = r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9
 _KEY_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|secrets?|passwds?|passwords?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token)"
 _TOK_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?"
 _QUOTED = r'''"(?:[^"\\\r\n]|\\[^\r\n])*["\\]?|'(?:[^'\\\r\n]|\\[^\r\n])*['\\]?'''
-_VAL = r"(?:" + _QUOTED + r"|[^\s\"',}\\\n]{4,})"
-_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=$|[\s,.;}\])]))[^\s\"',}\\\n]{4,})"
+_VAL = r"(?:" + _QUOTED + r"|\S{4,})"
+_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$|,\"[^\"\r\n]*\":)))\S{4,})"
 _QUOTE = "\"'"
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.I)
 RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{1,16}[_-])?|(?<=%[0-9a-f]{2}))eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9_])(?:" + _KEY_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _VAL + r"|(?<![A-Za-z0-9_])(?:" + _TOK_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _TOK_VAL + r"|[" + _QUOTE + r"]?\bauthorization[" + _QUOTE + r"]?\s*[:=]\s*(?:" + _QUOTED + r"|[^\r\n,}]+)|(?<=://)[^/\s@?#]+(?=@)|\bbearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)
@@ -512,7 +512,7 @@ def speed_rates(entry, speed):
     return std
 
 def usage():
-    import glob, collections
+    import glob, collections, math
     DAYS = env_int("T3_DAYS", 7)
     def _cache_ver(p):
         m = re.search(r"-v(\d+)\.json$", os.path.basename(p))
@@ -520,12 +520,19 @@ def usage():
     caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=_cache_ver)  # v5 > v4 > unversioned
     if not caches: print("NO_USAGE_CACHE in", tilde(D), "- open T3's Usage view once so it builds the cache."); sys.exit(0)
     src = caches[-1]
-    with open(src, encoding="utf-8") as f: u = json.load(f)
+    try:
+        with open(src, encoding="utf-8") as f: u = json.load(f)
+    except (OSError, ValueError):
+        u = None
+    if not isinstance(u, dict) or not isinstance(u.get("files"), dict) or not isinstance(u.get("models", []), list):
+        print("NO_USAGE_CACHE: unreadable cache. Open T3's Usage view to refresh it.")
+        sys.exit(1)
     try:
         with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
     print("cache updated", loc(dt.datetime.fromtimestamp(os.path.getmtime(src), dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
-    models = u.get("models", []); cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
+    models = [m if isinstance(m, str) else str(i) for i, m in enumerate(u.get("models", []))]
+    cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"
     def rate(m, prov):
@@ -534,37 +541,60 @@ def usage():
     seen = set(); seen_add = seen.add
     buckets = {}  # (prov, mi, pmi, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses pmi=-2, spd=-2
     models_len = len(models)
-    for _, f in u.get("files", {}).items():
+    malformed = 0
+    day_cache = {}
+    for f in u["files"].values():
+        if not isinstance(f, dict) or not isinstance(f.get("p", "?"), str):
+            malformed += 1
+            continue
         prov = f.get("p", "?")
         for group in (f.get("r"), f.get("t")):
-            if not group: continue
+            if group is None: continue
+            if not isinstance(group, list):
+                malformed += 1
+                continue
             for r in group:
+                if not isinstance(r, list) or len(r) < 7 or type(r[0]) not in (int, float):
+                    malformed += 1
+                    continue
                 ts = r[0]
                 if ts < cut: continue
-                rlen = len(r)
-                if rlen > 8:
-                    key = r[8]
-                    if key:
-                        if key in seen: continue
-                        seen_add(key)
                 mi, inp, cr, cw, out = r[1], r[3], r[4], r[5], r[6]
-                hk = int(ts // 900000)
+                rlen = len(r)
+                key = r[8] if rlen > 8 else None
                 rep = r[9] if rlen > 9 else None
+                spd = r[10] if rlen > 10 else 0
+                pmi = r[11] if rlen > 11 else None
+                if (type(mi) not in (int, str) or type(inp) is not int or type(cr) is not int or
+                        type(cw) is not int or type(out) is not int or
+                        (key is not None and type(key) not in (str, int)) or
+                        (spd is not None and type(spd) not in (int, str)) or
+                        (pmi is not None and type(pmi) not in (int, str)) or
+                        (type(rep) is float and not math.isfinite(rep))):
+                    malformed += 1
+                    continue
+                try:
+                    hk = int(ts // 900000)
+                    if hk not in day_cache:
+                        day_cache[hk] = dt.datetime.fromtimestamp(hk * 900).strftime("%Y-%m-%d %a")
+                except (ValueError, OSError, OverflowError):
+                    malformed += 1
+                    continue
+                if key:
+                    if key in seen: continue
+                    seen_add(key)
                 if type(rep) in (int, float):
-                    bk = (prov, mi, -2, -2, hk)
-                    b = buckets.get(bk)
-                    if b is None: buckets[bk] = [inp, cr, cw, out, float(rep)]
-                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
+                    pmi = spd = -2
                 else:
-                    spd = r[10] if rlen > 10 else 0
-                    pmi = r[11] if rlen > 11 else None
-                    bk = (prov, mi, pmi, spd, hk)
-                    b = buckets.get(bk)
-                    if b is None: buckets[bk] = [inp, cr, cw, out, 0.0]
-                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out
+                    rep = 0.0
+                bk = (prov, mi, pmi, spd, hk)
+                b = buckets.get(bk)
+                if b is None: buckets[bk] = [inp, cr, cw, out, rep]
+                else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
+    if malformed: print(f"note: skipped {malformed} malformed usage record(s)")
     agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}
     agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
-    unpriced = collections.Counter(); rate_cache = {}; day_cache = {}; fromts = dt.datetime.fromtimestamp
+    unpriced = collections.Counter(); rate_cache = {}
     for (prov, mi, pmi, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
         m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
         if m == "<synthetic>": continue
@@ -580,10 +610,7 @@ def usage():
                 rate_cache[rk] = rt
             if rt: cost = inp * rt[0] + cr * rt[2] + cw * rt[3] + out * rt[1]
             else: cost = 0.0; unpriced[m] += inp + cr + cw + out
-        day = day_cache.get(hk)
-        if day is None:
-            day = fromts(hk * 900).strftime("%Y-%m-%d %a")
-            day_cache[hk] = day
+        day = day_cache[hk]
         a = agg_m[m]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
         a = agg_p[prov]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
         a = agg_d[day]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost

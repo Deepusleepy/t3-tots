@@ -2,7 +2,7 @@
 // t3ctl - tiny client for the local T3 Code server (T3 Tots). Needs Node 22+.
 // Token: the `token` file next to this script (never printed). T3 data: T3CODE_HOME (default ~/.t3) + /userdata.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
-const { LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
+const { withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3ctl. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -484,22 +484,11 @@ const isMainThread = (t, started = {}) => !/^(mcp|provider)$/.test(t.creationSou
 const STARTED = path.join(__dirname, "started-here.json");
 const startedIds = () => { try { const m = JSON.parse(fs.readFileSync(STARTED, "utf8")); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch { return {}; } };
 const STARTED_KEPT = 5000;
-function withFileLock(file, change) {
-  const lock = `${file}.lock`, giveUpAt = Date.now() + 5000;
-  for (;;) {
-    try { fs.closeSync(fs.openSync(lock, "wx")); break; } catch (e) {
-      if (e.code !== "EEXIST") throw e;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { force: true }); } catch {}
-      if (Date.now() > giveUpAt) throw new Error(`another t3ctl is writing ${path.basename(file)}; try again`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  try { return change(); } finally { fs.rmSync(lock, { force: true }); }
-}
 function addStarted(threadId) {
   withFileLock(STARTED, () => {
     const m = startedIds(); m[threadId] = new Date().toISOString();
-    const newest = Object.entries(m).filter(([, at]) => Number.isFinite(Date.parse(at))).sort((a, b) => Date.parse(b[1]) - Date.parse(a[1])).slice(0, STARTED_KEPT);
+    const newest = Object.entries(m).map(([id, at]) => [id, at, Date.parse(at)])
+      .filter((row) => Number.isFinite(row[2])).sort((a, b) => b[2] - a[2]).slice(0, STARTED_KEPT);
     const json = JSON.stringify(Object.fromEntries(newest)), t = `${STARTED}.${process.pid}.part`;
     try { fs.writeFileSync(t, json, { mode: 0o600 }); fs.renameSync(t, STARTED); } catch { fs.writeFileSync(STARTED, json, { mode: 0o600 }); fs.rmSync(t, { force: true }); } // Windows: rename can hit a brief lock
   });

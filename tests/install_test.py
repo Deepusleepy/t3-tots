@@ -386,6 +386,8 @@ class ScanPrivate(unittest.TestCase):
         preview = ns["message_preview"]("start api_key=" + "Z" * 1600 + " end")
         self.assertEqual(preview, "start [redacted] end")
         self.assertEqual(ns["flat"]("(tokens: 4096)", 400), "(tokens: 4096)")
+        usage = '{"usage":{"input_tokens":1234,"output_tokens":5678},"done":true}'
+        self.assertEqual(ns["flat"](usage, 400), usage)
         self.assertEqual(ns["flat"]("nothing secret here, just words", 400), "nothing secret here, just words")
         import io, contextlib
         buf = io.StringIO()

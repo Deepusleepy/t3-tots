@@ -686,7 +686,7 @@ test("filters, live: a runaway pattern doesn't stall the listener; the finish is
     f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
     f.update(idle("A", "a1"), { runs: [{ ...run("a1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "a1", text: "a".repeat(60) }] });
     f.update(idle("B", "b1"), { runs: [{ ...run("b1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "b1", text: "All done." }] });
-    await f.waitFor(() => /not sent: thread\.finished "Thread B"/.test(f.out), 8000, "the second finish to be judged");
+    await f.waitFor(() => f.posts.length && /not sent: thread\.finished "Thread B"/.test(f.out), 8000, "A delivered and B filtered");
     assert.deepEqual(f.posts.map((e) => [e.event, e.runId]), [["thread.finished", "a1"]]);
     assert.match(f.out, /thread\.finished "Thread A" a1 is sent: filters\.finished took longer than 1000 ms on this reply/);
   } finally { await f.close(); }
@@ -1571,6 +1571,58 @@ test("summary counts merge: nothing is lost when a count taken for sending is pu
   assert.deepEqual(l.mergeMissed(a, b), { count: 5, titles: ["A", "B", "C"], firstAt: "2026-11-13T07:00:00Z", lastAt: "2026-11-13T09:00:00Z" });
   assert.deepEqual(l.mergeMissed(a, l.newMissed()), a);
 });
+test("listen.pid: a second start cannot enter while the first is writing its pid", async () => {
+  const fs = require("node:fs"), f = await startFake();
+  const hook = path.join(f.dir, "pause.js"), pid = path.join(f.dir, "listen.pid");
+  try {
+    fs.writeFileSync(hook, `
+      const fs = require("fs"), write = fs.writeFileSync;
+      fs.writeFileSync = (file, ...args) => {
+        if (String(file).endsWith("listen.pid")) {
+          write(file + ".paused", "");
+          const end = Date.now() + 15000;
+          while (!fs.existsSync(file + ".go") && Date.now() < end)
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+        return write(file, ...args);
+      };
+    `);
+    const first = f.start([], { NODE_OPTIONS: `--require="${hook.replaceAll("\\", "/")}"` });
+    await f.waitFor(() => fs.existsSync(pid + ".paused"));
+    const second = await f.cli(["run", "--once", "--timeout", "1"]);
+    fs.writeFileSync(pid + ".go", "");
+    await f.waitFor(() => fs.existsSync(pid) && +fs.readFileSync(pid) === first.pid);
+    assert.equal(second.status, 1, second.stdout + second.stderr);
+    assert.match(second.stderr, /ALREADY_RUNNING/);
+  } finally { await f.close(); }
+});
+
+test("Windows startup restricts listener files and the folder used for replacement state", async () => {
+  const fs = require("node:fs"), f = await startFake(), hook = path.join(f.dir, "permissions.js");
+  try {
+    const names = ["listen-state.json", "listen-alive", "listen.log", "answered-here.json", "started-here.json"];
+    for (const name of names) fs.writeFileSync(path.join(f.dir, name), "{}");
+    fs.writeFileSync(hook, `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const fs = require("fs"), path = require("path"), rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to.endsWith("listen-state.json")) console.log("state from", path.basename(path.dirname(from)));
+        return rename(from, to);
+      };
+      require("child_process").execFileSync = (file, args) => {
+        if (file === "whoami") return "S-1-5-21-1234";
+        if (file === "icacls") console.log("restricted", path.basename(args[0]), ...args.slice(1));
+        return "";
+      };
+    `);
+    f.start([], { NODE_OPTIONS: `--require="${hook.replaceAll("\\", "/")}"` });
+    await f.waitFor(() => f.out.includes("state from"));
+    for (const name of ["listen.json", ...names]) assert.ok(f.out.includes("restricted " + name + " /inheritance:r /grant:r *S-1-5-21-1234:F"), f.out);
+    const folder = f.out.match(/state from (.+)/)[1];
+    assert.ok(f.out.includes("restricted " + folder + " /inheritance:r /grant:r *S-1-5-21-1234:(OI)(CI)F"), f.out);
+  } finally { await f.close(); }
+});
+
 test("listen.pid: a leftover pid that now belongs to another program doesn't count as a running listener", () => {
   const os_ = (out, ok = true) => () => ({ ok, out }), dead = () => false, alive = () => true;
   assert.equal(l.pidIsListener(4242, "linux", os_("/usr/bin/node /home/u/t3-tots/t3listen run --log\n")), true);

@@ -1,5 +1,11 @@
 [
   ["api_key=",300,""],
+  ["password=abc,",12,""],
+  ["DB_PASSWORD=pq\\",14,""],
+  ["api_key=foo'",20,""],
+  ["token=abcd,",10,""],
+  ["token=1234,",10,""],
+  ["token=1234,\"",10,""],
   ["accessToken=\"",9000,"\""],
   ["client_secret='",20000,""],
   ["password=\"",12,"\\"],

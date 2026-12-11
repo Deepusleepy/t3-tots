@@ -302,6 +302,18 @@ test("bots, live: --threads others keeps T3 Tots threads and their subagents, dr
     assert.equal(f.count(/no bot is subscribed: thread\.failed/), 1);
   } finally { await f.close(); }
 });
+test("bot commands: a leftover lock from an interrupted edit is recovered", async () => {
+  const fs = require("node:fs"), f = await startFake();
+  try {
+    const lock = path.join(f.dir, "listen.json.lock");
+    fs.mkdirSync(lock);
+    fs.utimesSync(lock, 1, 1);
+    const r = await f.cli(["bot", "add", "team", "--everything"], "https://hooks.example/team\nAuthorization: Bearer fixture\n");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.existsSync(lock), false);
+  } finally { await f.close(); }
+});
+
 test("bot commands: two concurrent adds both persist", async () => {
   const f = await startFake();
   try {
