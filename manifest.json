@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 36448,
-   "sha256": "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124",
+   "bytes": 36892,
+   "sha256": "3e58bd0f749425569b611652996506e218b547ed0746e818e78a644d15c8b63f",
    "targets": [
     "macos",
     "linux",
@@ -106,8 +106,8 @@
    "path": "tools/survey.js",
    "dest": "survey.js",
    "kind": "tool",
-   "bytes": 5697,
-   "sha256": "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c",
+   "bytes": 5878,
+   "sha256": "bf5766956ce93e48c0f1c2f2f6065557e299458b27ce8a9dad03d6c01f2e2b13",
    "targets": [
     "macos",
     "linux",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 65258,
-   "sha256": "82c4462b9f575777255dd24dc049bf2aad4203347ac7b1e293551195535b4ff7"
+   "sha256": "0f4309cd3e046b0d8591f72b47054bbd62ed9ce6ffe493c3fe795c5275082403"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

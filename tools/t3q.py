@@ -487,34 +487,39 @@ def usage():
     seen = set(); seen_add = seen.add
     buckets = {}  # (prov, mi, pmi, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses pmi=-2, spd=-2
     models_len = len(models)
+    malformed = 0  # records from a changed cache format must degrade to a note, not a traceback, midway through totals
     for _, f in u.get("files", {}).items():
         prov = f.get("p", "?")
         for group in (f.get("r"), f.get("t")):
             if not group: continue
             for r in group:
-                ts = r[0]
-                if ts < cut: continue
-                rlen = len(r)
-                if rlen > 8:
-                    key = r[8]
-                    if key:
-                        if key in seen: continue
-                        seen_add(key)
-                mi, inp, cr, cw, out = r[1], r[3], r[4], r[5], r[6]
-                hk = int(ts // 900000)
-                rep = r[9] if rlen > 9 else None
-                if type(rep) in (int, float):
-                    bk = (prov, mi, -2, -2, hk)
-                    b = buckets.get(bk)
-                    if b is None: buckets[bk] = [inp, cr, cw, out, float(rep)]
-                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
-                else:
-                    spd = r[10] if rlen > 10 else 0
-                    pmi = r[11] if rlen > 11 else None
-                    bk = (prov, mi, pmi, spd, hk)
-                    b = buckets.get(bk)
-                    if b is None: buckets[bk] = [inp, cr, cw, out, 0.0]
-                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out
+                try:
+                    ts = r[0]
+                    if ts < cut: continue
+                    rlen = len(r)
+                    if rlen > 8:
+                        key = r[8]
+                        if key:
+                            if key in seen: continue
+                            seen_add(key)
+                    mi, inp, cr, cw, out = r[1], r[3], r[4], r[5], r[6]
+                    hk = int(ts // 900000)
+                    rep = r[9] if rlen > 9 else None
+                    if type(rep) in (int, float):
+                        bk = (prov, mi, -2, -2, hk)
+                        b = buckets.get(bk)
+                        if b is None: buckets[bk] = [inp, cr, cw, out, float(rep)]
+                        else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
+                    else:
+                        spd = r[10] if rlen > 10 else 0
+                        pmi = r[11] if rlen > 11 else None
+                        bk = (prov, mi, pmi, spd, hk)
+                        b = buckets.get(bk)
+                        if b is None: buckets[bk] = [inp, cr, cw, out, 0.0]
+                        else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out
+                except (TypeError, IndexError, ValueError):
+                    malformed += 1
+    if malformed: print(f"note: skipped {malformed} malformed usage record(s) (the cache format may have changed)")
     agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}
     agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
     unpriced = collections.Counter(); rate_cache = {}; day_cache = {}; fromts = dt.datetime.fromtimestamp

@@ -268,6 +268,20 @@ class T3qTest(unittest.TestCase):
         self.assertIn("-1: 1.0M tok", out)
         self.assertIn("$0.00", out)
 
+    def test_usage_skips_malformed_records_instead_of_tracing_back(self):
+        make_db(self.dir)
+        with open(os.path.join(self.dir, "usage-model-rates.json"), "w", encoding="utf-8") as f: json.dump({"document": {"expensive": {"input_cost_per_token": 10e-6, "output_cost_per_token": 0}}}, f)
+        now = int(dt.datetime.now().timestamp() * 1000)
+        cache = {"models": ["expensive"], "files": {"a.jsonl": {"p": "codex", "r": [
+            [now, 0, 0, 1_000_000, 0, 0, 0, 0, "good", None, 0],
+            [now], "junk", ["oops", 0, 0, 1, 0, 0, 0], None, [now, 0]], "t": []}}}
+        with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f: json.dump(cache, f)
+        out, code = run(self.dir, "usage", rc=True)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("expensive: 1.0M tok", out)
+        self.assertIn("malformed usage record", out)
+
     def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
         with open(T3Q, encoding="utf-8") as f: src = f.read()
         ns = {}
