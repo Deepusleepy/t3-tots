@@ -120,8 +120,8 @@
    "path": "tools/t3ui",
    "dest": "t3ui",
    "kind": "tool",
-   "bytes": 1948,
-   "sha256": "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f",
+   "bytes": 2149,
+   "sha256": "78e339920e909135cb7b3b0acee77032b5ef8887df124cd36962c558db020e9f",
    "targets": [
     "macos",
     "box"
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 65258,
-   "sha256": "82c4462b9f575777255dd24dc049bf2aad4203347ac7b1e293551195535b4ff7"
+   "sha256": "b18564d4e31d925ac61e6b5f4cbea1de35264edfb61903a1d5ad4ce5a5ee58d0"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
