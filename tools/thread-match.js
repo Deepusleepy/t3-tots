@@ -98,15 +98,20 @@ function homeRedactor(home = os.homedir()) {
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks).
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
 const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const KEY_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token)`;
-const VAL = String.raw`(?:"(?:[^"\\\n]|\\.){1,512}"|'(?:[^'\\\n]|\\.){1,512}'|[^\s"',}\\\n]{4,256})`;
-const RED = new RegExp(`(?<![A-Za-z0-9])(?:${SECRET_KEYS})|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9_])(?:${KEY_NAME})["']?\\s*[:=]\\s*${VAL}|["']?\\bauthorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{4,512}["']?|(?<=://)[^/\\s@?#]+(?=@)|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,512}`, "gi");
+const KEY_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|secrets?|passwds?|passwords?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token)`;
+const TOK_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?`;
+const QUOTED_VAL = String.raw`"(?:[^"\\\n]|\\.){1,512}"|'(?:[^'\\\n]|\\.){1,512}'`;
+const VAL = String.raw`(?:${QUOTED_VAL}|[^\s"',}\\\n]{4,256})`;
+const TOK_VAL = String.raw`(?:${QUOTED_VAL}|(?!\d+(?:[.,_]\d+)*(?=$|[\s,}\])]))[^\s"',}\\\n]{4,256})`;
+const RED = new RegExp(`(?<![A-Za-z0-9])(?:${SECRET_KEYS})|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{15,512}\\.[A-Za-z0-9_.-]{1,4096}|(?<![A-Za-z0-9_])(?:${KEY_NAME})["']?\\s*[:=]\\s*${VAL}|(?<![A-Za-z0-9_])(?:${TOK_NAME})["']?\\s*[:=]\\s*${TOK_VAL}|["']?\\bauthorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{4,512}["']?|(?<=://)[^/\\s@?#]+(?=@)|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,512}`, "gi");
+const COUNT_TOKEN_KEY = /^(?:max|min|input|output|prompt|completion|cached|cache[_-]?read|cache[_-]?creation|total|context|reasoning|thought)[_-]?tokens?$/i;
 const CRED_KEY = /^(?:(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:authorization|tokens?|secrets?|passwds?|passwords?|(?:api|secret|access|private|client)[_-]?(?:key|secret)s?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token))$/i;
 const _redactHome = homeRedactor();
 const redact = (text) => String(text ?? "").replace(PEM, "[redacted]").replace(RED, "[redacted]");
 const clean = (text) => _redactHome(redact(text));
+const isCredKey = (key) => CRED_KEY.test(key) && !COUNT_TOKEN_KEY.test(key);
 function redactValue(value, key = "") {
-  if (typeof value === "string") return /(^id$|Id$)/.test(key) ? value : CRED_KEY.test(key) ? "[redacted]" : redact(value);
+  if (typeof value === "string") return /(^id$|Id$)/.test(key) ? value : isCredKey(key) ? "[redacted]" : redact(value);
   if (Array.isArray(value)) return value.map((item) => redactValue(item, key));
   if (value && typeof value === "object") {
     const out = {};
@@ -116,7 +121,7 @@ function redactValue(value, key = "") {
   return value;
 }
 function cleanEvent(value, key = "") {
-  if (typeof value === "string") return /(^id$|Id$)/.test(key) ? value : CRED_KEY.test(key) ? "[redacted]" : clean(value);
+  if (typeof value === "string") return /(^id$|Id$)/.test(key) ? value : isCredKey(key) ? "[redacted]" : clean(value);
   if (Array.isArray(value)) return value.map((item) => cleanEvent(item, key));
   if (value && typeof value === "object") {
     const out = {};

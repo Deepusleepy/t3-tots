@@ -22,8 +22,8 @@ test("redact: hides keys, PEM blocks, JWTs, auth headers, URL userinfo, and snak
   for (const [inp, want] of samples) assert.equal(tm.redact(inp), want, inp);
 });
 
-test("redact: preserves ordinary identifiers containing sk- and plain prose", () => {
-  for (const plain of ["task" + "-scheduler-retry-backoff-logic", "risk" + "-assessment-for-payments-v2", "author.md", "thread:project:1234567890"]) {
+test("redact: preserves ordinary identifiers containing sk-, numeric token counts, and plain prose", () => {
+  for (const plain of ["task" + "-scheduler-retry-backoff-logic", "risk" + "-assessment-for-payments-v2", "author.md", "thread:project:1234567890", "max_tokens: 4096", "input_tokens: 12000", "tokens: 1234 used", "maxTokens=4096"]) {
     assert.equal(tm.redact(plain), plain);
   }
 });
@@ -34,6 +34,7 @@ test("redact: stays linear on adversarial ReDoS inputs (under 50 ms each)", () =
     ["kebab", "a-".repeat(50000) + "x"],
     ["token-run", "token1_".repeat(30000)],
     ["camel-run", "secretAccess".repeat(20000)],
+    ["jwt-flood", "eyJ".repeat(20000)],
     ["unterminated-quote", 'api_key="' + "a".repeat(100000)],
   ];
   for (const [name, s] of inputs) {
