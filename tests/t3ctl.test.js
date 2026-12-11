@@ -647,7 +647,7 @@ test("fork without --run and diff --turn skip the projection fetch they do not u
   } finally { t3.close(); }
 });
 test("exact-id fast path: read/diff/fork by full id skip the shell when the projection row carries the needed fields; missing fields fall back", async () => {
-  const FULL = "12345678-90ab-cdef-1234-567890abcdef";
+  const FULL = "thread:project:p1:0123456789abcdef0123";
   const row = { id: FULL, title: "Exact thread", status: "idle", projectId: "p1" };
   let withStatus = true;
   const t3 = await fakeT3({
