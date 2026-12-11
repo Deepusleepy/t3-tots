@@ -62,41 +62,56 @@ def onsize(st):
 
 class Scanner:
     def __init__(s, a, root=""):
-        s.a=a; s.root=root; s.seen=set(); s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
-        s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()  # re-walks of subtrees revisit files: keep these keyed by path
-    def walk(s, path, dev):
-        """Return (alloc_bytes, apparent_bytes, newest_mtime, child_sizes dict)."""
-        tot=app=0; newest=0; kids={}
+        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
+        s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()
+        s.min_expand=min(a.min_gb*1e9, 0.2e9)
+    def walk(s, path, dev, d=0, rel=""):
+        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks)."""
+        reg_tot=reg_app=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
-        except OSError: s.errors+=1; return 0,0,0,{}
+        except OSError: s.errors+=1; return 0,0,0,kids,hlinks
+        dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         with it:
             for e in it:
                 try:
                     if e.is_symlink(): s.symlinks+=1; continue
                     st=e.stat(follow_symlinks=False)
                 except OSError: s.errors+=1; continue
-                if getattr(st,"st_file_attributes",0) & 0x400: s.symlinks+=1; continue  # Windows junction/reparse point
-                if stat.S_ISDIR(st.st_mode):
-                    # Windows scandir leaves st_dev at 0, so only compare devices when both are known
+                if getattr(st,"st_file_attributes",0) & 0x400: s.symlinks+=1; continue
+                mode=st.st_mode
+                if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
                     if other_user_home(e.path, s.home): s.other_users.add(e.path); continue
-                    t,ap,nw,_=s.walk(e.path, dev); kids[e.path]=(t,nw)
-                    tot+=t; app+=ap; newest=max(newest,nw)
-                elif stat.S_ISREG(st.st_mode):
-                    key=(st.st_dev,st.st_ino)
+                    child_rel=f"{rel}/{e.name}" if rel else e.name
+                    t,ap,nw,ck,ch=s.walk(e.path, dev, d+1, child_rel)
+                    if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
+                    c_htot=0; c_happ=0
+                    if ch:
+                        for hk,hv in ch.items():
+                            c_htot+=hv[0]; c_happ+=hv[1]
+                            if hk in hlinks: s.hardlink_dupes+=1
+                            else: hlinks[hk]=hv
+                    reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
+                elif stat.S_ISREG(mode):
+                    al=onsize(st); sz=st.st_size; newest=max(newest,st.st_mtime)
                     if st.st_nlink>1 and st.st_ino:
-                        if key in s.seen: s.hardlink_dupes+=1; continue
-                        s.seen.add(key)
-                    al=onsize(st); tot+=al; app+=st.st_size; newest=max(newest,st.st_mtime)
-                    if st.st_size>4*al+(1<<20): s.sparse[e.path]=(st.st_size,al)
-                    if st.st_size>=s.a.big_mb*1e6 and s.now-st.st_mtime>s.a.old_days*86400:
-                        s.big[e.path]={"path":e.path,"gb":round(st.st_size/1e9,2),"age_days":int((s.now-st.st_mtime)/86400)}
-                    if s.a.dupes and st.st_size>=s.a.dupe_min_mb*1e6 and not sensitive_path(os.path.relpath(e.path, s.root or path)):
-                        s.files_for_dupes.setdefault(st.st_size,set()).add(e.path)
+                        key=(st.st_dev,st.st_ino)
+                        if key in hlinks: s.hardlink_dupes+=1; continue
+                        hlinks[key]=(al,sz)
+                    else:
+                        reg_tot+=al; reg_app+=sz
+                    if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
+                    if sz>=big_min and now-st.st_mtime>old_sec:
+                        s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
+                    if dupes_on and sz>=dupe_min:
+                        child_rel=f"{rel}/{e.name}" if rel else e.name
+                        if not sensitive_path(child_rel): s.files_for_dupes.setdefault(sz,set()).add(e.path)
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
-        return tot,app,newest,kids
+        htot=sum(v[0] for v in hlinks.values()) if hlinks else 0
+        happ=sum(v[1] for v in hlinks.values()) if hlinks else 0
+        return reg_tot+htot,reg_app+happ,newest,kids,hlinks
 
 def category(p):
     q=p.replace("\\","/").lower()+"/"
@@ -114,16 +129,15 @@ def is_stale_artifact(p, newest, days, now):
     if n=="Library" and not os.path.exists(os.path.join(par,"ProjectSettings")): return False
     return now-newest>days*86400
 
-def depth(sc, path, dev, d, root_total, out, a):
-    sc.seen=set()  # hardlinks count once per subtree, so each node's size is complete
-    t,ap,nw,kids=sc.walk(path,dev)
+def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
     node={"path":path,"gb":round(t/1e9,2),"apparent_gb":round(ap/1e9,2),
           "newest_days":int((sc.now-nw)/86400) if nw else None,"category":category(path),"children":[]}
-    for k,(kt,knw) in sorted(kids.items(), key=lambda x:-x[1][0]):
+    if not kids: return node
+    for k,(kt,kap,knw,kkids) in sorted(kids.items(), key=lambda x:-x[1][0]):
         if is_stale_artifact(k,knw,a.stale_days,sc.now):
             sc.stale.append({"path":k,"gb":round(kt/1e9,2),"idle_days":int((sc.now-knw)/86400)})
         if d<a.max_depth and (kt>=a.min_gb*1e9 or (root_total and kt>=a.share*root_total and kt>=0.2e9)):
-            node["children"].append(depth(sc,k,dev,d+1,root_total,out,a))
+            node["children"].append(build_tree(sc,k,kt,kap,knw,kkids,d+1,root_total,a))
         elif kt>=0.1e9:
             node["children"].append({"path":k,"gb":round(kt/1e9,2),"category":category(k),"leaf":True})
     return node
@@ -159,15 +173,14 @@ def scan_one(root,a):
     sc=Scanner(a, root); dev=os.stat(root).st_dev
     du=shutil.disk_usage(root)
     t0=time.time()
-    # quick breadth pass for total, then adaptive depth (re-walks only big subtrees)
-    br=Scanner(a, root); total,_,_,_=br.walk(root,dev)
-    tree=depth(sc,root,dev,0,total,None,a)
+    total,app,nw,kids,_=sc.walk(root,dev,0,"")
+    tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),
          "unaccounted_gb":round((du.used-total)/1e9,1),
          "note":"unaccounted = other dirs on same volume, permission-denied, snapshots, system-managed (pagefile/hiberfil/APFS/VM), other mounts",
-         "seconds":round(time.time()-t0,1),"errors":br.errors,"symlinks_skipped":br.symlinks,"other_users_skipped":len(br.other_users),
-         "hardlinks_counted_once":br.hardlink_dupes,
+         "seconds":round(time.time()-t0,1),"errors":sc.errors,"symlinks_skipped":sc.symlinks,"other_users_skipped":len(sc.other_users),
+         "hardlinks_counted_once":sc.hardlink_dupes,
          "sparse_files":[{"path":p,"apparent_gb":round(x/1e9,2),"alloc_gb":round(y/1e9,2)} for p,(x,y) in list(sc.sparse.items())[:20]],
          "tree":tree,"stale_artifacts":sorted(sc.stale,key=lambda x:-x["gb"])[:200],
          "big_old_files":sorted(sc.big.values(),key=lambda x:-x["gb"])[:100]}

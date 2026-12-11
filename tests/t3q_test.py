@@ -53,7 +53,21 @@ class T3qTest(unittest.TestCase):
 
     def test_waiting_still_reads_the_old_approvals_table(self):
         make_db(self.dir, legacy_approvals=True)
-        self.assertNotIn("T3_SCHEMA_CHANGED", run(self.dir, "waiting"))
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("insert into projection_pending_approvals values ('t-ask', 'pending')")
+            db.execute("insert into orchestration_v2_projection_threads values ('t-spawn-ask', 'p1', 'Spawned helper asking', ?, ?, null, null, ?)",
+                       (iso(1), iso(1), json.dumps({"creationSource": "mcp"})))
+            db.execute("insert into orchestration_v2_projection_messages values ('t-spawn-ask', 'assistant', ?, ?)",
+                       (iso(0.5), json.dumps({"text": "Want me to continue?"})))
+            db.commit()
+        finally:
+            db.close()
+        out = run(self.dir, "waiting")
+        self.assertNotIn("T3_SCHEMA_CHANGED", out)
+        self.assertIn("1 pending approval(s)", out)
+        self.assertNotIn("Spawned helper asking", out)
+        self.assertIn("3 thread(s) waiting on you", out)
 
     def test_held_queue_is_waiting_not_running(self):
         make_db(self.dir)

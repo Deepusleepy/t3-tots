@@ -96,6 +96,30 @@ class OtherUsers(unittest.TestCase):
         res = self.scan(tmp / "home" / "me", tmp / "home" / "other" / "deep", tmp / "home" / "me")
         self.assertIn("another user", res[0]["error"]); self.assertNotIn("error", res[1])
 
+    def test_hardlinks_count_once_at_root_and_once_per_sibling_subtree(self):
+        tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-hl-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        a = tmp / "a"; b = tmp / "b"; a.mkdir(); b.mkdir()
+        src = a / "blob.bin"; src.write_bytes(b"x" * 10_000_000)
+        try: os.link(src, b / "blob.bin")
+        except OSError: self.skipTest("hardlinks unsupported here")
+        with os.scandir(a) as it:
+            st = next(it).stat(follow_symlinks=False)
+        if st.st_nlink < 2 or not st.st_ino:
+            self.skipTest("scandir does not expose hardlink count/inode on this platform")
+        out, argv = io.StringIO(), sys.argv
+        sys.argv = [SCAN, str(tmp), "--min-gb", "0.005", "--max-depth", "2", "--jobs", "1"]
+        try:
+            with contextlib.redirect_stdout(out): runpy.run_path(SCAN, run_name="__main__")
+        finally:
+            sys.argv = argv
+        r = json.loads(out.getvalue())["results"][0]
+        self.assertEqual(r["hardlinks_counted_once"], 1)
+        by_name = {os.path.basename(c["path"]): c["apparent_gb"] for c in r["tree"]["children"]}
+        self.assertEqual(by_name.get("a"), 0.01)
+        self.assertEqual(by_name.get("b"), 0.01)
+        self.assertEqual(r["tree"]["apparent_gb"], 0.01)
+
 
 class PublicSafetyFixtures(unittest.TestCase):
     """The public-safety scan allows only the exact fixture values in the test files that need them."""

@@ -78,7 +78,7 @@ test("restart catch-up: any thread in the window (busy too), not only END[t.stat
   const end = src.indexOf("afterSnapshotListen(", start);
   const block = src.slice(start, end);
   assert.ok(block.includes("catchUpThreads("), block);
-  assert.ok(block.includes("reportEnd(ep, t, null, { since, failedSince })"), block);
+  assert.match(block, /reportEnd\(ep, [^,]+, null, \{ since, failedSince/, block);
   assert.ok(!block.includes("END[t.status]"), block);
   assert.ok(!block.includes("!isBusy(t)"), block); // failed ends must still report when the thread is busy
   assert.ok(!/\b36e5\b/.test(block) && !block.includes("3600000"), block); // no hour cap; buildEnd skips completedAt < since
@@ -1172,13 +1172,13 @@ test("presence, live: suppression survives restart, unseen question closes quiet
 });
 
 test("presence, live: failure wave batch is suppressed and never replayed after restart", async () => {
-  const f = await startFake({ suppressWhileActive: true, failureWaveSeconds: 0.1 });
+  const f = await startFake({ suppressWhileActive: true, failureWaveSeconds: 0.5 });
   const setPresence = mockNativePresence(f, { t3: true, idleSeconds: 1 });
   try {
     for (const id of ["A", "B"]) f.setThread(busy(id, id + "1"), { runs: [presenceRun(id + "1")], turnItems: [] });
     f.start(); await f.waitFor(() => /watching /.test(f.out));
     for (const id of ["A", "B"]) f.update({ ...idle(id, id + "1"), status: "failed" }, { runs: [presenceRun(id + "1", "failed", { completedAt: now() })], turnItems: [] });
-    await f.waitFor(() => f.state()?.finished.A1?.suppressed && f.state()?.finished.B1?.suppressed);
+    await f.waitFor(() => f.state()?.finished.A1?.suppressed && f.state()?.finished.B1?.suppressed && /suppressed thread\.failed\.batch/.test(f.out));
     assert.match(f.out, /suppressed thread.failed.batch/);
     assert.equal(f.posts.length, 0);
     await f.stop(); setPresence({ t3: false, idleSeconds: 1 });
@@ -1691,6 +1691,35 @@ test("mutating commands with --dry-run fail closed and write nothing", async () 
     assert.equal(fs.existsSync(path.join(tmp, "listen.json")), false, "no listen.json was written");
     assert.equal(fs.existsSync(path.join(tmp, "listen.pid")), false, "no pid file was written");
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("pruneThreadMaps and keepWithLineage: drop gone threads while preserving ancestors of live subagents", () => {
+  const meta = new Map([["live", { parent: "archived-parent" }], ["archived-parent", { parent: "root" }], ["root", { parent: null }], ["sent", { parent: null }], ["gone", { parent: null }]]);
+  const known = new Map([["live", "r"], ["gone", null]]), runSeen = new Map([["gone", {}], ["sent", {}]]);
+  l.pruneThreadMaps([known, runSeen], new Set(["live", "sent"]));
+  l.pruneThreadMaps([meta], l.keepWithLineage(["live", "sent"], meta));
+  assert.deepEqual([...known.keys()], ["live"]);
+  assert.deepEqual([...runSeen.keys()], ["sent"]);
+  assert.deepEqual([...meta.keys()].sort(), ["archived-parent", "live", "root", "sent"]);
+  l.pruneThreadMaps([meta], new Set());
+  assert.equal(meta.size, 0);
+});
+
+test("loadStarted: caches by mtime+size, picks up rewrites, keeps last good content on corrupt reads", () => {
+  const fs = require("fs"), os = require("os");
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-started-")), "started.json");
+  try {
+    assert.deepEqual(l.loadStarted(f), {});
+    fs.writeFileSync(f, JSON.stringify({ a: 1 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1 });
+    assert.equal(l.loadStarted(f), l.loadStarted(f));
+    fs.writeFileSync(f, JSON.stringify({ a: 1, b: 2 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 });
+    fs.writeFileSync(f, "{not json");
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 });
+    fs.rmSync(f);
+    assert.deepEqual(l.loadStarted(f), {});
+  } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
 });
 
 test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
