@@ -302,6 +302,23 @@ test("bots, live: --threads others keeps T3 Tots threads and their subagents, dr
     assert.equal(f.count(/no bot is subscribed: thread\.failed/), 1);
   } finally { await f.close(); }
 });
+test("bot commands: two concurrent adds both persist (listen.json edits are locked and re-read inside the lock)", async () => {
+  const f = await startFake();
+  try {
+    const cp = require("child_process");
+    const add = (name) => new Promise((resolve) => {
+      const c = cp.spawn(process.execPath, [path.join(f.dir, "t3listen"), "bot", "add", name, "--everything"], { env: { ...process.env, T3_HOME: path.join(f.dir, "t3") }, stdio: ["pipe", "pipe", "pipe"] });
+      let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d));
+      c.on("close", (status) => resolve({ status, out }));
+      setTimeout(() => { try { c.stdin.end(`https://hooks.example/${name}\nAuthorization: Bearer key-${name}-123456\n`); } catch {} }, 300); // both read their (stale) config, wait on stdin, then save - the old last-writer-wins window
+    });
+    const [a, b] = await Promise.all([add("alpha"), add("beta")]);
+    assert.equal(a.status, 0, a.out); assert.equal(b.status, 0, b.out);
+    const conf = JSON.parse(require("fs").readFileSync(path.join(f.dir, "listen.json"), "utf8"));
+    assert.ok(conf.bots.alpha && conf.bots.beta, `both bots persisted (got: ${JSON.stringify(Object.keys(conf.bots || {}))})`);
+  } finally { await f.close(); }
+});
+
 test("bot commands: --threads works for subscribe, unsubscribe, bot add, and ALREADY_SUBSCRIBED hint", async () => {
   const f = await startFake();
   try {

@@ -193,8 +193,8 @@ function winUserSid() {
 function lockDown(f) {
   if (process.platform !== "win32") { fs.chmodSync(f, 0o600); return; }
   const principal = winUserSid() || process.env.USERNAME;
-  if (!principal) { console.error("note: couldn't restrict listen.json permissions (no user identity)"); return; }
-  try { cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${principal}:F`], { stdio: "ignore", windowsHide: true }); } catch { console.error("note: couldn't restrict listen.json permissions (icacls)"); }
+  if (!principal) { console.error(`note: couldn't restrict ${path.basename(f)} permissions (no user identity)`); return; }
+  try { cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${principal}:F`], { stdio: "ignore", windowsHide: true }); } catch { console.error(`note: couldn't restrict ${path.basename(f)} permissions (icacls)`); }
 }
 async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Name: value" lines (stops after an Authorization line, or at a blank line)
   const lines = [], rl = require("readline").createInterface({ input: process.stdin, output: process.stdin.isTTY ? process.stderr : undefined, terminal: !!process.stdin.isTTY });
@@ -210,11 +210,29 @@ async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Nam
   return { url, headers };
 }
 function saveConf(c) { const tmp = `${CONF}.${process.pid}.part`; fs.writeFileSync(tmp, JSON.stringify(c, null, 1) + "\n", { mode: 0o600 }); fs.renameSync(tmp, CONF); lockDown(CONF); }
+// listen.json edits are read-modify-write across awaits (a bot add waits on stdin between reading and saving), so two
+// concurrent commands used to lose one edit last-writer-wins. The load+save section runs under this lock, freshly read
+// inside it. A holder killed mid-edit (die() exits without the finally) leaves a stale lock that the next waiter steals
+// after 3s (the edits themselves take milliseconds).
+function withConfLock(change) {
+  const lock = `${CONF}.lock`, giveUpAt = Date.now() + 10000;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lock, "wx")); break; } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 3000) fs.rmSync(lock, { force: true }); } catch {}
+      if (Date.now() > giveUpAt) die("LOCKED", "another t3listen command is writing listen.json; try again");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return change(); } finally { try { fs.rmSync(lock, { force: true }); } catch {} }
+}
 async function setup() {
   const { url, headers } = await readHook("T3 Tots listener setup");
-  const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
-  saveConf(c);
-  console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  withConfLock(() => {
+    const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
+    saveConf(c);
+    console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  });
 }
 
 // ---------- T3 connection (same discovery as t3ctl) ----------
@@ -1200,9 +1218,23 @@ async function run() {
   if (!DRY) {
     if (process.platform !== "win32") {
       for (const f of [CONF, STATE, ALIVE, LOG, HERE, STARTED]) { try { if (fs.existsSync(f)) fs.chmodSync(f, 0o600); } catch {} }
+    } else {
+      // Node's 0o600 mode is a no-op on Windows, so without this the state/log files inherit the tools folder's ACLs roughly forever; restrict the ones that exist at startup (saveConf already locks listen.json on every save).
+      for (const f of [CONF, STATE, ALIVE, LOG, HERE, STARTED]) { try { if (fs.existsSync(f)) lockDown(f); } catch {} }
     }
-    const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
-    fs.writeFileSync(PID, String(process.pid)); process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
+    // Claim the pid file exclusively instead of check-then-write: two near-simultaneous starts (service + manual) both used to pass the check and run duplicate listeners.
+    let pidFd = null;
+    for (let attempt = 0; attempt < 2 && pidFd === null; attempt++) {
+      try { pidFd = fs.openSync(PID, "wx"); }
+      catch (e) {
+        if (e.code !== "EEXIST") throw e;
+        const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
+        try { fs.rmSync(PID, { force: true }); } catch {}
+      }
+    }
+    if (pidFd === null) die("ALREADY_RUNNING", "another t3listen is starting right now; try again in a moment");
+    try { fs.writeFileSync(pidFd, String(process.pid)); fs.closeSync(pidFd); } catch {}
+    process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
     S = readJSON(STATE, { sent: {} }); S.sent = S.sent || {}; S.finished = S.finished || {}; S.failRepeat = S.failRepeat || {}; S.missed = { ...newMissed(), ...S.missed };
     const alive = readAlive(S); if (alive) S.lastAlive = alive;
     S.pausedUntil = Math.min(+S.pausedUntil || 0, Date.now() + 864e5); S.bots = S.bots || {};
@@ -1459,34 +1491,43 @@ function saveBots(c) { try { compileRouting(c); } catch (err) { die("BAD_LISTEN_
 const confOrDie = () => { const c = readJSON(CONF, null); if (!c) die("NO_LISTEN_CONFIG", `run setup first: node "${path.join(DIR, "t3listen")}" setup`); return c; };
 async function botsCmd() { console.log(botLines(confOrDie()).join("\n")); }
 async function botCmd() {
-  const sub = argv[1], name = argv[2], c = confOrDie(); c.bots = c.bots || {};
+  const sub = argv[1], name = argv[2];
+  confOrDie(); // keep the no-config error ahead of usage errors, as before; the config used is re-read under the lock
   if (!["add", "remove"].includes(sub) || !name) die("USAGE", "t3listen bot add <name> [--project p]... [--events a,b] [--threads tots|others] | bot remove <name>");
-  if (sub === "remove") { if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; return saveBots(c); }
+  if (sub === "remove") { withConfLock(() => { const c = confOrDie(); c.bots = c.bots || {}; if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; saveBots(c); }); return; }
   if (!BOT_NAME.test(name) || name.toLowerCase() === "main") die("USAGE", `"${clean(name)}" is not a usable bot name (letters, digits, - and _; "main" is the main bot)`);
-  const rule = await ruleFromArgs(), had = c.bots[name], ruled = Object.keys(rule).length > 0;
-  if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
-  if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+  const rule = await ruleFromArgs(), ruled = Object.keys(rule).length > 0;
   const hook = await readHook(`T3 Tots bot "${name}"`);
-  c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
-  saveBots(c);
+  withConfLock(() => {
+    const c = confOrDie(); c.bots = c.bots || {}; const had = c.bots[name];
+    if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
+    if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+    c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
+    saveBots(c);
+  });
 }
 async function subscribeCmd(un) {
-  const name = argv[1], c = confOrDie(), rule = await ruleFromArgs();
+  const name = argv[1];
+  confOrDie(); // no-config error ahead of usage errors, as before; the config used is re-read under the lock
+  const rule = await ruleFromArgs();
   if (!name || !Object.keys(rule).length) die("USAGE", `t3listen ${un ? "unsubscribe" : "subscribe"} <bot|main> [--project p]... [--events ${EVENT_GROUPS.join(",")}] [--threads tots|others]`);
-  const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
-  const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
-  if (un) {
-    const i = only.findIndex(same);
-    if (i < 0) { if (!skip.some(same)) skip.push(rule); }
-    else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
-    else only.splice(i, 1);
-  } else {
-    const i = skip.findIndex(same);
-    if (i >= 0) skip.splice(i, 1);
-    else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
-    else if (!only.some(same)) only.push(rule);
-  }
-  saveBots(c);
+  withConfLock(() => {
+    const c = confOrDie();
+    const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
+    const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
+    if (un) {
+      const i = only.findIndex(same);
+      if (i < 0) { if (!skip.some(same)) skip.push(rule); }
+      else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
+      else only.splice(i, 1);
+    } else {
+      const i = skip.findIndex(same);
+      if (i >= 0) skip.splice(i, 1);
+      else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
+      else if (!only.some(same)) only.push(rule);
+    }
+    saveBots(c);
+  });
 }
 async function test() {
   C = loadConfig(); const bot = optv("--bot"), hook = bot && bot !== "main" ? C.routing.bots[bot] : C;
