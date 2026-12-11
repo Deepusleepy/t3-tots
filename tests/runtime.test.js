@@ -11,7 +11,7 @@ const lanAddress = () => Object.values(os.networkInterfaces()).flat()
 
 function tempTools() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3runtime-"));
-  for (const f of ["t3ctl", "t3listen", "export.js", "survey.js", "thread-match.js"]) {
+  for (const f of ["t3ctl", "t3listen", "export.js", "survey.js", "thread-match.js", "redact.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", "tools", f), path.join(tmp, f));
   }
   fs.writeFileSync(path.join(tmp, "token"), "test-fixture");

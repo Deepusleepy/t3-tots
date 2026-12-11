@@ -53,7 +53,8 @@ REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.2"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023"],
  "tools/thread-match.js": ["thread-match.js", "51e5fca662f3eb5c7e6c997794aaaf9084fd10451a9dea4fdce8d0ad85b56a92"],
- "tools/t3ctl": ["t3ctl", "6d4eb7693cf70d16cf14f86a0481f60aa235f5bb7753ee8d4ee4045a3faa142d"],
+ "tools/redact.js": ["redact.js", "9ffc81743d00a35f3d8be22c3adb4b96aa1bb8660f8a3052fd226fb1946eb142"],
+ "tools/t3ctl": ["t3ctl", "6f3248dc0eca4bf7d922fff7ab990fae3e8e65dfa7539e571bcf7ceffc408eb8"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
  "tools/t3listen": ["t3listen", "3c403fa542f41a947ca77c9e358feb3d1e9899bdcf4be69990e1c480da4848e1"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
