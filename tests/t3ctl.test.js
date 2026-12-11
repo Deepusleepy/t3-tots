@@ -30,6 +30,7 @@ test("watchDiff: first check reports, an unchanged second check is silent", () =
   assert.equal(t.watchDiff(undefined, a, 20, now)[0].kind, "first");
   const b = t.watchSnap(th({ activeRunId: "r" }), proj("working"), now + 6e4);
   assert.deepEqual(t.watchDiff(a, b, 20, now + 6e4), []);
+  assert.equal(JSON.stringify(b), JSON.stringify(a), "unchanged watch snapshot serializes identically so watch-state.json is not rewritten");
 });
 test("watchDiff: running to idle is 'finished' with the reply", () => {
   const now = Date.now();
