@@ -1,5 +1,7 @@
 // Unit tests for t3listen's pure helpers. Run: node --test tests/*.test.js
-const test = require("node:test");
+const { describe, test: rawTest } = require("node:test");
+const suite = [];
+const test = (...a) => suite.push(a);
 const assert = require("node:assert/strict");
 const path = require("path");
 const l = require(path.join(__dirname, "..", "tools", "t3listen"));
@@ -97,11 +99,12 @@ test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   assert.ok(l.endedAt({}, now) > 1e12); // a real "now", not epoch / year-2000 Date.parse(0)
 });
 
-test("tickLastAlive: freeze lastAlive while the socket is down", () => {
-  const last = Date.parse("2026-10-25T10:00:00Z"), now = Date.parse("2026-10-25T12:00:00Z");
-  assert.equal(l.tickLastAlive(true, last, now), now);
-  assert.equal(l.tickLastAlive(false, last, now), last);
-  assert.equal(l.tickLastAlive(false, undefined, now), undefined);
+test("tickLastAlive: follows the last message from T3; frozen while the socket is down or silent", () => {
+  const last = Date.parse("2026-10-25T10:00:00Z"), heard = Date.parse("2026-10-25T12:00:00Z");
+  assert.equal(l.tickLastAlive(true, last, heard), heard);
+  assert.equal(l.tickLastAlive(false, last, heard), last);
+  assert.equal(l.tickLastAlive(false, undefined, heard), undefined);
+  assert.equal(l.tickLastAlive(true, heard, last), heard, "an open socket T3 stopped answering on doesn't move it");
 });
 
 test("afterSnapshotListen: a close wins over an in-flight snapshot completion", async () => {
@@ -1399,7 +1402,7 @@ test("run-end budget: 10 a minute go out on their own; the next one must be comb
 test("issue 40, live: a burst of finishes sends 10 on their own and the rest as one summary; a failure in the burst is still sent", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_FLUSH_MS: "300" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     const ids = Array.from({ length: 14 }, (_, i) => `T${i}`);
     for (const id of ids) f.update(busyT(id, `${id}r`), { runs: [{ id: `${id}r`, status: "running", startedAt: isoNow() }], turnItems: [] });
     f.update(busyT("F", "f1"), { runs: [{ id: "f1", status: "running", startedAt: isoNow() }], turnItems: [] });
@@ -1484,7 +1487,7 @@ test("unreachable webhook, live: the first event finds it down, the next ones do
   try {
     f.setHookStatus(() => 503);
     for (const id of ["A", "B", "C"]) f.setThread(busyT(id, `${id}1`), { runs: [{ id: `${id}1`, status: "running", startedAt: isoNow() }], turnItems: [] });
-    f.start(); await f.waitFor(() => /watching 3 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_DOWN_FIRST_MS: "600", T3LISTEN_DOWN_RETRY_MS: "600" }); await f.waitFor(() => /watching 3 threads/.test(f.out), 8000, "first snapshot");
     for (const id of ["A", "B", "C"]) f.update(failedT(id, `${id}1`), { runs: [failRun(`${id}1`)], turnItems: [errItem(`${id}1`, `boom ${id}`)] });
     await f.waitFor(() => Object.values((f.state() || {}).finished || {}).filter((x) => x.e).length === 3, 8000, "three failures kept");
     await fakeT3.sleep(300);
@@ -1503,21 +1506,21 @@ test("questions, live: T3 reconnecting while the webhook is down doesn't queue t
   const f = await fakeT3.startFake();
   try {
     f.setHookStatus(() => 503);
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_DOWN_FIRST_MS: "500", T3LISTEN_DOWN_RETRY_MS: "600", T3LISTEN_RETRY_MS: "1200", T3LISTEN_RECONNECT_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(true));
     await f.waitFor(() => f.hits >= 1, 8000, "the first try");
-    for (let i = 0; i < 3; i++) { f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === i + 2, 15000, `reconnect ${i + 1}`); await fakeT3.sleep(300); }
+    for (let i = 0; i < 3; i++) { f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === i + 2, 15000, `reconnect ${i + 1}`); await fakeT3.sleep(150); }
     f.setHookStatus(() => 200);
-    await f.waitFor(() => f.posts.length >= 1, 70000, "the question once the webhook is back"); await fakeT3.sleep(1500);
+    await f.waitFor(() => f.posts.length >= 1, 15000, "the question once the webhook is back"); await fakeT3.sleep(400);
     assert.deepEqual(f.posts.map((e) => e.event), ["request.opened"], "one question, not one per reconnect");
   } finally { await f.close(); }
 });
 test("questions, live: a question T3 announces before its thread data shows it is still sent", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
-    f.update(askT(true), askProjection(false)); // the live update is ahead of the thread read
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 1200); // the read catches up, with no new live update
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.update(askT(true), askProjection(false));
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 250);
     await f.waitFor(() => f.posts.length >= 1, 9000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
@@ -1525,13 +1528,13 @@ test("questions, live: a question T3 announces before its thread data shows it i
 test("summary, live: run ends combined while a summary is being sent are counted in the next one, not lost", async () => {
   const f = await fakeT3.startFake({ runEndsPerMinute: 0 });
   try {
-    f.setHookStatus(() => ({ status: 200, delayMs: 2500 }));
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.setHookStatus(() => ({ status: 200, delayMs: 800 }));
+    f.start([], { T3LISTEN_FLUSH_MS: "300" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     const finish = async (id) => { f.update(busyT(id, `${id}1`), { runs: [{ id: `${id}1`, status: "running", startedAt: isoNow() }], turnItems: [] }); await fakeT3.sleep(150); f.update(doneT(id, `${id}1`), doneRun(`${id}1`)); };
     await finish("A");
     await f.waitFor(() => f.hits === 1, 9000, "the first summary is on its way");
     await finish("B");
-    await f.waitFor(() => f.posts.length === 2, 20000, "the second summary");
+    await f.waitFor(() => f.posts.length === 2, 10000, "the second summary");
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.missed.summary", 1], ["thread.missed.summary", 1]]);
     await f.waitFor(() => f.state().missed.count === 0 && !f.state().sending, 9000, "the second summary to be accepted");
   } finally { await f.close(); }
@@ -1571,13 +1574,13 @@ test("questions, live: a question the webhook refused is sent once after a recon
   const f = await fakeT3.startFake();
   try {
     f.setHookStatus(() => 400);
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_RETRY_MS: "1600", T3LISTEN_RECONNECT_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(true));
     await f.waitFor(() => f.hits >= 1, 8000, "the refused try");
     f.setHookStatus(() => 200);
-    f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === 2, 15000, "reconnect"); await fakeT3.sleep(2500);
+    f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === 2, 15000, "reconnect"); await fakeT3.sleep(400);
     assert.equal(f.posts.length, 0, "the reconnect doesn't send it beside the kept copy");
-    await f.waitFor(() => f.posts.length >= 1, 70000, "the kept copy at the next retry round"); await fakeT3.sleep(1500);
+    await f.waitFor(() => f.posts.length >= 1, 10000, "the kept copy at the next retry round"); await fakeT3.sleep(400);
     assert.deepEqual(f.posts.map((e) => e.event), ["request.opened"], "one question");
     assert.match(f.out, /sent request\.opened .*\(retry 1\)/);
   } finally { await f.close(); }
@@ -1585,10 +1588,10 @@ test("questions, live: a question the webhook refused is sent once after a recon
 test("questions, live: thread data that trails by longer than the first looks is looked at again without a new update", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(false));
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 8000); // after the four quick looks gave up
-    await f.waitFor(() => f.posts.length >= 1, 30000, "the question");
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 700);
+    await f.waitFor(() => f.posts.length >= 1, 10000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
 });
@@ -1596,8 +1599,8 @@ test("questions, live: a question the first snapshot names before its thread dat
   const f = await fakeT3.startFake();
   try {
     f.setThread(askT(true), askProjection(false));
-    f.start(); await f.waitFor(() => /connected to T3/.test(f.out), 8000, "connected");
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 1200);
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /connected to T3/.test(f.out), 8000, "connected");
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 250);
     await f.waitFor(() => f.posts.length >= 1, 9000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
@@ -1662,3 +1665,111 @@ test("install: its output tells an agent on older skills that skills and tools m
   const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
   assert.equal((src.match(/installedLine\(`installed: /g) || []).length, 4, "every way install can succeed prints it");
 });
+
+test("mutating commands with --dry-run fail closed and write nothing", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-dry-run-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  const run = (args) => new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), ...args],
+    { env: { ...process.env, T3LISTEN_LABEL: "com.t3tots.test-dry-run" } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+  try {
+    for (const args of [
+      ["setup", "--dry-run"],
+      ["install", "--dry-run"],
+      ["uninstall", "--dry-run"],
+      ["bot", "add", "site", "--everything", "--dry-run"],
+      ["bot", "remove", "site", "--dry-run"],
+      ["subscribe", "main", "--events", "failed", "--dry-run"],
+      ["unsubscribe", "main", "--events", "failed", "--dry-run"],
+    ]) {
+      const r = await run(args);
+      assert.equal(r.code, 1, `${args.join(" ")}: ${r.out}`);
+      assert.match(r.out, /DRY_RUN_UNSUPPORTED/, `${args.join(" ")}: ${r.out}`);
+      assert.ok(!r.out.includes("T3 Tots listener setup"), `${args.join(" ")} must refuse before reading stdin`);
+    }
+    assert.equal(fs.existsSync(path.join(tmp, "listen.json")), false, "no listen.json was written");
+    assert.equal(fs.existsSync(path.join(tmp, "listen.pid")), false, "no pid file was written");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
+  const now = Date.parse("2026-12-03T17:30:00Z"), day = 24 * 3600e3;
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 2 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ threadId: "t", delivered: false, at: now - 20 * day }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 20 * day }, now, 0), false);
+  assert.equal(l.staleClosing({ closing: true }, now, 1440), false);
+  assert.equal(l.staleClosing(undefined, now, 1440), false);
+});
+
+test("staleClosing, live: drops stale closing close at startup and resends fresh closing close with preserved closedAt", async () => {
+  const fs = require("fs");
+  const f = await fakeT3.startFake();
+  try {
+    const now = Date.now(), day = 24 * 3600e3, freshClosedAt = now - 3600e3;
+    fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({
+      sent: {
+        "req-old": { threadId: "T-old", at: now - 5 * day, closing: true, closedAt: now - 3 * day },
+        "req-fresh": { threadId: "T-fresh", at: now - 2 * day, closing: true, closedAt: freshClosedAt },
+      },
+      finished: {}, failRepeat: {},
+    }));
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /req-old was undelivered for more than 1440 minutes; dropped/.test(f.out) && f.state() && !f.state().sent["req-fresh"], 8000, "stale dropped and fresh resent");
+    assert.equal(f.posts[0].event, "request.resolved");
+    assert.equal(f.posts[0].requestId, "req-fresh");
+    assert.equal(f.posts[0].resolvedAt, new Date(freshClosedAt).toISOString());
+    assert.equal(f.state().sent["req-old"], undefined);
+    assert.equal(f.state().sent["req-fresh"], undefined);
+  } finally { await f.close(); }
+});
+
+test("silent T3, live: healthy reconnects reset the silent streak; consecutive unrecovered silence exits 1", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_RECONNECT_MS: "800", T3LISTEN_MAX_SILENT_RECONNECTS: "2", T3LISTEN_ALLOW_WIN_EXIT: "1" });
+    await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    await fakeT3.sleep(900);
+    assert.doesNotMatch(f.out, /stopped answering/, "a T3 that answers each Ping is not silent");
+    f.silence(true);
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 1 && f.posts.some((p) => p.event === "listener.unhealthy"), 10000, "first silent socket detected");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 2, 10000, "in-process reconnect after T3 answers again");
+    f.silence(true);
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 2, 10000, "second silent socket after healthy reconnect");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 3, 10000, "healthy reconnect reset the streak so second silence still recovered in-process");
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].reason, "t3-silent");
+    assert.equal(sent[0].machine, "m");
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: T3 stopped answering at /);
+    f.silence(true);
+    let timer;
+    const code = await Promise.race([c.exited, new Promise((r) => { timer = setTimeout(() => r("timeout"), 15000); })]);
+    clearTimeout(timer);
+    assert.equal(code, 1, "consecutive silent connections without recovery eventually exit 1");
+  } finally { await f.close(); }
+});
+
+test("restarts, live: more than 3 starts in an hour post listener.unhealthy once; status shows last alive and starts", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    for (let i = 1; i <= 5; i++) {
+      f.start(); await f.waitFor(() => f.count(/watching 0 threads/) === i, 8000, `start ${i}`);
+      if (i === 4) await f.waitFor(() => f.posts.some((p) => p.event === "listener.unhealthy"), 8000, "the unhealthy event");
+      await f.stop();
+    }
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1, "at most one an hour");
+    assert.equal(sent[0].reason, "restarts"); assert.equal(sent[0].startsLastHour, 4);
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: it started 4 times in the last hour/);
+    const r = await f.cli(["status"]);
+    assert.match(r.stdout, /\nlast alive: .+ \(under a minute ago; the last message from T3\)\nstarts in the last hour: 5\n/);
+  } finally { await f.close(); }
+});
+
+describe("t3listen", { concurrency: 6 }, () => { for (const a of suite) rawTest(...a); });

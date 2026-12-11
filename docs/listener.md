@@ -76,6 +76,7 @@ Optional `listen.json` settings:
 | Setting | Default | Effect |
 |---|---|---|
 | `catchUpMinutes` | `30` | After a restart or reconnect, send individual finishes and cancels from at most this many minutes back. Older ones go into `thread.missed.summary`. `0` skips all pre-reconnect run ends. Failures always catch up in full. |
+| `skipStaleMinutes` | `1440` | At startup or reconnect, skip pending questions older than this many minutes and drop undelivered `request.resolved` closes older than this many minutes so old backlogs do not flood your webhook. `0` disables the limit. |
 | `runEndsPerMinute` | `10` | Maximum individual finishes and cancels sent per minute before combining into `thread.missed.summary`. `0` combines all of them. |
 | `failureWaveSeconds` | `20` | Wait window to group simultaneous `thread.failed` events into one `thread.failed.batch`. Resets on each new failure. One lone failure still sends as `thread.failed`. `0` disables batching. |
 | `failureWaveMaxSeconds` | `120` | Hard cap on how long a failure wave waits after the first failure. |
@@ -139,15 +140,23 @@ Example `listen.json`:
 
 `usageLimit`, `autoResumeSet`, `resumeAt`, and `repeatsSuppressed` appear only when applicable.
 
+## Health, restarts, and remote hosts
+
+- **Silent T3 recovery.** If T3 Code stops answering heartbeats on an open connection (such as a half-open socket after a restart) and the close does not complete within 5 seconds, `t3listen` abandons the stuck socket and reconnects in the same process on every operating system. On macOS and Linux, after 3 consecutive silent connections without recovery, it exits with code 1 so your login service restarts a fresh process. On Windows, it keeps reconnecting in-process so it does not stay stopped until the next login.
+- **Health alert (`listener.unhealthy`).** A silent-socket recovery, or more than 3 listener starts within an hour, posts one `listener.unhealthy` event directly to the `main` bot (ignoring routing rules), at most once an hour. It carries `machine`, `reason` (`t3-silent` or `restarts`), `lastAlive` (time of the last message T3 sent), `startsLastHour`, `text`, and `eventId`. It is skipped while the main webhook is rate-limited and is not queued for retry if the webhook is down. Reinstalling with `node t3listen install` clears the start counter so intentional reinstalls do not alert.
+- **Status output.** `node t3listen status` prints `last alive` (the last real message received from T3) and `starts in the last hour`.
+- **Local-only default.** `t3ctl`, `t3listen`, `export.js`, and `survey.js` validate `server-runtime.json` and connect only to loopback (`127.0.0.1`, `localhost`, `::1`) or this machine's own local network interfaces so your bearer token is never sent over plain HTTP to another host by accident. To connect to a remote T3 host on a trusted network, set `T3_ALLOW_REMOTE=1` (or pass `--allow-remote` to `t3listen run` / `t3listen install`, which saves it into the login launcher).
+
 ## Multiple bots and subscriptions
 
-One listener can route events to multiple webhooks. The `main` bot receives everything until you unsubscribe it from specific projects or event kinds. Additional bots receive only what they subscribe to.
+One listener can route events to multiple webhooks. The `main` bot receives everything until you unsubscribe it from specific projects, event kinds, or thread sources. Additional bots receive only what they subscribe to.
 
 ```sh
 node t3listen bot add site --project "my-site"
 node t3listen bot add alerts --events failed
 node t3listen unsubscribe main --project "my-site"
 node t3listen unsubscribe main --events finished,cancelled
+node t3listen unsubscribe main --threads others
 node t3listen subscribe main --project "my-site"
 node t3listen bots
 node t3listen test --bot site
@@ -155,10 +164,11 @@ node t3listen bot remove site
 ```
 
 - Event kinds: `questions`, `approvals`, `finished`, `cancelled`, `failed`.
+- Thread sources: `--threads tots` matches threads T3 Tots started (recorded in `started-here.json`) and their sub-task subagents (not user-created forks). `--threads others` matches every other thread. Use `unsubscribe main --threads others` to hear only threads T3 Tots started, and `subscribe main --threads others` to undo it. Note: a thread launched through T3's MCP counts as `others` until `t3ctl record --started <threadId>` runs, so an event fired before recording finishes can be skipped when `others` is unsubscribed.
 - Pass `--everything` to `bot add` for a full second copy of all events.
 - `--project` accepts a title or project ID (repeatable) and saves by ID so renaming a project does not break routing.
 - Webhook URLs and Authorization headers are read from stdin and never printed.
 - A running listener picks up `listen.json` edits within a few seconds without restarting.
 - Each bot keeps its own retry queue, rate-limit pause, run-end limit, and missed-run summary so one slow or failing bot never blocks another.
 - Question close events go to the same bots that received the opening event. Events include both `projectId` and `project`.
-- In `listen.json`, subscriptions live under `"main": { "skip": [...] }` and `"bots": { "<name>": { "url", "headers", "only": [...], "skip": [...] } }`, where each rule is `{ "projects": [{ "id", "title" }], "events": [...] }`.
+- In `listen.json`, subscriptions live under `"main": { "skip": [...] }` and `"bots": { "<name>": { "url", "headers", "only": [...], "skip": [...] } }`, where each rule is `{ "projects": [{ "id", "title" }], "events": [...], "threads": "tots" | "others" }` (each field optional, at least one required).

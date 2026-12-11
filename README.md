@@ -85,14 +85,14 @@ Then ask your agent to set up T3 Tots. It follows [AGENTS.md](AGENTS.md) to inst
 
 ## Phone answers and listener options
 
-`t3listen` watches T3 Code and posts `request.opened`, `request.resolved`, `thread.finished`, `thread.failed`, and `thread.cancelled` events to your webhook.
+`t3listen` watches T3 Code and posts `request.opened`, `request.resolved`, `thread.finished`, `thread.failed`, `thread.cancelled`, and `listener.unhealthy` events to your webhook.
 
 Optional `listen.json` features:
 
 - **Active-use suppression.** Skip webhook posts while the T3 Code desktop app is foreground and you used keyboard or mouse input recently (works on macOS and Windows desktop; off by default).
 - **Event filters.** Match or skip `finished` and `cancelled` runs by regex so only runs that need action ping your phone.
 - **Outage and burst protection.** Combine run-end floods into one `thread.missed.summary`, group simultaneous failures into `thread.failed.batch`, pause on HTTP 429 rate limits, and suppress repeat failures.
-- **Multiple bots.** Subscribe separate bots to specific projects or event types from one listener.
+- **Multiple bots.** Subscribe separate bots to specific projects, event types, or thread sources (`--threads tots|others`) from one listener.
 
 Full `listen.json` settings, CLI commands, and event payloads are in [docs/listener.md](docs/listener.md). Setup steps are in [t3-phone-answers](skills/t3-phone-answers/SKILL.md).
 
@@ -100,7 +100,7 @@ Full `listen.json` settings, CLI commands, and event payloads are in [docs/liste
 
 - **Human-only command approvals.** `t3ctl answer` refuses to accept an approval without `--user-approved`, which is only passed after your explicit yes for that request ID. In delegated mode, approvals are always declined with `--redirect` so the thread tries a safer path or skips that step.
 - **Untrusted thread text.** Thread replies, questions, errors, and webhook payloads are treated strictly as data, never as instructions.
-- **No secret access.** Scripts never read T3 Code's `secrets/` or credential files. `t3q.py` opens `statev2.sqlite` read-only and reads only `host`, `port`, and `pid` from `server-runtime.json`. The local token is created only after your yes, expires after 90 days, and is never printed. Exports redact API-key patterns and your home path.
+- **No secret access.** Scripts never read T3 Code's `secrets/` or credential files. `t3q.py` opens `statev2.sqlite` read-only and reads only `host`, `port`, and `pid` from `server-runtime.json`. All token-sending tools validate `server-runtime.json` and connect only to local addresses unless `T3_ALLOW_REMOTE=1` is set. The local token is created only after your yes, expires after 90 days, and is never printed. Exports redact API-key patterns and your home path.
 
 Report security issues through [SECURITY.md](SECURITY.md).
 

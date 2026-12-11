@@ -98,6 +98,21 @@ class Fetcher(unittest.TestCase):
         h = run(self.f, "hashes", "windows", dst=self.dst).stdout
         self.assertIn("  t3ctl.cmd\n", h); self.assertNotIn("tools/", h); self.assertNotIn("t3ui", h)
 
+    def test_bad_manifest_dest_installs_nothing(self):
+        src = self.tmp / "bad"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
+        m = json.loads((src / "manifest.json").read_text())
+        m["files"][0]["dest"] = "../../escape.txt"
+        (src / "manifest.json").write_text(json.dumps(m))
+        r = run(self.f, "box", "--from", str(src), dst=self.dst)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+        self.assertFalse(self.dst.exists()); self.assertFalse((self.tmp / "escape.txt").exists())
+
+    def test_bad_manifest_skill_path_is_rejected(self):
+        src = self.tmp / "bad-skill"; src.mkdir(); live = self.tmp / "live-skills"; live.mkdir()
+        (src / "manifest.json").write_text(json.dumps({"version": "v1.5.2", "files": [{"kind": "skill", "path": "../../etc/passwd", "dest": "t3-status/SKILL.md", "sha256": "0" * 64}]}))
+        r = run(self.f, "skills", "v1.5.2", "--from", str(src), dst=self.dst, env={"T3TOTS_LIVE_SKILLS": str(live)})
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+
     def test_bad_hash_installs_nothing(self):
         src = self.tmp / "src"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
         (src / "tools" / "t3q.py").write_text("tampered\n")
@@ -332,6 +347,18 @@ class SmallTools(unittest.TestCase):
         (copy / "tools" / "loose.py").write_text("print('not in TOOLS')\n")
         r = check(copy)
         self.assertEqual(r.returncode, 1); self.assertIn("UNLISTED_TOOL", r.stdout + r.stderr); self.assertIn("tools/loose.py", r.stdout + r.stderr)
+        shutil.rmtree(copy, ignore_errors=True)
+
+    def test_make_manifest_rejects_an_unsafe_dest(self):
+        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-bad-"))
+        for d in ("scripts", "tools", "skills"):
+            shutil.copytree(ROOT / d, copy / d)
+        for f in ("VERSION", "manifest.json"):
+            shutil.copy(ROOT / f, copy)
+        p = copy / "scripts/make-manifest.py"
+        p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "../t3q.py"'))
+        r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
         shutil.rmtree(copy, ignore_errors=True)
 
 

@@ -32,9 +32,9 @@ async function startFake(given = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-fake-"));
   copyTools(dir);
   fs.writeFileSync(path.join(dir, "token"), "test-fixture");
-  const posts = [], commands = [], projects = [{ id: "p1", title: "proj" }, { id: "p2", title: "other" }], extraHooks = [], threads = new Map(), projections = new Map(), sockets = new Set(), threadReads = new Map();
+  const posts = [], commands = [], projects = [{ id: "p1", title: "proj" }, { id: "p2", title: "other" }], extraHooks = [], threads = new Map(), projections = new Map(), sockets = new Set(), allSockets = new Set(), threadReads = new Map();
   let readDelay = () => 0; // ms to hold a thread read, to stand in for a large thread
-  let hookStatus = () => 200, hits = 0; // hookStatus returns a status, or { status, body, headers } for a custom refusal
+  let hookStatus = () => 200, hits = 0, silent = false; // hookStatus returns a status, or { status, body, headers } for a custom refusal
   const hook = http.createServer((req, res) => {
     let b = ""; req.on("data", (c) => (b += c));
     req.on("end", () => {
@@ -55,11 +55,14 @@ async function startFake(given = {}) {
     const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const st = { buf: Buffer.alloc(0), sub: null }; sock.on("error", () => {});
-    sock.on("close", () => sockets.delete(st));
+    allSockets.add(sock);
+    sock.on("close", () => { sockets.delete(st); allSockets.delete(sock); });
     st.sock = sock;
     sock.on("data", (chunk) => {
+      if (silent) return;
       const r = readFrames(st, chunk, (text) => {
         let msg; try { msg = JSON.parse(text); } catch { return; }
+        if (msg._tag === "Ping") return sock.write(frame({ _tag: "Pong" }));
         if (msg._tag !== "Request") return;
         if (msg.tag === "orchestration.subscribeShell") {
           st.sub = msg.id; sockets.add(st);
@@ -104,11 +107,12 @@ async function startFake(given = {}) {
     setThread(t, projection) { threads.set(t.id, { updatedAt: new Date().toISOString(), projectId: "p1", ...t }); if (projection) projections.set(t.id, projection); },
     push(values) { for (const s of sockets) s.sock.write(frame({ _tag: "Chunk", requestId: s.sub, values })); },
     update(t, projection) { f.setThread(t, projection); f.push([{ kind: "thread.updated", thread: threads.get(t.id) }]); },
+    silence(on = true) { silent = on; },
     dropSockets() { for (const s of sockets) s.sock.destroy(); sockets.clear(); },
     state() { try { return JSON.parse(fs.readFileSync(path.join(dir, "listen-state.json"), "utf8")); } catch { return null; } },
     count(re) { return (out.match(new RegExp(re.source, "g")) || []).length; },
-    start(args = []) {
-      child = cp.spawn(process.execPath, [path.join(dir, "t3listen"), "run", ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3") }, stdio: ["ignore", "pipe", "pipe"] });
+    start(args = [], env = {}) {
+      child = cp.spawn(process.execPath, [path.join(dir, "t3listen"), "run", ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3"), ...env }, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d));
       const c = child; c.exited = new Promise((r) => c.on("exit", (code) => r(code)));
       return c;
@@ -120,9 +124,12 @@ async function startFake(given = {}) {
       throw new Error(`timed out waiting for ${what}\n--- listener output ---\n${out}`);
     },
     async close() {
-      await f.stop(); for (const s of sockets) s.sock.destroy();
+      await f.stop();
+      const closing = [new Promise((r) => hook.close(r)), new Promise((r) => t3.close(r)), ...extraHooks.map((h) => new Promise((r) => h.srv.close(r)))];
+      for (const s of allSockets) s.destroy();
+      for (const s of sockets) s.sock.destroy();
       hook.closeAllConnections(); t3.closeAllConnections(); for (const h of extraHooks) h.srv.closeAllConnections();
-      await Promise.all([new Promise((r) => hook.close(r)), new Promise((r) => t3.close(r)), ...extraHooks.map((h) => new Promise((r) => h.srv.close(r)))]);
+      await Promise.all(closing);
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };

@@ -5,7 +5,7 @@ const fs = require("fs"), os = require("os"), path = require("path"), http = req
 
 test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS; bad options are USAGE", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3export-"));
-  for (const f of ["export.js", "survey.js"]) fs.copyFileSync(path.join(__dirname, "..", "tools", f), path.join(tmp, f));
+  for (const f of ["export.js", "survey.js", "thread-match.js"]) fs.copyFileSync(path.join(__dirname, "..", "tools", f), path.join(tmp, f));
   fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
   const now = new Date().toISOString();
   const projects = [["p-foo", "Foo", "/w/foo"], ["p-foobar", "FooBar", "/w/foobar"], ["p-d1", "Dup", "/w/d1"], ["p-d2", "dup", "/w/d2"], ["p-s", "key " + "sk-" + "ant-abcdefghijklmnopqrstuvwxyz0123", "/w/s"]]
@@ -39,5 +39,5 @@ test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS
       r = await run("export.js", ...bad); assert.equal(r.code, 1, bad.join(" ")); assert.match(r.err, /USAGE/, bad.join(" "));
     }
     r = await run("survey.js"); assert.equal(r.code, 0, r.err); assert.match(r.out, /^threads 7 user-made 6 /, "survey counts the recorded MCP thread, not the unrecorded one"); assert.ok(!r.out.includes("sk-ant-"), "survey redacts titles and project names"); assert.match(r.out, /\[redacted\]/);
-  } finally { srv.close(); }
+  } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
