@@ -179,7 +179,7 @@ test("watch: a run where nothing changed reads no skill", () => {
 
 // "What's waiting", status, digests and usage only read, so they carry their few rules themselves instead of loading the shared rules.
 test("look-only skills are complete on their own and share one Basics block", () => {
-  const skill = (n) => read(__dirname, "..", "skills", n, "SKILL.md"), names = ["t3-waiting", "t3-status", "t3-digest", "t3-usage"];
+  const skill = (n) => read(__dirname, "..", "skills", n, "SKILL.md"), names = ["t3-waiting", "t3-status", "t3-digest", "t3-usage", "t3-checkup", "t3-project-report"];
   const basics = (n) => { const m = skill(n).match(/## Basics\n([\s\S]*?- Give times in the user's timezone\.[^\n]*\n)/); assert.ok(m, `${n} has the Basics block`); return m[1]; };
   const first = basics(names[0]);
   for (const n of names) {

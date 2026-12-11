@@ -15,10 +15,10 @@ Open with one line: "I'm T3 Tots. Give me a few seconds to look at your setup."
 ## Official face (first setup, before any stop)
 Do this immediately after that opening line, before section 1. It does not need the helper tools, a token, or a connected desktop: only curl and UpdateAvatar on the box. It is this bot's picture, not a write to their computers.
 Skip it when memory has the "setup done" note that section 3 step 6 saves, or a note that the official face was set, or they asked to reinstall the tools, so an existing owner keeps their current picture. Notes that came with the bot template don't count: a first setup has no "setup done" note, so set the face now.
-Download the pinned-release avatar on the box. The tag is the one t3-install-tools pins (`v1.5.5`). Try that URL first. If it fails (404 until that tag is cut), download the same file from `v1.4.34`. Save it outside T3 and outside the tools folder:
+Download the pinned-release avatar on the box. The tag is the one t3-install-tools pins (`v1.5.6`). Try that URL first. If it fails (404 until that tag is cut), download the same file from `v1.4.34`. Save it outside T3 and outside the tools folder:
 ```
 f=/workspace/t3-tots-avatar.png
-curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.5/assets/avatar.png \
+curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.6/assets/avatar.png \
   || curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.4.34/assets/avatar.png
 ```
 The file must be a PNG under 5 MB whose sha256 is `ae44bdac0842f21d74b7cc93975af0a3abc29e7c7b306e87f737d5f07c950f2e` (`sha256sum /workspace/t3-tots-avatar.png`). Then call UpdateAvatar with action `set` and path `/workspace/t3-tots-avatar.png`. Never open T3's `secrets/`, the tools folder `token` or `listen.json`, or any auth file. If both downloads fail, the hash does not match, or UpdateAvatar fails or is missing, say one line that they can set a picture later, and continue. Do not retry. Remember the result for this run.
@@ -44,7 +44,7 @@ The file must be a PNG under 5 MB whose sha256 is `ae44bdac0842f21d74b7cc93975af
    if (Test-Path "$H\userdata\server-runtime.json") { 't3runtime=yes' }; if (Test-Path "$H\bin\t3.cmd") { 't3cli=yes' }
    $v = $null; try { $v = py -3 -c "import sys;print('%d.%d'%sys.version_info[:2])" 2>$null } catch {}; if ($v) { "python=$v (py -3)" } else { try { $v = python -c "import sys;print('%d.%d'%sys.version_info[:2])" 2>$null } catch {}; if ($v) { "python=$v (python)" } else { 'python=missing' } }
    try { "node=$(node -v)" } catch { 'node=missing' }
-   foreach ($t in "$env:USERPROFILE\t3-tots") { if (Test-Path $t) { "tools=$t`: $((Get-ChildItem $t -Name | Where-Object { $_ -notmatch '^(token|listen\.json)$|\.log$' }) -join ' ')" } }
+   foreach ($t in "$env:USERPROFILE\t3-tots") { if (Test-Path $t) { $ts = $t.Replace($env:USERPROFILE, '~'); "tools=$ts`: $((Get-ChildItem $t -Name | Where-Object { $_ -notmatch '^(token|listen\.json)$|\.log$' }) -join ' ')" } }
    ```
 4. Work out defaults: tools folder = the one in memory or found by the probe, else `~/t3-tots` (Windows `%USERPROFILE%\t3-tots`); name and timezone = what you already know about the user. The projects folder comes later from `t3q.py projects`.
 

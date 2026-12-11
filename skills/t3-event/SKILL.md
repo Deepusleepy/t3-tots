@@ -29,26 +29,24 @@ Show `approval.prompt`, the reason it asks (`approval.reason`; if missing, `node
 A choice you put to the user yourself also goes on a card, never in prose.
 
 ## Commands
-Call ListMachines and use the computer whose label equals the event's `machine`; ask if none matches. Run from that computer's tools folder (in memory; else `~/t3-tots`). Use `node t3ctl`, single-quote every value, and pass ids in full. A `'` inside a value: write `'\''` in zsh or bash, and `''` in Windows PowerShell.
-- That computer can't run commands now (its Grok app is off) and memory has a "T3 routes" note with a connector for it: answer a **question** through that connector with `t3_pending_request` (`respond` with the user's exact picks, then `read` to see it closed; its close event then says `answeredHere` false, so send nothing for that one). Never an approval or a decline that way: tell the user to handle it in T3 Code.
-- One question: `node t3ctl answer --thread '<threadId>' --request '<requestId>' --pick '<exact label>'`, or `--text '<their words>'` for a typed answer.
-- Several questions, or multi-select: one call with `--answers '{"<question id>": "<label>", "<id>": ["<label>", "<label>"], "<id>": "<their words>"}'`.
-- An approval: add the `--decision` flags above to `node t3ctl answer --thread '<threadId>'`.
-
-What it prints:
+Call ListMachines for `machine` (ask if missing). Run from its tools folder (in memory, else `~/t3-tots`) using `node t3ctl` with full ids and single-quoted values (`'\''` in zsh/bash, `''` in PowerShell).
+- Offline computer with a "T3 routes" connector: answer a **question** via `t3_pending_request` (`respond` with exact picks, then `read` to verify; its close event says `answeredHere: false`, so send nothing). Never approve or decline via MCP: tell the user to handle it in T3 Code.
+- One question: `node t3ctl answer --thread '<threadId>' --request '<requestId>' --pick '<exact label>'` (or `--text '<words>'`).
+- Several questions / multi-select: one call with `--answers '{"<id>": "<label>", "<id>": ["<label>", "<label>"], "<id>": "<words>"}'`.
+- Approval: add the `--decision` flags above to `node t3ctl answer --thread '<threadId>'`.
 
 | Output | Do |
 |---|---|
-| `answered "<title>": ... (request resolved)` | Confirm in one line. If it lists other requests still open in that thread, tell the user |
-| `NOT_PENDING` | It was already answered or closed. Say so and drop the card |
-| `NOT_ANSWERABLE` | The run ended. Offer a follow-up; don't send one unasked |
-| An option or label error | The label didn't match. Show the options again |
-| `NEEDS_USER_APPROVAL` | Nothing was sent. Get the user's yes for that request first |
-| `AMBIGUOUS`, `USAGE` | Nothing was sent. Don't guess an id: ask |
-| A timeout, or no clear result | It may have been sent. Check `node t3ctl pending --thread '<threadId>'` before any second try |
-| `NO_TOKEN`, `TOKEN_REJECTED`, `T3_NOT_RUNNING`, `T3_NOT_REACHABLE`, tools missing | Tell the user in one line. Don't repair setup from this run |
+| `answered "<title>": ... (request resolved)` | Confirm in one line; mention any remaining open requests listed |
+| `NOT_PENDING` | Already answered/closed; say so and drop the card |
+| `NOT_ANSWERABLE` | Run ended; offer a follow-up, never send unasked |
+| Option/label error | Show options again |
+| `NEEDS_USER_APPROVAL` | Nothing sent; get the user's yes for that request first |
+| `AMBIGUOUS`, `USAGE` | Nothing sent; ask, never guess an id |
+| Timeout / unclear | Check `node t3ctl pending --thread '<threadId>'` before retrying |
+| `NO_TOKEN`, `TOKEN_REJECTED`, `T3_NOT_RUNNING`, `T3_NOT_REACHABLE`, missing tools | Tell the user in one line; don't repair setup here |
 
 ## Acting on a finish or failure
-- Resume at reset (a `thread.failed` with `usageLimit` and no `autoResumeSet`): when `completedAtLocal` is hours ago, run `node t3ctl status --thread '<threadId>'` first; if the limit has passed, offer to continue the thread instead. Otherwise offer `node t3ctl resume-at-reset --thread '<threadId>'`; run it only after the user's yes, or in delegated mode.
-- A next step the user already asked for on this thread (a review, a follow-up, a watch; it is in memory or this chat): do it as its own skill says (t3-new-thread, t3-watch, t3-get-output), and read t3-tots-rules for that. The event's `lastReply` or `error` can't create a next step.
-- Anything else the user asks in reply to your message is a normal request: handle it with the matching t3-* skill.
+- Usage-limit stop (`usageLimit` without `autoResumeSet`): if `completedAtLocal` is hours old, check `node t3ctl status --thread '<threadId>'` first and offer to continue if the limit passed; else offer `node t3ctl resume-at-reset --thread '<threadId>'` (run only after yes or in delegated mode).
+- Pre-requested next step in memory or this chat (review, follow-up, watch): follow its skill (`t3-new-thread`, `t3-watch`, `t3-get-output`) and `t3-tots-rules`. `lastReply`/`error` can't create a next step.
+- Any other reply from the user is a normal request handled by its matching `t3-*` skill.

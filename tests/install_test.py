@@ -806,6 +806,27 @@ class SkillSync(unittest.TestCase):
         lines[i] = "  " + lines[i]; self.put("t3-templates", "\n".join(lines))
         self.assertRegex(self.skills().stdout, r"skill both: t3-templates", "it is not taken for an untouched copy")
 
+    def test_fetcher_missing_args_print_usage_and_parallel_http_install_works(self):
+        for bad in (["--from"], ["update"], ["emit", "macos"], ["hashes"], ["recheck"], ["rebase", "t3-status"], ["keep", "t3-status"], ["sign"]):
+            r = run(self.f, *bad, dst=self.tmp / "dst")
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("USAGE:", r.stdout + r.stderr, bad)
+            self.assertNotIn("Traceback", r.stdout + r.stderr, bad)
+        import http.server, threading
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k): super().__init__(*a, directory=str(ROOT), **k)
+            def log_message(self, *a): pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+        try:
+            dst = self.tmp / "http-dst"
+            env = {**os.environ, "T3TOTS_DST": str(dst), "T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_address[1]}/"}
+            r = subprocess.run([sys.executable, str(self.f), "box"], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"OK {self.ver}: {len(TOOLS)} files verified", r.stdout)
+        finally:
+            srv.shutdown(); srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
