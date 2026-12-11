@@ -464,8 +464,16 @@ elif cmd == "emit":
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
         rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
-        dl = (f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
-              if GH else "Invoke-WebRequest -UseBasicParsing ($B+$x[0]) -OutFile $o")
+        if GH:  # gh downloads stay sequential (one authenticated subprocess per file); the plain-URL path downloads all files at once
+            dlblock = ("foreach ($x in $L) { $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null\n"
+                       f"  cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}\n"
+                       "  if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) { Remove-Item -Recurse -Force $T; throw \"HASH_MISMATCH $($x[0]) - nothing installed\" } }")
+        else:  # PS 5.1-compatible async batch: start every download, wait once, then verify hashes before anything moves
+            dlblock = ("$jobs=@()\n"
+                       "foreach ($x in $L) { $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null\n"
+                       "  $wc=New-Object Net.WebClient; $jobs += [pscustomobject]@{ x=$x; o=$o; t=$wc.DownloadFileTaskAsync($B+$x[0], $o) } }\n"
+                       "try { [Threading.Tasks.Task]::WaitAll(@($jobs | ForEach-Object { $_.t })) } catch { Remove-Item -Recurse -Force $T; throw \"DOWNLOAD_FAILED - nothing installed\" }\n"
+                       "foreach ($j in $jobs) { if ((Get-FileHash -Algorithm SHA256 $j.o).Hash.ToLower() -ne $j.x[2]) { Remove-Item -Recurse -Force $T; throw \"HASH_MISMATCH $($j.x[0]) - nothing installed\" } }")
         print(f"""& ([scriptblock]::Create(@'
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 $D="{d}"; $B='{base}'; $T=Join-Path $D '.t3tots-staging'
@@ -473,9 +481,7 @@ if (Test-Path $T) {{ Remove-Item -Recurse -Force $T }}
 $L=@(
 {rows}
 )
-foreach ($x in $L) {{ $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null
-  {dl}
-  if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) {{ Remove-Item -Recurse -Force $T; throw "HASH_MISMATCH $($x[0]) - nothing installed" }} }}
+{dlblock}
 foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force (Join-Path $T $x[1]) $o }}
 Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
 try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($sid) {{ icacls "$D" /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null }} }} catch {{}}
@@ -483,7 +489,7 @@ try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($
 '@))""")
     else:
         d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
+        rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}' & pids=\"$pids $!\"" for f in fl)  # all downloads in flight at once; the wait loop below fails the install if any of them did
         ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
         mv = " ".join(f'"{f["dest"]}"' for f in fl)
         dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
@@ -494,8 +500,10 @@ D={d}; B='{base}'; T="$D/.t3tots-staging"; rm -rf "$T"; mkdir -p "$T"
 if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
 get() {{ mkdir -p "$T/$(dirname "$2")"
   {dl}
-  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; rm -rf "$T"; exit 1; }}; }}
+  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; return 1; }}; }}
+pids=""
 {rows}
+for p in $pids; do wait $p || {{ rm -rf "$T"; exit 1; }}; done
 for f in {mv}; do mkdir -p "$D/$(dirname "$f")"; mv -f "$T/$f" "$D/$f"; done
 chmod +x {ex}; rm -rf "$T"; echo '{tag}' > "$D/VERSION"
 echo "OK {tag}: {len(fl)} files verified in $D"
