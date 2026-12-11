@@ -256,4 +256,32 @@ class T3qTest(unittest.TestCase):
         self.assertRegex(out, r"ESTIMATES: 8\.0M tokens .* \$8\.25")
         self.assertRegex(out, r"m: 8\.0M tok \S+ \$8\.25")
 
+    def test_usage_negative_model_index_does_not_bill_last_model(self):
+        make_db(self.dir)
+        rates = {"expensive": {"input_cost_per_token": 10e-6, "output_cost_per_token": 0}}
+        with open(os.path.join(self.dir, "usage-model-rates.json"), "w", encoding="utf-8") as f: json.dump({"document": rates}, f)
+        now = int(dt.datetime.now().timestamp() * 1000)
+        cache = {"models": ["expensive"], "files": {"a.jsonl": {"p": "codex", "r": [[now, -1, 0, 1_000_000, 0, 0, 0, 0, "k1", None, 0]], "t": []}}}
+        with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f: json.dump(cache, f)
+        out, code = run(self.dir, "usage", rc=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("-1: 1.0M tok", out)
+        self.assertIn("$0.00", out)
+
+    def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
+        with open(T3Q, encoding="utf-8") as f: src = f.read()
+        ns = {}
+        exec("import os, re\n" + src[src.index("HOME = os.path.expanduser"):src.index("def loc")], ns)
+        exec("import os, re\n" + src[src.index("SENSITIVE_NAME = r"):src.index("def health():")], ns)
+        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub1/author.md", 1234), ("sub2/notes.txt", 2345), ("sub3/deep/x.bin", 3456)):
+            p = os.path.join(self.dir, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f: f.write(b"x" * size)
+        self.assertEqual(ns["_dir_size"](self.dir, workers=4), 1234 + 2345 + 3456)
+        self.assertEqual(ns["_bind_host"]("::1:3773", 3773), "::1")
+        self.assertEqual(ns["_bind_host"]("::1.3773", 3773), "::1")
+        self.assertEqual(ns["_bind_host"]("[::]:3773", 3773), "[::]")
+        self.assertEqual(ns["_bind_host"]("0.0.0.0:3773", 3773), "0.0.0.0")
+        wre = ns["_make_home_re"](r"C:\Acct\me", ignore_case=True)
+        self.assertEqual(wre.sub("~", r"at C:\Acct\me. PS c:/acct/me> dir C:\Acct\mentor\x"), r"at ~. PS ~> dir C:\Acct\mentor\x")
+
 if __name__ == "__main__": unittest.main(verbosity=1)

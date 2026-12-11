@@ -3,7 +3,7 @@
 Settings via env: T3_DAYS, T3_ALL=1, T3_Q (thread name or id), T3_LAST, T3_WEEK=1.
 Data folder: T3CODE_HOME (T3 Code's own setting, default ~/.t3) + /userdata; T3_HOME may point at either folder.
 Needs Python 3.8+. Opens statev2.sqlite read-only; never reads secrets/token/auth files."""
-import sqlite3, os, re, json, sys, datetime as dt
+import sqlite3, os, re, json, sys, pathlib, datetime as dt
 if sys.version_info < (3, 8): print("PYTHON_TOO_OLD: t3q.py needs Python 3.8 or newer"); sys.exit(1)
 try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
 except Exception: pass
@@ -21,7 +21,14 @@ def t3_dir():  # T3 Code stores state in <T3CODE_HOME or ~/.t3>/userdata (dev bu
 D = t3_dir()
 P = os.path.join(D, "statev2.sqlite")
 HOME = os.path.expanduser("~")
-def tilde(p): return p.replace(HOME, "~", 1) if p.startswith(HOME) else p
+def _make_home_re(home, ignore_case=os.name == "nt"):
+    trimmed = (home or "").rstrip("\\/")
+    if len(trimmed) <= 1: return None
+    parts = re.split(r"[\\/]+", trimmed)
+    pat = r"[\\/]".join(re.escape(part) for part in parts) + r"(?![A-Za-z0-9_-])"
+    return re.compile(pat, re.I if ignore_case else 0)
+_HOME_RE = _make_home_re(HOME)
+def tilde(p): return _HOME_RE.sub("~", p, count=1) if _HOME_RE and p else p
 def loc(s):
     try:
         t = dt.datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(); z = t.strftime("%Z")
@@ -36,7 +43,11 @@ SECRET_KEYS = r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9
 RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.-]+|(?i:\bbearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}|(?i:(?<=authorization: basic )|(?<=authorization:basic ))[A-Za-z0-9+/=]{8,}|(?<=://)[^/\s@?#]+(?=@)")
 _print = print
 def print(*a, **k): _print(*[RED.sub("[redacted]", x) if isinstance(x, str) else x for x in a], **k)  # titles, git remotes and commit subjects too
-def flat(s, n): s = " ".join(RED.sub("[redacted]", s or "").replace(os.path.expanduser("~"), "~").split()); return s if len(s) <= n else s[:n] + "…"
+def flat(s, n):
+    t = RED.sub("[redacted]", s or "")
+    hre = globals().get("_HOME_RE")
+    t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
+    s = " ".join(t.split()); return s if len(s) <= n else s[:n] + "…"
 def env_int(name, default):  # whole-number settings; anything else stops with BAD_SETTING instead of a traceback
     v = os.environ.get(name, "").strip() or str(default)
     if not v.isdigit() or int(v) < 1: print(f"BAD_SETTING: {name} must be a whole number of 1 or more (got {v!r})"); sys.exit(1)
@@ -72,7 +83,7 @@ if CMD not in ("overview", "waiting", "thread", "projects", "health", "usage"):
     print("usage: python3 t3q.py overview|waiting|thread|projects|health|usage   (Windows: py -3 or python)"); sys.exit(0 if CMD in ("help", "-h", "--help") else 2)
 if CMD != "usage":
     if not os.path.exists(P): print("NO_T3_DATA at", tilde(D), "- T3 Code has not run on this computer yet (or T3CODE_HOME points elsewhere)."); sys.exit(0)
-    db = sqlite3.connect("file:" + P.replace("\\", "/") + "?mode=ro", uri=True)
+    db = sqlite3.connect(pathlib.Path(P).resolve().as_uri() + "?mode=ro", uri=True)
 q = lambda s, a=(): db.execute(s, a).fetchall()
 # Older T3 builds kept approvals in their own table; newer ones keep them in runtime_requests (already counted)
 APPROVALS = "0"
@@ -104,14 +115,14 @@ def _thread_details(tids, with_pend_list=False):
             out[row[0]] = row[1:]
     return out
 
+_MAT = "materialized " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 def overview():
     DAYS = env_int("T3_DAYS", 7); ALL = os.environ.get("T3_ALL") == "1"
-    rows = q(f"""with active as (
-     select t.thread_id, t.project_id, t.title, t.payload_json, {ACT} act
+    rows = q(f"""with active as {_MAT}(
+     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
      from {TH} t where t.archived_at is null and t.deleted_at is null
     )
-    select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act,
-     coalesce(json_extract(a.payload_json,'$.creationSource'),'?')
+    select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act, a.src
     from active a left join projection_projects p on p.project_id=a.project_id
     where a.act >= ? order by a.act desc""", (since(DAYS),))
     mine = []; hidden = {}
@@ -132,12 +143,11 @@ def overview():
 
 def waiting():
     DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
-    rows = q(f"""with active as (
-     select t.thread_id, t.project_id, t.title, t.payload_json, {ACT} act
+    rows = q(f"""with active as {_MAT}(
+     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
      from {TH} t where t.archived_at is null and t.deleted_at is null
     )
-    select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act,
-     coalesce(json_extract(t.payload_json,'$.creationSource'),'?'),
+    select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
      (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
      {APPROVALS}
     from active t left join projection_projects p on p.project_id=t.project_id
@@ -168,13 +178,17 @@ def waiting():
 
 def thread():  # fuzzy match a user thread; prints state, git context, goal, last N messages
     import subprocess, difflib
-    Q = " ".join(os.environ.get("T3_Q", "").lower().split()); ALL = os.environ.get("T3_ALL") == "1"
+    Q_RAW = " ".join(os.environ.get("T3_Q", "").split())
+    Q = Q_RAW.lower(); ALL = os.environ.get("T3_ALL") == "1"
     byid = []
     if Q and " " not in Q:
-        if len(Q) >= 8:
-            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or substr(lower(t.thread_id),1,?)=?) order by 7 desc", (Q, len(Q), Q))
-        else:
-            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 7 desc", (Q,))
+        cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}"
+        byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and t.thread_id=? order by 7 desc", (Q_RAW,))
+        if not byid:
+            if len(Q) >= 8:
+                byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or substr(lower(t.thread_id),1,?)=?) order by 7 desc", (Q, len(Q), Q))
+            else:
+                byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 7 desc", (Q,))
     if byid:
         th = byid
     else:
@@ -187,7 +201,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
     words = Q.split(); words_al = [al(w) for w in words]; q_al = al(Q)
     def score(r):
-        if byid: return 1.0
+        if byid: return 1.0 if r[0].lower() == Q else 0.85
         t = r[1].lower(); proj = al(r[2])
         cov = sum(w in t for w in words) / len(words)
         named = bool(proj) and (q_al == proj or proj in words_al)
@@ -210,7 +224,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     print(f"\nTHREAD {title} [{proj}] id {tid}{' (settled)' if settled else ''}\ncreated {loc(c)} | last activity {loc(u)} | last run {last_run[0][0] if last_run else '-'} | runs {dict(runs)} | pending requests {pend}")
     wt = pj.get("worktreePath") or root
     def git(*a):
-        try: return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=15).stdout.strip()
+        try: return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
         except Exception: return ""
     if wt and os.path.isdir(wt):
         st = git("status", "--porcelain")
@@ -223,8 +237,10 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         print(f"\n[{role} {loc(at)}] {flat(text, 900)}")
 
 def projects():  # T3 projects with folder, thread count and last activity; also guesses the common projects folder
-    rows = q(f"""select p.title, p.workspace_root, count(t.thread_id), nullif(max({ACT}),'') from projection_projects p
-     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null where p.deleted_at is null group by p.project_id order by 4 desc""")
+    rows = q(f"""select title, workspace_root, n, nullif(mx,'') from (
+     select p.title, p.workspace_root, count(t.thread_id) n, max({ACT}) mx from projection_projects p
+     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null where p.deleted_at is null group by p.project_id
+    ) order by 4 desc""")
     print(f"{len(rows)} T3 project(s)")
     for title, root, n, last in rows: print(f"- {title} | {tilde(root or '-')} | {n} thread(s) | last {loc(last) if last else '-'}")
     parents = {}
@@ -254,7 +270,13 @@ def _win_sys_times(ctypes):
 
 def _win_pid_alive(pid, ctypes):
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    h = k32.OpenProcess(0x1000, False, int(pid))
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    k32.GetExitCodeProcess.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
+    h = k32.OpenProcess(0x1000, 0, int(pid))
     if not h:
         return True if ctypes.get_last_error() == 5 else False
     try:
@@ -263,23 +285,69 @@ def _win_pid_alive(pid, ctypes):
     finally:
         k32.CloseHandle(h)
 
-def _dir_size(root):
-    tot = 0; stack = [root]
-    while stack:
-        cur = stack.pop()
+def _dir_size(root, workers=4):
+    import stat as stmod, threading, queue
+    try: has_win_attrs = hasattr(os.stat(root), "st_file_attributes")
+    except OSError: return 0
+    def scan_dir(cur):
+        local = 0; subdirs = []
         try: it = os.scandir(cur)
-        except OSError: continue
+        except OSError: return 0, subdirs
         with it:
             for e in it:
                 if secret_name(e.name): continue
                 try:
-                    if e.is_dir(follow_symlinks=False): stack.append(e.path)
-                    elif e.is_file(follow_symlinks=False): tot += e.stat(follow_symlinks=False).st_size
+                    if has_win_attrs:
+                        st = e.stat(follow_symlinks=False)
+                        if st.st_file_attributes & 0x400: continue
+                        if stmod.S_ISDIR(st.st_mode): subdirs.append(e.path)
+                        elif stmod.S_ISREG(st.st_mode): local += st.st_size
+                    else:
+                        if e.is_dir(follow_symlinks=False): subdirs.append(e.path)
+                        elif e.is_file(follow_symlinks=False): local += e.stat(follow_symlinks=False).st_size
                 except OSError: pass
-    return tot
+        return local, subdirs
+    tot, subdirs = scan_dir(root)
+    if len(subdirs) == 1:
+        local, more = scan_dir(subdirs[0])
+        tot += local; subdirs = more
+    if not subdirs: return tot
+    if workers <= 1:
+        stack = subdirs
+        while stack:
+            local, more = scan_dir(stack.pop())
+            tot += local; stack.extend(more)
+        return tot
+    q_dirs = queue.SimpleQueue()
+    for d in subdirs: q_dirs.put(d)
+    lock = threading.Lock(); in_flight = [len(subdirs)]; totals = [tot]
+    def worker():
+        my_tot = 0
+        while True:
+            cur = q_dirs.get()
+            if cur is None: break
+            local, more = scan_dir(cur)
+            my_tot += local
+            with lock:
+                for d in more:
+                    in_flight[0] += 1
+                    q_dirs.put(d)
+                in_flight[0] -= 1
+                if in_flight[0] == 0:
+                    for _ in range(workers): q_dirs.put(None)
+        with lock: totals[0] += my_tot
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    return totals[0]
+
+def _bind_host(tok, port):
+    for sep in (f":{port}", f".{port}"):
+        if tok.endswith(sep): return tok[:-len(sep)]
+    return tok
 
 def health():
-    import socket, subprocess, shutil, platform, time
+    import socket, subprocess, shutil, platform, time, threading
     OS = platform.system()
     win_ctypes = None; cpu_t0 = None; cpu_wall0 = 0.0
     if OS == "Windows":
@@ -287,11 +355,15 @@ def health():
         win_ctypes = ctypes
         try: cpu_t0 = _win_sys_times(ctypes); cpu_wall0 = time.monotonic()
         except Exception: cpu_t0 = None
+    size_box = [0]
+    size_t = threading.Thread(target=lambda: size_box.__setitem__(0, _dir_size(D)), daemon=True)
+    size_t.start()
     def sh(cmd):  # argument lists only, never a shell string
-        try: return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+        try: return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20).stdout
         except Exception: return ""
     rt = {}
-    try: rt = json.load(open(os.path.join(D, "server-runtime.json"), encoding="utf-8"))
+    try:
+        with open(os.path.join(D, "server-runtime.json"), encoding="utf-8") as f: rt = json.load(f)
     except Exception: pass
     host, port, pid = rt.get("host"), rt.get("port"), rt.get("pid")   # only these keys are read
     def whole(v, hi):  # the runtime file is untrusted input: accept only a plain integer in range
@@ -307,14 +379,18 @@ def health():
             alive = bool(sh(["ps", "-p", str(pid), "-o", "pid="]).strip())
     listen = False
     if port:
-        try: socket.create_connection(("127.0.0.1", int(port)), 1).close(); listen = True
-        except Exception: pass
+        for probe in (("127.0.0.1", int(port)), *( (("::1", int(port)),) if host in ("::1", "[::1]", "::") else () )):
+            try: socket.create_connection(probe, 1).close(); listen = True; break
+            except Exception: pass
     binds = set()
-    if port:
+    if port and (listen or alive):
         if OS == "Windows": out = sh(["netstat", "-ano", "-p", "TCP"])
-        else: out = next((o for o in (sh([c, *a]) for c, *a in (["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], ["ss", "-ltn"], ["netstat", "-an"]) if shutil.which(c)) if o.strip()), "")
+        else:
+            out = ""
+            for c, *a in (["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], ["ss", "-ltn"], ["netstat", "-an"]):
+                if shutil.which(c): out = sh([c, *a]); break
         for line in out.splitlines():
-            if f":{port}" in line and "LISTEN" in line.upper():
+            if (f":{port}" in line or f".{port}" in line) and "LISTEN" in line.upper():
                 for tok in line.split():
                     if tok.endswith(f":{port}") or tok.endswith(f".{port}"): binds.add(tok)
     state = "running" if listen else "process alive but port not reachable" if alive else "not running"
@@ -322,7 +398,7 @@ def health():
     print("listening on:", ", ".join(sorted(binds)) or "none found")
     if not listen and not binds and host in ("0.0.0.0", "::"):
         print("note: T3's last run was bound to all interfaces (runtime file). If it starts that way again, anyone on the same network can reach it.")
-    elif any(b.startswith(("0.0.0.0", "*", "[::]", "::")) for b in binds) or host in ("0.0.0.0", "::"):
+    elif any(_bind_host(b, port) in ("0.0.0.0", "*", "[::]", "::") for b in binds) or host in ("0.0.0.0", "::"):
         print("WARNING: T3 is bound to all interfaces, so anyone on the same network can reach it. Bind to 127.0.0.1 unless you need remote access.")
     for tid, title, st, at, upd in q(f"select r.thread_id, t.title, {RUNST}, r.requested_at, t.updated_at from {RU} r join {TH} t using(thread_id) where r.status in ('queued','preparing','starting','running','waiting') order by r.requested_at"):
         h = ago_h(at); quiet = ago_h(upd)
@@ -330,9 +406,10 @@ def health():
         print(f"{'STUCK? ' if h > 1 and quiet > 0.5 else ''}live run: {title} | {st} for {h:.1f}h, last activity {quiet*60:.0f} min ago")
     for title, kind, at in q(f"select t.title, x.kind, x.created_at from {RQ} x join {TH} t using(thread_id) where {ASKS_USER}"):
         print(f"pending {kind}: {title} since {loc(at)}" + (" (stale >24h)" if ago_h(at) > 24 else ""))
-    tot = _dir_size(D)
+    size_t.join()
+    tot = size_box[0]
     print(f"T3 data folder: {tot/1e9:.2f} GB (secret and token files skipped)")
-    du = shutil.disk_usage(os.path.expanduser("~")); print(f"disk: {du.free/1e9:.0f} GB free of {du.total/1e9:.0f} GB ({du.used/du.total*100:.0f}% used{'; on macOS trust Settings/diskutil for total used' if OS == 'Darwin' else ''})")
+    du = shutil.disk_usage(HOME); print(f"disk: {du.free/1e9:.0f} GB free of {du.total/1e9:.0f} GB ({du.used/du.total*100:.0f}% used{'; on macOS trust Settings/diskutil for total used' if OS == 'Darwin' else ''})")
     if OS == "Darwin":
         mem = int(sh(["sysctl", "-n", "hw.memsize"]).strip() or 0); vm = sh(["vm_stat"]); pg = 16384 if "16384" in (vm.splitlines() or [""])[0] else 4096
         g = lambda k: int(next((l.split(":")[1].strip(" .") for l in vm.splitlines() if l.startswith(k)), "0") or 0)
@@ -359,8 +436,10 @@ def health():
             cpu_pct = sh(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average"]).strip()
         print("cpu load %:", cpu_pct, "| cores", os.cpu_count())
     else:
-        mi = dict(l.split(":", 1) for l in open("/proc/meminfo")); kb = lambda k: int(mi[k].split()[0]) * 1024
-        print(f"memory: {kb('MemAvailable')/1e9:.1f} GB available of {kb('MemTotal')/1e9:.0f} GB"); print("load avg:", os.getloadavg(), "cores", os.cpu_count())
+        with open("/proc/meminfo", encoding="utf-8") as f: mi = dict(l.split(":", 1) for l in f if ":" in l)
+        kb = lambda k: int(mi[k].split()[0]) * 1024
+        avail_k = "MemAvailable" if "MemAvailable" in mi else "MemFree"
+        print(f"memory: {kb(avail_k)/1e9:.1f} GB available of {kb('MemTotal')/1e9:.0f} GB"); print("load avg:", os.getloadavg(), "cores", os.cpu_count())
 
 def is_num(v): return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -388,10 +467,15 @@ def speed_rates(entry, speed):
 def usage():
     import glob, collections
     DAYS = env_int("T3_DAYS", 7)
-    caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=lambda p: int("".join(c for c in os.path.basename(p) if c.isdigit()) or 0))  # v5 > v4 > unversioned
+    def _cache_ver(p):
+        m = re.search(r"-v(\d+)\.json$", os.path.basename(p))
+        return int(m.group(1)) if m else 0
+    caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=_cache_ver)  # v5 > v4 > unversioned
     if not caches: print("NO_USAGE_CACHE in", tilde(D), "- open T3's Usage view once so it builds the cache."); sys.exit(0)
-    src = caches[-1]; u = json.load(open(src, encoding="utf-8"))
-    try: rates = json.load(open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8")).get("document", {})
+    src = caches[-1]
+    with open(src, encoding="utf-8") as f: u = json.load(f)
+    try:
+        with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
     print("cache updated", loc(dt.datetime.fromtimestamp(os.path.getmtime(src), dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
     models = u.get("models", []); cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
@@ -400,49 +484,62 @@ def usage():
     def rate(m, prov):
         for k in (m, f"{prov}/{m}", m.split("@")[0], "-".join(m.split("-")[:-1])):
             if k in rates and token_rates(rates[k]): return rates[k]
-    seen = set(); agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}; unpriced = collections.Counter()
-    agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
-    models_len = len(models); rate_cache = {}; day_cache = {}; fromts = dt.datetime.fromtimestamp
-    for path, f in u.get("files", {}).items():
+    seen = set(); seen_add = seen.add
+    buckets = {}  # (prov, mi, pmi, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses pmi=-2, spd=-2
+    models_len = len(models)
+    for _, f in u.get("files", {}).items():
         prov = f.get("p", "?")
         for group in (f.get("r"), f.get("t")):
             if not group: continue
             for r in group:
                 ts = r[0]
                 if ts < cut: continue
-                rlen = len(r); key = r[8] if rlen > 8 else None
-                if key:
-                    if key in seen: continue
-                    seen.add(key)
-                mi, _, inp, cr, cw, out = r[1], r[2], r[3], r[4], r[5], r[6]
-                m = models[mi] if type(mi) is int and mi < models_len else str(mi)
-                if m == "<synthetic>": continue
+                rlen = len(r)
+                if rlen > 8:
+                    key = r[8]
+                    if key:
+                        if key in seen: continue
+                        seen_add(key)
+                mi, inp, cr, cw, out = r[1], r[3], r[4], r[5], r[6]
+                hk = int(ts // 900000)
                 rep = r[9] if rlen > 9 else None
-                if is_num(rep):
-                    cost = rep
+                if type(rep) in (int, float):
+                    bk = (prov, mi, -2, -2, hk)
+                    b = buckets.get(bk)
+                    if b is None: buckets[bk] = [inp, cr, cw, out, float(rep)]
+                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
                 else:
                     spd = r[10] if rlen > 10 else 0
                     pmi = r[11] if rlen > 11 else None
-                    priced_as = models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m
-                    rk = (priced_as, m, prov, spd)
-                    rt = rate_cache.get(rk)
-                    if rt is None and rk not in rate_cache:
-                        raw = speed_rates(rate(priced_as, prov) or rate(m, prov), spd)
-                        rt = (raw["in"], raw["out"], raw["cr"], raw["cw"]) if raw else None
-                        rate_cache[rk] = rt
-                    if rt:
-                        cost = inp * rt[0] + cr * rt[2] + cw * rt[3] + out * rt[1]
-                    else:
-                        cost = 0.0
-                        unpriced[m] += inp + cr + cw + out
-                hk = int(ts // 900000)
-                day = day_cache.get(hk)
-                if day is None:
-                    day = fromts(ts / 1000).strftime("%Y-%m-%d %a")
-                    day_cache[hk] = day
-                a = agg_m[m]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
-                a = agg_p[prov]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
-                a = agg_d[day]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+                    bk = (prov, mi, pmi, spd, hk)
+                    b = buckets.get(bk)
+                    if b is None: buckets[bk] = [inp, cr, cw, out, 0.0]
+                    else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out
+    agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}
+    agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
+    unpriced = collections.Counter(); rate_cache = {}; day_cache = {}; fromts = dt.datetime.fromtimestamp
+    for (prov, mi, pmi, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
+        m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
+        if m == "<synthetic>": continue
+        if pmi == -2 and spd == -2:
+            cost = rep_cost
+        else:
+            priced_as = models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m
+            rk = (priced_as, m, prov, spd)
+            rt = rate_cache.get(rk)
+            if rt is None and rk not in rate_cache:
+                raw = speed_rates(rate(priced_as, prov) or rate(m, prov), spd)
+                rt = (raw["in"], raw["out"], raw["cr"], raw["cw"]) if raw else None
+                rate_cache[rk] = rt
+            if rt: cost = inp * rt[0] + cr * rt[2] + cw * rt[3] + out * rt[1]
+            else: cost = 0.0; unpriced[m] += inp + cr + cw + out
+        day = day_cache.get(hk)
+        if day is None:
+            day = fromts(hk * 900).strftime("%Y-%m-%d %a")
+            day_cache[hk] = day
+        a = agg_m[m]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+        a = agg_p[prov]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
+        a = agg_d[day]; a[0] += inp; a[1] += cr; a[2] += cw; a[3] += out; a[4] += cost
     T = lambda n: f"{n/1e6:.1f}M"
     tot = [sum(a[i] for a in agg["provider"].values()) for i in range(5)]
     print(f"{DAYS if isinstance(DAYS, str) else f'last {DAYS} days,'} all figures ESTIMATES: {T(sum(tot[:4]))} tokens (input {T(tot[0])}, cache read {T(tot[1])}, cache write {T(tot[2])}, output {T(tot[3])}) ≈ ${tot[4]:,.2f}")

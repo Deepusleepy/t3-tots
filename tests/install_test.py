@@ -276,8 +276,8 @@ class ScanPrivate(unittest.TestCase):
         r = self.run_scan(); self.assertEqual(r.returncode, 0); self.assertIn("warning:", r.stdout)  # plain scans only warn
 
     def test_tools_redact_with_the_same_secret_patterns(self):
-        for f in ("tools/t3listen", "tools/export.js", "tools/survey.js"):
-            m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / f).read_text())
+        for f in ("tools/t3ctl", "tools/t3listen", "tools/export.js", "tools/survey.js"):
+            m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / f).read_text(encoding="utf-8"))
             self.assertTrue(m, f); self.assertEqual(m.group(1), self.m.SECRET_KEYS, f)
         m = re.search(r'^SECRET_KEYS = r"(.*)"$', (ROOT / "tools/t3q.py").read_text(encoding="utf-8"), re.M)
         self.assertTrue(m, "tools/t3q.py"); self.assertEqual(m.group(1), self.m.SECRET_KEYS, "tools/t3q.py")

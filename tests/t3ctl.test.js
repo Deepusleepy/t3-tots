@@ -653,3 +653,51 @@ test("usage lists the options skills pass to new, and a held queue tells the bot
   const held = require("fs").readFileSync(file, "utf8").match(/QUEUE_HELD: [^`]*/)[0];
   assert.match(held, /Ask the user before starting it/); assert.doesNotMatch(held, /Start it with/);
 });
+
+test("watchSnap: redacts secrets and home folder and treats background waiting as running", () => {
+  const home = require("os").homedir();
+  const s = t.watchSnap(
+    { id: "w1", title: "BG", status: "waiting", activeRunId: null, activityRunStatus: "waiting", updatedAt: "2026-01-01T00:00:00Z", lastError: { message: "bad key " + "ghp_" + "a".repeat(25) } },
+    { turnItems: [{ type: "assistant_message", text: `saved in ${home}/demo with token ` + "sk-ant-" + "b".repeat(25) }], runs: [], runtimeRequests: [] },
+    Date.parse("2026-01-01T00:00:00Z")
+  );
+  assert.equal(s.state, "running");
+  assert.ok(!s.reply.includes("sk-ant-"), s.reply);
+  assert.ok(!s.reply.includes(home), s.reply);
+  assert.ok(!s.error.includes("ghp_"), s.error);
+});
+
+test("waiting run, live: send queues cleanly behind waiting, stop interrupts it, status ignores internal/userOnly requests", async () => {
+  const dispatched = [];
+  const threadObj = { id: "thread-wait-01", title: "BG Task", status: "waiting", activeRunId: null, activityRunStatus: "waiting", updatedAt: "2026-01-01T00:00:00Z", pendingRuntimeRequest: { id: "ti-1", userOnly: true } };
+  const runs = [{ id: "run-wait-1", status: "waiting", startedAt: "2026-01-01T00:00:00Z" }];
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [], threads: [threadObj], archivedThreads: [] }),
+    projection: () => ({ thread: threadObj, runs, turnItems: [], runtimeRequests: [{ id: "int-1", kind: "dynamic_tool_call", status: "pending", createdAt: "2026-01-01T00:00:00Z" }] }),
+    onRpc: (tag, payload) => {
+      if (tag === "orchestration.dispatchCommand") {
+        dispatched.push(payload);
+        if (payload.type === "message.dispatch") runs.push({ id: "run-q-2", status: "queued", userMessageId: payload.messageId });
+        return { ok: true };
+      }
+      return {};
+    },
+  });
+  try {
+    let r = await t3.run("send", "--thread", "thread-wait-01", "--prompt", "follow up");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /queued after background work/);
+    assert.match(r.out, /queued: the thread is waiting on background work/);
+    assert.ok(!dispatched.some((d) => d.type === "queue.resume"), "must not dispatch queue.resume for waiting run");
+    r = await t3.run("stop", "--thread", "thread-wait-01");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /stopped "BG Task"/);
+    assert.ok(dispatched.some((d) => d.type === "run.interrupt" && d.runId === "run-wait-1"), "stop interrupts waiting run");
+    r = await t3.run("status", "--thread", "thread-wait-01", "--json");
+    assert.equal(r.code, 0, r.out);
+    const st = JSON.parse(r.out);
+    assert.equal(st.pendingRequests, 0);
+    assert.equal(st.userOnlyCard, true);
+    assert.equal(st.state, "running");
+  } finally { t3.close(); }
+});

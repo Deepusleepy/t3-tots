@@ -2,7 +2,7 @@
 // export.js (Node 18+) --project <name|path|id|all> [--days 14] [--out file.json]  : read-only, redacted project activity for reports
 const fs=require("fs"),path=require("path"),os=require("os");
 const die=(c,m)=>{console.error(c+": "+m);process.exit(1)};
-const {validateRuntime}=(()=>{try{return require("./thread-match")}catch(e){if(e.code!=="MODULE_NOT_FOUND")throw e;die("TOOLS_INCOMPLETE","thread-match.js must be next to export.js. Reinstall the tools (t3-install-tools).")}})();
+const {validateRuntime,homeRedactor}=(()=>{try{return require("./thread-match")}catch(e){if(e.code!=="MODULE_NOT_FOUND")throw e;die("TOOLS_INCOMPLETE","thread-match.js must be next to export.js. Reinstall the tools (t3-install-tools).")}})();
 // args like t3ctl: --key value, --key=value (use = for a value that starts with --), --flag
 const args=(v)=>{const o={};for(let i=0;i<v.length;i++){if(!v[i].startsWith("--"))continue;const eq=v[i].indexOf("=");if(eq>2){o[v[i].slice(2,eq)]=v[i].slice(eq+1);continue}
  o[v[i].slice(2)]=v[i+1]!==undefined&&!v[i+1].startsWith("--")?v[++i]:true}return o};
@@ -19,13 +19,13 @@ let rt;try{rt=JSON.parse(fs.readFileSync(path.join(t3Dir(),"server-runtime.json"
 const rv=validateRuntime(rt,{allowRemote:process.env.T3_ALLOW_REMOTE==="1",tool:"export.js"});if(!rv.ok)die(rv.code,rv.message);
 let T="";try{T=fs.readFileSync(path.join(__dirname,"token"),"utf8").trim()}catch{}if(!T)die("NO_TOKEN","no `token` file next to this script yet. Ask T3 Tots to issue one (setup step), then retry.");
 const H={Authorization:"Bearer "+T,"x-t3-orchestration-protocol":"2"};const B=rv.base;
-const get=async p=>{let r;try{r=await fetch(B+p,{headers:H})}catch(e){throw new Error(`T3_NOT_REACHABLE: can't reach T3 at ${B} (${(e.cause&&e.cause.code)||e.message}). Is T3 Code open?`)}
+const get=async p=>{let r;try{r=await fetch(B+p,{headers:H,signal:AbortSignal.timeout(30000)})}catch(e){throw new Error(`T3_NOT_REACHABLE: can't reach T3 at ${B} (${(e.cause&&e.cause.code)||e.message}). Is T3 Code open?`)}
  if(r.status===401||r.status===403)throw new Error(`TOKEN_REJECTED (HTTP ${r.status}): the T3 Tots token expired or was revoked. Reissue it (see Token in t3-tots-rules).`);if(!r.ok)throw new Error(p+" "+r.status);return r.json()};
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks)
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
 const RED=new RegExp(`(${SECRET_KEYS}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|\\b(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
-const HOME=os.homedir();
-const red=s=>String(s??"").replace(RED,"[redacted]").replaceAll(HOME,"~");
+const redactHome=homeRedactor();
+const red=s=>redactHome(String(s??"").replace(RED,"[redacted]"));
 const np=s=>String(s||"").toLowerCase().replace(/\\/g,"/").replace(/\/+$/,"");
 const cut=(s,n)=>{s=red(s);return s.length>n?s.slice(0,n)+"…":s};
 (async()=>{const sh=await get("/api/orchestration/shell");const days=+a.days||14,since=Date.now()-days*864e5;
@@ -41,7 +41,8 @@ const projMap=new Map(projs.map(p=>[p.id,red(p.title)]));
 const out={generatedAt:new Date().toISOString(),days,computer:os.hostname(),projects:projs.map(p=>({title:red(p.title),root:red(p.workspaceRoot)})),threads:new Array(ts.length)};
 const CONC=8;let nextIdx=0;
 const worker=async()=>{for(;;){const idx=nextIdx++;if(idx>=ts.length)return;const t=ts[idx];
- const p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection;const items=p.turnItems;
+ let p;try{p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection}catch(e){if(/^(TOKEN_REJECTED|T3_NOT_REACHABLE)/.test(e.message))throw e;out.threads[idx]={title:red(t.title),project:projMap.get(t.projectId),status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,error:red(e.message)};continue}
+ const items=p.turnItems;
  const files=new Map();for(const i of items)if(i.type==="file_change"){const fn=red(i.fileName);files.set(fn,(files.get(fn)||0)+1)}
  for(const c of p.checkpoints||[])for(const f of c.files||[])files.set(red(f.path||f),1);
  const msgItems=items.filter(i=>(i.type==="user_message"||i.type==="assistant_message")&&i.text);

@@ -33,6 +33,7 @@ CATEGORIES = [  # substring (lowercased, '/'-normalized) -> category
 SYSTEM_SKIP = {"/proc","/sys","/dev","/run","/System/Volumes/VM"}
 ACCOUNT_PARENTS = {"users","home"}
 SHARED_ACCOUNT_DIRS = {"shared","public"}
+STALE_MIN_BYTES = 0.1e9
 def other_user_home(path, home, osp=os.path):
     """True for another account's home: a folder directly under a users folder that is not ours and does not hold ours."""
     fold=lambda p: osp.normpath(p).lower() if osp.sep=="\\" else osp.normpath(p)
@@ -50,15 +51,15 @@ def inside_other_user_home(path, home, osp=os.path):
 # acronyms then camelCase are split ("HTTPAuth" -> "HTTP_Auth", "googleAuth" -> "google_Auth"): token, secret, credential, password, keys, .env, .ssh, .gnupg, "auth" as its own word
 SENSITIVE_NAME = r"token|secret|credential|passw|keychain|private[-_.]?key|id_(?:rsa|dsa|ecdsa|ed25519)|\.env(?:rc)?(?![a-z])|\.pem$|\.p12$|\.pfx$|\.key$|^\.(?:ssh|gnupg|aws|netrc|npmrc|pypirc)$|(?:^|[^a-z0-9])o?auth(?!or(?!i[sz]))"
 _SENSITIVE = re.compile(SENSITIVE_NAME, re.I)
+_CAMEL_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
+def _sensitive_part(part):
+    if not part: return False
+    if not part.islower():
+        part = _CAMEL_2.sub(r"\1_\2", _CAMEL_1.sub(r"\1_\2", part))
+    return bool(_SENSITIVE.search(part))
 def sensitive_path(rel):  # --dupes never opens or hashes a file whose path (below the scan root) has a sensitive part
-    def split_name(n):
-        n = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", n); return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", n)
-    return any(_SENSITIVE.search(split_name(part)) for part in re.split(r"[\\/]+", rel) if part)
-
-def onsize(st):
-    # allocated bytes (handles sparse/compressed); Windows lacks st_blocks
-    b = getattr(st, "st_blocks", None)
-    return b*512 if b is not None else st.st_size
+    return any(_sensitive_part(part) for part in re.split(r"[\\/]+", rel) if part)
 
 class Scanner:
     def __init__(s, a, root=""):
@@ -69,14 +70,15 @@ class Scanner:
         except OSError: rst=None
         s.has_blocks=hasattr(rst,"st_blocks")
         s.has_win_attrs=hasattr(rst,"st_file_attributes")
-    def walk(s, path, dev, d=0, rel=""):
+    def walk(s, path, dev, d=0, rel="", in_sensitive=False, check_accounts=None):
         """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ)."""
         reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
         except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
         dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
-        check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
+        if check_accounts is None:
+            check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
         with it:
             for e in it:
                 try:
@@ -89,7 +91,12 @@ class Scanner:
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
                     if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
                     child_rel=f"{rel}/{e.name}" if rel else e.name
-                    t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel)
+                    child_sens=in_sensitive or (dupes_on and _sensitive_part(e.name))
+                    stale_idx=len(s.stale)
+                    t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel, child_sens, e.name.lower() in ACCOUNT_PARENTS)
+                    if e.name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(e.path, nw, s.a.stale_days, now):
+                        del s.stale[stale_idx:]
+                        s.stale.append({"path":e.path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
                     if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
                     reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
                     if ch:
@@ -111,9 +118,8 @@ class Scanner:
                     if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
                     if sz>=big_min and now-st.st_mtime>old_sec:
                         s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
-                    if dupes_on and sz>=dupe_min:
-                        child_rel=f"{rel}/{e.name}" if rel else e.name
-                        if not sensitive_path(child_rel): s.files_for_dupes.setdefault(sz,set()).add(e.path)
+                    if dupes_on and sz>=dupe_min and not in_sensitive and not _sensitive_part(e.name):
+                        s.files_for_dupes.setdefault(sz,set()).add(e.path)
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
@@ -132,7 +138,6 @@ def is_stale_artifact(p, newest, days, now):
     if m:
         ms=m if isinstance(m,tuple) else (m,)
         if not any(os.path.exists(os.path.join(par,x)) for x in ms): return False
-    if n=="Library" and not os.path.exists(os.path.join(par,"ProjectSettings")): return False
     return now-newest>days*86400
 
 def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
@@ -140,8 +145,6 @@ def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
           "newest_days":int((sc.now-nw)/86400) if nw else None,"category":category(path),"children":[]}
     if not kids: return node
     for k,(kt,kap,knw,kkids) in sorted(kids.items(), key=lambda x:-x[1][0]):
-        if is_stale_artifact(k,knw,a.stale_days,sc.now):
-            sc.stale.append({"path":k,"gb":round(kt/1e9,2),"idle_days":int((sc.now-knw)/86400)})
         if d<a.max_depth and (kt>=a.min_gb*1e9 or (root_total and kt>=a.share*root_total and kt>=0.2e9)):
             node["children"].append(build_tree(sc,k,kt,kap,knw,kkids,d+1,root_total,a))
         elif kt>=0.1e9:
@@ -168,15 +171,19 @@ def dupes(sc, jobs=4):
             if ex is not None and len(paths)>=2:
                 return list(ex.map(lambda p: hash_file(p,n), paths))
             return [hash_file(p,n) for p in paths]
-        for size,ps in candidates:
-            by={}
-            for p,k in zip(ps, hash_many(ps, 1<<16)): by.setdefault(k,[]).append(p)
-            for k,g in by.items():
-                if k is None or len(g)<2: continue
-                full={}
-                for p,fk in zip(g, hash_many(g)): full.setdefault(fk,[]).append(p)
-                for fk,fg in full.items():
-                    if fk and len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
+        partial_items=[(size,p) for size,ps in candidates for p in ps]
+        partial_hashes=hash_many([p for _,p in partial_items], 1<<16)
+        by_partial={}
+        for (size,p),k in zip(partial_items, partial_hashes):
+            if k is not None: by_partial.setdefault((size,k),[]).append(p)
+        full_items=[(size,p) for (size,_),g in by_partial.items() if len(g)>=2 for p in g]
+        if full_items:
+            full_hashes=hash_many([p for _,p in full_items])
+            by_full={}
+            for (size,p),fk in zip(full_items, full_hashes):
+                if fk is not None: by_full.setdefault((size,fk),[]).append(p)
+            for (size,_),fg in by_full.items():
+                if len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
     finally:
         if ex is not None: ex.shutdown(wait=True)
     return sorted(groups,key=lambda g:-g["wasted_gb"])
@@ -211,9 +218,15 @@ def main():
     p.add_argument("--jobs",type=int,default=4); p.add_argument("--out")
     a=p.parse_args()
     roots=a.roots or [os.path.expanduser("~")]
-    with ThreadPoolExecutor(a.jobs) as ex: results=list(ex.map(lambda r:scan_one(r,a),roots))
+    if len(roots)==1 or a.jobs<=1:
+        results=[scan_one(r,a) for r in roots]
+    else:
+        with ThreadPoolExecutor(min(a.jobs, len(roots))) as ex: results=list(ex.map(lambda r:scan_one(r,a),roots))
     out={"os":platform.system(),"generated":time.strftime("%Y-%m-%dT%H:%M:%S%z"),"results":results}
     s=json.dumps(out,indent=1)
-    if a.out: open(a.out,"w",encoding="utf-8").write(s)
+    if a.out:
+        out_dir=os.path.dirname(os.path.abspath(a.out))
+        if out_dir: os.makedirs(out_dir, exist_ok=True)
+        with open(a.out,"w",encoding="utf-8") as f: f.write(s)
     else: print(s)
 if __name__=="__main__": main()

@@ -41,3 +41,33 @@ test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS
     r = await run("survey.js"); assert.equal(r.code, 0, r.err); assert.match(r.out, /^threads 7 user-made 6 /, "survey counts the recorded MCP thread, not the unrecorded one"); assert.ok(!r.out.includes("sk-ant-"), "survey redacts titles and project names"); assert.match(r.out, /\[redacted\]/);
   } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test("export.js: a 404 on one deleted thread records its error without aborting the rest", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3export-404-"));
+  for (const f of ["export.js", "thread-match.js"]) fs.copyFileSync(path.join(__dirname, "..", "tools", f), path.join(tmp, f));
+  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
+  const now = new Date().toISOString();
+  const projects = [{ id: "p1", title: "Demo", workspaceRoot: path.resolve("/w/demo") }];
+  const threads = [
+    { id: "t-ok", projectId: "p1", title: "Alive", updatedAt: now, createdAt: now, status: "idle" },
+    { id: "t-gone", projectId: "p1", title: "Deleted", updatedAt: now, createdAt: now, status: "idle" },
+  ];
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads }));
+    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [], runs: [], checkpoints: [] } }));
+    res.statusCode = 404; res.end("{}");
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
+  try {
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(tmp, "export.js"), "--project=Demo"], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
+      (err, out, errOut) => done({ code: err ? err.code : 0, out, err: errOut })));
+    assert.equal(r.code, 0, r.err);
+    const data = JSON.parse(r.out);
+    assert.equal(data.threads.length, 2);
+    assert.equal(data.threads[0].title, "Alive");
+    assert.equal(data.threads[0].error, undefined);
+    assert.equal(data.threads[1].title, "Deleted");
+    assert.match(data.threads[1].error, /404/);
+  } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+});

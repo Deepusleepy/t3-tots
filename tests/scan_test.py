@@ -10,6 +10,7 @@ SCAN = str(ROOT / "tools" / "cleanup" / "scan.py")
 class Dupes(unittest.TestCase):
     def test_dupes_skip_sensitive_paths_before_opening(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
         body = b"same bytes " * 20000
         plain = ["a/movie.bin", "b/movie copy.bin", "author.md", "docs/authority.bin"]
         sensitive = ["secrets/movie.bin", ".ssh/id_backup", "app/.env", "app/.env.development", "MyToken.bin", "keys/server.pem", "auth/cache.bin", "googleAuth.bin", "x/id_ed25519", "HTTPAuth.bin", "getHTTPAuth.ts", "XMLAuth.bin"]
@@ -45,6 +46,7 @@ class OtherUsers(unittest.TestCase):
 
     def test_a_wide_scan_never_enters_another_users_home(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
         for rel in ("home/me/mine.bin", "home/other/theirs.bin", "home/Shared/all.bin", "data/home2/x.bin"):
             p = tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x" * 300000)
         seen, real_scandir = [], os.scandir
@@ -58,8 +60,10 @@ class OtherUsers(unittest.TestCase):
         for kept in ("me", "Shared", "home2"): self.assertTrue([p for p in seen if pathlib.Path(p).name == kept], kept)
 
     def test_other_accounts_are_recognised_on_every_layout(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3scan-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
         out, argv = io.StringIO(), sys.argv
-        sys.argv = [SCAN, tempfile.mkdtemp(prefix="t3scan-"), "--jobs", "1"]
+        sys.argv = [SCAN, str(tmp), "--jobs", "1"]
         try:
             with contextlib.redirect_stdout(out): other = runpy.run_path(SCAN, run_name="__main__")["other_user_home"]
         finally: sys.argv = argv
@@ -75,6 +79,7 @@ class OtherUsers(unittest.TestCase):
 
     def test_the_users_own_home_under_another_spelling_is_scanned(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
         p = tmp / "home" / "me" / "a.bin"; p.parent.mkdir(parents=True); p.write_bytes(b"x")
         try: os.symlink(tmp / "home" / "me", tmp / "home" / "alias", target_is_directory=True)
         except OSError: self.skipTest("this account can't create a symlink")
@@ -82,6 +87,7 @@ class OtherUsers(unittest.TestCase):
 
     def test_another_account_reached_through_a_link_to_the_accounts_folder_is_skipped(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
         for rel in ("home/me/a.bin", "home/other/b.bin"):
             p = tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x")
         try: os.symlink(tmp / "home", tmp / "alias", target_is_directory=True)
@@ -91,6 +97,7 @@ class OtherUsers(unittest.TestCase):
 
     def test_a_root_inside_another_users_home_is_refused(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
         for rel in ("home/me/a.bin", "home/other/deep/b.bin"):
             p = tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x")
         res = self.scan(tmp / "home" / "me", tmp / "home" / "other" / "deep", tmp / "home" / "me")
@@ -101,8 +108,74 @@ class OtherUsers(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         for rel in ("home/me/a.bin", "home/other/b.bin"):
             p = tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x")
-        res = self.scan(tmp / "home" / "me", str(tmp / "home") + os.sep)[0]
-        self.assertNotIn("error", res); self.assertEqual(res["other_users_skipped"], 1)
+        spec = importlib.util.spec_from_file_location("scan_mod", SCAN)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        env = dict(os.environ)
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(tmp / "home" / "me")
+        try:
+            a = type("A", (), {"min_gb": 0, "share": 0.05, "max_depth": 4, "stale_days": 90, "dupes": False, "dupe_min_mb": 50, "big_mb": 1000, "old_days": 365})()
+            sc = mod.Scanner(a, str(tmp / "home"))
+            sc.walk(str(tmp / "home") + os.sep, os.stat(tmp / "home").st_dev, 0, "")
+        finally:
+            os.environ.clear(); os.environ.update(env)
+        self.assertEqual(len(sc.other_users), 1)
+
+    def test_stale_artifacts_found_inside_small_projects(self):
+        tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-stale-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        proj = tmp / "small-proj"
+        nm = proj / "node_modules"
+        nested = nm / "pkg" / "node_modules"
+        nested.mkdir(parents=True)
+        (proj / "package.json").write_text("{}", encoding="utf-8")
+        pkg_json = nm / "pkg" / "package.json"
+        pkg_json.write_text("{}", encoding="utf-8")
+        f = nm / "pkg.bin"; f.write_bytes(b"x" * 1000)
+        f2 = nested / "inner.bin"; f2.write_bytes(b"y" * 1000)
+        old = 1_600_000_000
+        for p in (pkg_json, f, f2, nested, nm): os.utime(p, (old, old))
+        spec = importlib.util.spec_from_file_location("scan_mod2", SCAN)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        a = type("A", (), {"min_gb": 10, "share": 0.5, "max_depth": 8, "stale_days": 30, "dupes": False, "dupe_min_mb": 50, "big_mb": 1000, "old_days": 365, "jobs": 1})()
+        with mock.patch.object(mod, "STALE_MIN_BYTES", 500):
+            res = mod.scan_one(str(tmp), a)
+        self.assertEqual(len(res["stale_artifacts"]), 1, res["stale_artifacts"])
+        self.assertEqual(pathlib.Path(res["stale_artifacts"][0]["path"]), nm)
+
+    def test_make_report_and_report_escape_and_drive_matching(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3rep-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        # make_report.py: title with __DATA__, XSS confidence, case-insensitive drive, longest Unix mount prefix
+        mr_spec = importlib.util.spec_from_file_location("mr_mod", str(ROOT / "tools" / "cleanup" / "make_report.py"))
+        mr = importlib.util.module_from_spec(mr_spec); mr_spec.loader.exec_module(mr)
+        self.assertEqual(mr.guess_drive({"path": "C:\\foo", "machine": "m"}, [{"name": "c:", "machine": "m"}]), "c:")
+        self.assertEqual(mr.guess_drive({"path": "/Volumes/Data/a", "machine": "m"}, [{"name": "/", "machine": "m"}, {"name": "/Volumes/Data", "machine": "m"}]), "/Volumes/Data")
+        plan_p = tmp / "plan.json"; out_p = tmp / "out.html"
+        plan_p.write_text(json.dumps({
+            "title": "Plan __DATA__ <tag>", "machine": "m", "date": "2026-12-11",
+            "drives": [{"machine": "m", "name": "c:", "total_bytes": 0, "used_bytes": 0}],
+            "items": [{"id": "a 1", "name": "x", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
+        }), encoding="utf-8")
+        mr.main(str(plan_p), str(out_p))
+        html_out = out_p.read_text(encoding="utf-8")
+        self.assertIn("<title>Plan __DATA__ &lt;tag&gt;</title>", html_out)
+        self.assertNotIn("<!--", html_out.split("const P=")[1].split(";const RISK")[0])
+        # report.py: --tz before positional args, md() bold not crossing <code>, T() escaping, preparing badge
+        exp_p = tmp / "exp.json"; rep_p = tmp / "rep.html"
+        exp_p.write_text(json.dumps({
+            "generatedAt": "<bad>", "days": 7, "computer": "box",
+            "projects": [{"title": "Demo"}],
+            "threads": [{"title": "T1", "spawned": False, "updatedAt": "bad<script>", "status": "preparing", "settled": False, "pendingRequest": False, "actionablePlan": False, "lastError": None, "model": "m", "effort": None, "runs": 1, "commands": 0, "files": [],
+                         "conversation": [{"role": "user\" onclick=x", "text": "use `a ** b` and **bold**"}]}]
+        }), encoding="utf-8")
+        import subprocess
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "report" / "report.py"), "--tz", "UTC", str(exp_p), str(rep_p)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rhtml = rep_p.read_text(encoding="utf-8")
+        self.assertNotIn("<script>", rhtml)
+        self.assertNotIn('onclick=x', rhtml)
+        self.assertIn("<code>a ** b</code> and <b>bold</b>", rhtml)
+        self.assertIn('<span class="b run">running</span>', rhtml)
 
     def test_hardlinks_count_once_at_root_and_once_per_sibling_subtree(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-hl-")))

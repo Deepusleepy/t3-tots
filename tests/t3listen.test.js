@@ -1806,4 +1806,41 @@ test("restarts, live: more than 3 starts in an hour post listener.unhealthy once
   } finally { await f.close(); }
 });
 
+test("waiting phase, live: running -> waiting -> failed/completed reports the end without stalling during waiting", async () => {
+  const f = await startFake();
+  try {
+    const r1 = { id: "w-r1", ordinal: 1, status: "running", startedAt: now() };
+    const r2 = { id: "w-r2", ordinal: 1, status: "running", startedAt: now() };
+    f.setThread(busy("WaitFail", "w-r1"), { runs: [r1], turnItems: [] });
+    f.setThread(busy("WaitDone", "w-r2"), { runs: [r2], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
+    f.update({ id: "WaitFail", title: "Thread WaitFail", status: "waiting", activeRunId: null, activityRunStatus: "waiting" }, { runs: [{ ...r1, status: "waiting" }], turnItems: [] });
+    f.update({ id: "WaitDone", title: "Thread WaitDone", status: "waiting", activeRunId: null, activityRunStatus: "waiting" }, { runs: [{ ...r2, status: "waiting" }], turnItems: [] });
+    await sleep(200);
+    assert.equal(f.reads("WaitFail"), 0, "entering waiting triggers zero thread reads");
+    assert.equal(f.reads("WaitDone"), 0, "entering waiting triggers zero thread reads");
+    assert.equal(f.posts.length, 0);
+    f.update(idle("WaitFail", "w-r1", "failed"), { runs: [{ ...r1, status: "failed", completedAt: now(), lastErrorClass: "server_error" }], turnItems: [{ type: "error", runId: "w-r1", text: "bg task crashed" }] });
+    f.update(idle("WaitDone", "w-r2", "completed"), { runs: [{ ...r2, status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "w-r2", text: "all finished" }] });
+    await f.waitFor(() => f.posts.length >= 2, 8000, "both post-waiting ends");
+    assert.deepEqual(f.posts.map((e) => [e.event, e.threadId, e.runId]).sort(), [["thread.failed", "WaitFail", "w-r1"], ["thread.finished", "WaitDone", "w-r2"]]);
+  } finally { await f.close(); }
+});
+
+test("userOnly cards and delegated finishes, live: userOnly pending card and successful delegated sub-task trigger zero thread reads", async () => {
+  const f = await startFake();
+  try {
+    const subId = "thread:delegated-task:sub-0001";
+    const subRun = { id: "sr1", ordinal: 1, status: "running", startedAt: now() };
+    f.setThread({ id: "secret-card-1", title: "Sign in", status: "running", activeRunId: "sc-r1", pendingRuntimeRequest: { id: "turn-item-99", userOnly: true } }, { runs: [{ id: "sc-r1", status: "running", startedAt: now() }], runtimeRequests: [], turnItems: [] });
+    f.setThread({ id: subId, title: "Sub work", status: "running", activeRunId: "sr1" }, { runs: [subRun], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
+    f.update({ id: subId, title: "Sub work", status: "completed", activeRunId: null }, { runs: [{ ...subRun, status: "completed", completedAt: now() }], turnItems: [] });
+    await sleep(250);
+    assert.equal(f.reads("secret-card-1"), 0, "userOnly card must not trigger thread reads or lag retries");
+    assert.equal(f.reads(subId), 0, "delegated sub-task completion skips thread read");
+    assert.equal(f.posts.length, 0);
+  } finally { await f.close(); }
+});
+
 describe("t3listen", { concurrency: 6 }, () => { for (const a of suite) rawTest(...a); });

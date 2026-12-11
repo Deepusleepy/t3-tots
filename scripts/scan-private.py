@@ -20,8 +20,8 @@ PATTERNS = [
      re.compile(r"[A-Za-z0-9._%+-]+@(?:example\.(?:com|org)|users\.noreply\.github\.com)|git@github\.com", re.I)),
     # Home folders with or without a trailing separator. Placeholder names (you, me, name, user), Shared and the Linuxbrew
     # service account are allowed.
-    ("home folder", re.compile(r"/(?:Users|home)/[A-Za-z][A-Za-z0-9._-]*|[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z][A-Za-z0-9._-]*", re.I),
-     re.compile(r"/(?:Users|home)/(?:you|me|name|user|Shared|linuxbrew)|[A-Za-z]:\\{1,2}Users\\{1,2}(?:you|me|name|user|Public)", re.I)),
+    ("home folder", re.compile(r"/(?:Users|home)/[A-Za-z][A-Za-z0-9._-]*|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[A-Za-z][A-Za-z0-9._-]*", re.I),
+     re.compile(r"/(?:Users|home)/(?:you|me|name|user|Shared|linuxbrew)|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)(?:you|me|name|user|Public)", re.I)),
     # A personal folder under the home folder. Dot folders, Library and t3-tots are generic, so they pass.
     ("personal path", re.compile(HOME_VAR + r"[/\\](?:Developer|Projects|Documents|Desktop|Code|src|dev|work|repos|git|GitHub|Sites)\b", re.I), None),
     ("machine id", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"),
@@ -104,7 +104,7 @@ def scan(paths, words, skipped=None):
                 for m in rx.finditer(line):
                     if allow and allow.fullmatch(m.group(0)):
                         continue
-                    if hashlib.sha256(m.group(0).encode("utf-8")).hexdigest() in fixtures:
+                    if fixtures and hashlib.sha256(m.group(0).encode("utf-8")).hexdigest() in fixtures:
                         skipped.append(f"{f}:{n}: {kind}")
                         continue
                     hits.append(f"{f}:{n}: {kind}: {m.group(0)}")

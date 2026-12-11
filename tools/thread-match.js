@@ -86,4 +86,13 @@ function validateRuntime(rt, { allowRemote = false, tool = "t3ctl", interfaces }
   try { new URL(base); } catch { return bad("server-runtime.json has an unusable host; start T3 Code again."); }
   return { ok: true, base, host: h, port };
 }
-module.exports = { norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+const LIVE_RUN = new Set(["preparing", "starting", "running", "waiting"]); // T3 CommandPolicy isActiveRun
+function homeRedactor(home = os.homedir()) {
+  if (!home || home.length <= 1) return (s) => s;
+  const trimmed = home.replace(/[\\/]+$/, "");
+  if (trimmed.length <= 1) return (s) => s;
+  const esc = trimmed.split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]");
+  const re = new RegExp(`${esc}(?![A-Za-z0-9_-])`, process.platform === "win32" ? "gi" : "g");
+  return (s) => String(s).replace(re, "~");
+}
+module.exports = { LIVE_RUN, homeRedactor, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
