@@ -1139,9 +1139,14 @@ function mockNativePresence(f, value) {
   fs.writeFileSync(file, JSON.stringify(value));
   const preload = `\n(() => {
     Object.defineProperty(process, "platform", { value: "darwin" });
-    const cp = require("child_process"), exec = cp.execFileSync;
+    const cp = require("child_process"), exec = cp.execFileSync, execAsync = cp.execFile;
     cp.execFileSync = (file, ...args) => file === "/usr/bin/osascript"
       ? require("fs").readFileSync(require("path").join(__dirname, "presence-fixture.json"), "utf8") : exec(file, ...args);
+    cp.execFile = (file, args, opts, cb) => {
+      if (typeof opts === "function") { cb = opts; opts = {}; }
+      if (file === "/usr/bin/osascript") { const out = require("fs").readFileSync(require("path").join(__dirname, "presence-fixture.json"), "utf8"); setImmediate(() => cb(null, out, "")); return; }
+      return execAsync(file, args, opts, cb);
+    };
   })();\n`;
   fs.writeFileSync(script, fs.readFileSync(script, "utf8").replace(/^(#![^\n]*\n)/, "$1" + preload));
   return (next) => fs.writeFileSync(file, JSON.stringify(next));
