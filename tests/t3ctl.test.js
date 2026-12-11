@@ -701,3 +701,59 @@ test("waiting run, live: send queues cleanly behind waiting, stop interrupts it,
     assert.equal(st.state, "running");
   } finally { t3.close(); }
 });
+
+test("t3ctl redacts secrets across read, pending, raw, status, answer confirmation, and newline-prefixed RPC errors", async () => {
+  const sec = "sk-" + "ant-abcdefghijklmnopqrstuvwxyz0123";
+  const sec2 = "gh" + "p_" + "b".repeat(25);
+  const threadObj = { id: "thread-red-01", title: `Fix ${sec}`, status: "idle", updatedAt: "2026-01-01T00:00:00Z" };
+  let resolved = false;
+  const req = { id: "req-red-1", kind: "user_input", status: "pending", createdAt: "2026-01-01T00:00:00Z" };
+  const qItem = {
+    type: "user_input_request", requestId: "req-red-1",
+    questions: [{
+      id: "q1", header: "Key", question: `Pick ${sec}`, allowCustomAnswer: true, required: true,
+      options: [{ label: `Use ${sec}`, value: `wire-${sec}` }, { label: "Plain", value: "plain" }],
+    }],
+  };
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [], threads: [threadObj], archivedThreads: [] }),
+    projection: () => ({
+      thread: threadObj,
+      runs: [{ id: "run-1", status: "completed" }],
+      runtimeRequests: [{ ...req, status: resolved ? "resolved" : "pending" }],
+      turnItems: [{ type: "assistant_message", text: `secretAccessKey: ${sec2}` }, qItem],
+    }),
+    onRpc: (tag, payload) => {
+      if (tag === "orchestration.dispatchCommand" && payload.type === "runtime-request.respond") { resolved = true; return { ok: true }; }
+      if (tag === "orchestration.searchThreads") return { rpcFailure: `failed:\n${sec}` };
+      return {};
+    },
+  });
+  try {
+    for (const args of [["read", "--thread", "thread-red-01"], ["pending", "--thread", "thread-red-01", "--json"], ["status", "--thread", "thread-red-01", "--json"], ["raw", "--thread", "thread-red-01"]]) {
+      const r = await t3.run(...args);
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!r.out.includes(sec) && !r.out.includes(sec2), `${args[0]} leaked secret: ${r.out}`);
+      assert.match(r.out, /\[redacted\]/, args[0]);
+    }
+    const ans = await t3.run("answer", "--thread", "thread-red-01", "--request", "req-red-1", "--pick", "Use [redacted]");
+    assert.equal(ans.code, 0, ans.out);
+    assert.ok(!ans.out.includes(sec), `answer confirmation leaked secret: ${ans.out}`);
+    const errRes = await t3.run("search", "--query", "test");
+    assert.equal(errRes.code, 1);
+    assert.ok(!errRes.out.includes(sec), `RPC error leaked newline-prefixed secret: ${errRes.out}`);
+    assert.match(errRes.out, /\[redacted\]/);
+  } finally { t3.close(); }
+});
+
+test("matchOption: rejects ambiguous cleaned labels instead of falling back to custom answer", () => {
+  const q = {
+    id: "q1", allowCustomAnswer: true, multiSelect: false,
+    options: [
+      { label: "Use " + "sk-" + "ant-aaaaaaaaaaaaaaaaaaaaaaaaaa", value: "v1" },
+      { label: "Use " + "sk-" + "ant-bbbbbbbbbbbbbbbbbbbbbbbbbb", value: "v2" },
+    ],
+  };
+  assert.throws(() => t.buildAnswer(q, "Use [redacted]", true), /AMBIGUOUS/);
+  assert.equal(t.buildAnswer(q, "2", true), "v2");
+});
