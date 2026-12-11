@@ -601,6 +601,64 @@ test("files: a hard link inside the project is held back until the user picks it
     assert.ok(copied("linked-notes.txt"), r.out);
   } finally { t3.close(); }
 });
+test("files: slash-dense text without extensions does not stall the path scan, and a real mentioned path is still found", async () => {
+  const fs = require("fs"), os = require("os");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-files-re-"));
+  const root = path.join(base, "project");
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, "made.txt"), "made by the thread");
+  const project = { id: "proj-files-re", title: "FilesRE", workspaceRoot: root };
+  const thread = { id: "thread-files-re", title: "FilesRE thread", projectId: project.id, status: "idle" };
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [project], threads: [thread] }),
+    projection: () => ({ thread, runs: [{ id: "run-1", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:01:00Z" }], checkpoints: [],
+      turnItems: [{ runId: "run-1", type: "assistant_message", text: "/a".repeat(20000) + " see " + path.join(root, "made.txt").replace(/\\/g, "/") + " done" }] }),
+  });
+  try {
+    const t0 = Date.now();
+    const r = await t3.run("files", "--thread", thread.id);
+    assert.ok(Date.now() - t0 < 8000, `files took ${Date.now() - t0}ms on slash-dense text`);
+    assert.equal(r.code, 0, r.out);
+    assert.match((r.out.split("\n").find((l) => l.includes("made.txt")) || ""), /mentioned/, r.out);
+  } finally { t3.close(); }
+});
+test("fork without --run and diff --turn skip the projection fetch they do not use; threads --limit is capped", async () => {
+  let projCalls = 0;
+  const thread = { id: "thread-lazy-01", title: "Lazy", projectId: "p1", status: "idle", updatedAt: "2026-01-01T00:00:00Z" };
+  const many = Array.from({ length: 510 }, (_, i) => ({ ...thread, id: `thr-${i}`, title: `T${i}`, updatedAt: new Date(Date.parse("2026-01-01T00:00:00Z") + i * 1000).toISOString() }));
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [{ id: "p1", title: "P", workspaceRoot: "/w/p" }], threads: many }),
+    projection: () => { projCalls++; return { thread, runs: [{ id: "r1" }], checkpoints: [{ id: "c1", status: "ok" }], turnItems: [] }; },
+    onRpc: (tag, payload) => (tag === "orchestration.getFullThreadDiff" ? { diff: "diff body" } : {}),
+  });
+  try {
+    projCalls = 0;
+    let r = await t3.run("fork", "--thread", "thr-1");
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /forked/);
+    assert.equal(projCalls, 0, "fork without --run must not download the projection");
+    r = await t3.run("diff", "--thread", "thr-1", "--turn", "1");
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /diff body/);
+    assert.equal(projCalls, 0, "diff --turn must not download the projection just to count checkpoints");
+    projCalls = 0;
+    r = await t3.run("threads", "--limit", "100000");
+    assert.equal(r.code, 0, r.out.slice(0, 200));
+    assert.equal(r.out.trim().split("\n").length, 500, "threads --limit is capped at 500");
+  } finally { t3.close(); }
+});
+test("new --attach: unsupported types and oversized images are refused before anything is sent", async () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const t3 = await fakeT3({ shell: () => ({ projects: [{ id: "p1", title: "P", workspaceRoot: "/w/p", defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }], threads: [] }) });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-attach-"));
+  try {
+    fs.writeFileSync(path.join(dir, "notes.txt"), "not an image");
+    let r = await t3.run("new", "--project", "P", "--prompt", "hi", "--attach", path.join(dir, "notes.txt"));
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /unsupported image type/);
+    const big = path.join(dir, "big.png");
+    fs.writeFileSync(big, ""); fs.truncateSync(big, 51 * 1024 * 1024);
+    r = await t3.run("new", "--project", "P", "--prompt", "hi", "--attach", big);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /image too large/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); t3.close(); }
+});
 test("findThread: when T3's archived list can't be read, NOT_FOUND says the archive wasn't checked", async () => {
   const t3 = await fakeT3({
     shell: () => ({ projects: [], threads: [{ id: "thread-live-001", title: "Live", status: "idle" }], archivedThreads: [] }),
