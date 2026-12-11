@@ -268,12 +268,27 @@ class T3qTest(unittest.TestCase):
         self.assertIn("-1: 1.0M tok", out)
         self.assertIn("$0.00", out)
 
+    def test_indexed_and_unindexed_schemas_give_identical_overview_waiting_projects(self):
+        # overview/waiting/projects use grouped joins (unindexed) or the same joins (indexed): outputs must not differ
+        make_db(self.dir, extra_threads=True)
+        before = {c: run(self.dir, c) for c in ("overview", "waiting", "projects")}
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            for i, tbl in enumerate(("orchestration_v2_projection_messages", "orchestration_v2_projection_runs", "orchestration_v2_projection_runtime_requests")):
+                db.execute(f"create index idx_t{i} on {tbl} (thread_id)")
+            db.commit()
+        finally: db.close()
+        for c, want in before.items():
+            self.assertEqual(run(self.dir, c), want, c)
+
     def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
         with open(T3Q, encoding="utf-8") as f: src = f.read()
         ns = {}
         exec("import os, re\n" + src[src.index("HOME = os.path.expanduser"):src.index("def loc")], ns)
         exec("import os, re\n" + src[src.index("SENSITIVE_NAME = r"):src.index("def health():")], ns)
-        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub1/author.md", 1234), ("sub2/notes.txt", 2345), ("sub3/deep/x.bin", 3456)):
+        for name, want in (("idRsa", True), ("myIdRsa", True), ("IdRsa", True), ("author.md", False), ("notes.txt", False), ("tokenBucket", True)):
+            self.assertEqual(ns["secret_name"](name), want, name)
+        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub1/author.md", 1234), ("sub2/notes.txt", 2345), ("sub3/deep/x.bin", 3456), ("idRsa/keyfile", 2222)):
             p = os.path.join(self.dir, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as f: f.write(b"x" * size)
         self.assertEqual(ns["_dir_size"](self.dir, workers=4), 1234 + 2345 + 3456)

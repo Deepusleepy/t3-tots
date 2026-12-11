@@ -54,7 +54,11 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
   ];
   const srv = http.createServer((req, res) => {
     if (req.url === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads }));
-    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [], runs: [], checkpoints: [] } }));
+    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [
+      ...Array.from({ length: 5 }, () => ({ type: "file_change", fileName: "src/a.js" })),
+      ...Array.from({ length: 3 }, () => ({ type: "file_change", fileName: "src/b.js" })),
+      { type: "file_change" },
+    ], runs: [], checkpoints: [{ files: [{ path: "src/a.js" }, { path: "src/c.js" }, {}] }] } }));
     res.statusCode = 404; res.end("{}");
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -69,5 +73,6 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
     assert.equal(data.threads[0].error, undefined);
     assert.equal(data.threads[1].title, "Deleted");
     assert.match(data.threads[1].error, /404/);
+    assert.deepEqual(data.threads[0].files, [{ file: "src/a.js", edits: 5 }, { file: "src/b.js", edits: 3 }, { file: "src/c.js", edits: 1 }], "checkpoint listings add missing files at 1 and never overwrite real edit counts; nameless items make no phantom entries");
   } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });

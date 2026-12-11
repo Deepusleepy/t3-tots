@@ -44,10 +44,16 @@ RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|eyJ[A-Za-z0-9_-]{15,
 _print = print
 def print(*a, **k): _print(*[RED.sub("[redacted]", x) if isinstance(x, str) else x for x in a], **k)  # titles, git remotes and commit subjects too
 def flat(s, n):
-    t = RED.sub("[redacted]", s or "")
-    hre = globals().get("_HOME_RE")
-    t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
-    s = " ".join(t.split()); return s if len(s) <= n else s[:n] + "…"
+    t0 = s or ""; hre = globals().get("_HOME_RE")
+    limit = len(t0)
+    if limit > n + 16384: limit = n + 16384 # redact a window, not the whole text: at 200KB the full scan cost 22ms to display 140 chars. The window only grows (doubling) if it collapses to fewer than n chars, so a long run of leading blanks still shows the text after it. A secret starting inside the window is matched whole (runs are uncapped); one whose qualifying character (a JWT dot) sits beyond 16KB of slack is the accepted residual.
+    while True:
+        t = RED.sub("[redacted]", t0[:limit])
+        t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
+        t = " ".join(t.split())
+        if len(t) >= n or limit >= len(t0): break
+        limit = min(len(t0), limit * 2)
+    return t if len(t) <= n else t[:n] + "…"
 def env_int(name, default):  # whole-number settings; anything else stops with BAD_SETTING instead of a traceback
     v = os.environ.get(name, "").strip() or str(default)
     if not v.isdigit() or int(v) < 1: print(f"BAD_SETTING: {name} must be a whole number of 1 or more (got {v!r})"); sys.exit(1)
@@ -65,14 +71,25 @@ def _started():  # threads T3 Tots started by any route (started-here.json next 
             m = json.load(f)
         return set(m) if isinstance(m, dict) else set()
     except Exception: return set()
-STARTED = _started()
-def spawned(src, tid): return src in SPAWNED and tid not in STARTED
-# last real activity: newest message or run. updated_at also moves when a thread is settled, renamed or snoozed
-ACT = f"""max(coalesce(t.created_at,''), coalesce((select max(m.created_at) from {MS} m where m.thread_id=t.thread_id),''),
- coalesce((select max(coalesce(r.completed_at, r.requested_at)) from {RU} r where r.thread_id=t.thread_id),''))"""
+_STARTED = None
+def _started_cached(): # loaded on first use: health/usage/projects never need it, and the file only grows
+    global _STARTED
+    if _STARTED is None: _STARTED = _started()
+    return _STARTED
+def spawned(src, tid): return src in SPAWNED and tid not in _started_cached()
+# last real activity: newest message or run. updated_at also moves when a thread is settled, renamed or snoozed.
+# Grouped joins, not correlated subqueries: without thread_id indexes the correlated form rescans messages/runs per
+# thread (measured 13.5s for the overview activity query alone at 2,000 threads on an unindexed fixture; the grouped
+# form is 22ms there and ~22ms slower at 10k threads with indexes - a fair trade for removing the cliff).
+ACT = "max(coalesce(t.created_at,''), coalesce(ma.mx,''), coalesce(ra.mx,''))"
+ACT_JOIN = f"left join (select thread_id, max(created_at) mx from {MS} group by thread_id) ma on ma.thread_id=t.thread_id left join (select thread_id, max(coalesce(completed_at,requested_at)) mx from {RU} group by thread_id) ra on ra.thread_id=t.thread_id"
 SETTLED = "(json_extract(t.payload_json,'$.settledOverride')='settled' or (json_extract(t.payload_json,'$.settledAt') is not null and coalesce(json_extract(t.payload_json,'$.settledOverride'),'')<>'unsettled'))"
 def asks_q(text):
-    tail = [l.strip(" *_>`)") for l in (text or "").splitlines() if l.strip()][-2:]
+    tail = [] # last two non-empty lines, collected from the end instead of materializing every line of a long reply
+    for l in reversed((text or "").splitlines()):
+        s = l.strip(" *_>`")
+        if s: tail.append(s)
+        if len(tail) == 2: break
     return any(l.endswith("?") for l in tail)
 CLOSERS = ("when you say so", "your call", "your go-ahead", "need your", "ready when you", "decisions for you", "up to you")
 def asks_you(text):  # a question at the end, or hand-back phrases anywhere in the last reply
@@ -89,18 +106,48 @@ q = lambda s, a=(): db.execute(s, a).fetchall()
 APPROVALS = "0"
 ASKS_USER = "x.status='pending' and x.kind not in ('dynamic_tool_call','auth_refresh')"
 ANSWERABLE = ASKS_USER + " and coalesce(json_extract(x.payload_json,'$.responseCapability.type'),'')<>'not_resumable'"
+APPROVALS_NEW = True  # set False by legacy_approvals() on older T3 builds (approvals in their own table)
 def legacy_approvals():
-    global APPROVALS
+    global APPROVALS, APPROVALS_NEW
     if CMD != "usage" and q("select 1 from sqlite_master where type='table' and name='projection_pending_approvals'"):
         APPROVALS = "(select count(*) from projection_pending_approvals a where a.thread_id=t.thread_id and a.status='pending')"
+        APPROVALS_NEW = False
+
+_INDEXED = None
+def _thread_indexed():  # do messages/runs/runtime_requests have a thread_id-leading index? (the repo's own test fixture schema has none, and the correlated probes below are a per-thread full scan without one)
+    global _INDEXED
+    if _INDEXED is None:
+        _INDEXED = True
+        for tbl in (MS, RU, RQ):
+            if not any([r[2] for r in q(f"pragma index_info({row[1]})")][:1] == ["thread_id"] for row in q(f"pragma index_list({tbl})")):
+                _INDEXED = False; break
+    return _INDEXED
 
 def _chunks(seq, n=400):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
 
+def _thread_details_grouped(tids, with_pend_list=False):  # the unindexed shape of _thread_details: each table is filtered to this chunk once and grouped, instead of a correlated probe per thread (measured 6.2s -> 0.09s per 1,000 threads unindexed; indexed, the correlated form below stays faster)
+    out = {}
+    for part in _chunks(tids):
+        ph = ",".join("?" * len(part))
+        settled = dict(q(f"select t.thread_id, {SETTLED} from {TH} t where t.thread_id in ({ph})", part))
+        runs = dict(q(f"select r.thread_id, {RUNST} from (select thread_id, status, payload_json, row_number() over (partition by thread_id order by ordinal desc) rn from {RU} where thread_id in ({ph})) r where r.rn=1", part))
+        if with_pend_list:
+            pend = dict(q(f"select thread_id, group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
+        else:
+            pend = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
+        ans = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ANSWERABLE} group by thread_id", part))
+        appr = {} if APPROVALS_NEW else dict(q(f"select thread_id, count(*) from projection_pending_approvals a where a.thread_id in ({ph}) and a.status='pending' group by thread_id", part))
+        last = dict(q(f"select thread_id, role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from (select thread_id, role, payload_json, row_number() over (partition by thread_id order by created_at desc) rn from {MS} where thread_id in ({ph})) where rn=1", part))
+        for tid in part:
+            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), appr.get(tid, 0), last.get(tid), settled[tid])
+    return out
+
 def _thread_details(tids, with_pend_list=False):
     out = {}
     if not tids: return out
+    if not _thread_indexed(): return _thread_details_grouped(tids, with_pend_list)
     pend_expr = f"(select group_concat(kind||'@'||created_at) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})" if with_pend_list else f"(select count(*) from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER})"
     for part in _chunks(tids):
         ph = ",".join("?" * len(part))
@@ -120,7 +167,7 @@ def overview():
     DAYS = env_int("T3_DAYS", 7); ALL = os.environ.get("T3_ALL") == "1"
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
-     from {TH} t where t.archived_at is null and t.deleted_at is null
+     from {TH} t {ACT_JOIN} where t.archived_at is null and t.deleted_at is null
     )
     select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act, a.src
     from active a left join projection_projects p on p.project_id=a.project_id
@@ -145,7 +192,7 @@ def waiting():
     DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {ACT} act
-     from {TH} t where t.archived_at is null and t.deleted_at is null
+     from {TH} t {ACT_JOIN} where t.archived_at is null and t.deleted_at is null
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
      (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
@@ -182,33 +229,48 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     Q = Q_RAW.lower(); ALL = os.environ.get("T3_ALL") == "1"
     byid = []
     if Q and " " not in Q:
-        cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}"
-        byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and t.thread_id=? order by 7 desc", (Q_RAW,))
+        cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}" # no payload_json: only the winner's is read, by id, below
+        byid = q(f"select {cols} from {TH} t {ACT_JOIN} left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and t.thread_id=? order by 6 desc", (Q_RAW,))
         if not byid:
             if len(Q) >= 8:
-                byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or substr(lower(t.thread_id),1,?)=?) order by 7 desc", (Q, len(Q), Q))
+                byid = q(f"select {cols} from {TH} t {ACT_JOIN} left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or substr(lower(t.thread_id),1,?)=?) order by 6 desc", (Q, len(Q), Q))
             else:
-                byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 7 desc", (Q,))
+                byid = q(f"select {cols} from {TH} t {ACT_JOIN} left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 6 desc", (Q,))
     if byid:
         th = byid
     else:
-        use_sql_started = (not ALL) and len(STARTED) <= 500
-        src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(STARTED))})" if STARTED else "") + ")") if use_sql_started else ""
-        params = tuple(STARTED) if (use_sql_started and STARTED) else ()
-        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null{src_filter} order by 7 desc", params)
-        if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[7], r[0])]
+        started_now = _started_cached()
+        use_sql_started = (not ALL) and len(started_now) <= 500
+        src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(started_now))})" if started_now else "") + ")") if use_sql_started else ""
+        params = tuple(started_now) if (use_sql_started and started_now) else ()
+        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t {ACT_JOIN} left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null{src_filter} order by 6 desc", params)
+        if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[6], r[0])]
     if not th: print("no threads"); return
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
     words = Q.split(); words_al = [al(w) for w in words]; q_al = al(Q)
-    def score(r):
-        if byid: return 1.0 if r[0].lower() == Q else 0.85
+    def cheap(r): # every score term except SequenceMatcher (the expensive one); used to shortlist below
         t = r[1].lower(); proj = al(r[2])
         cov = sum(w in t for w in words) / len(words)
         named = bool(proj) and (q_al == proj or proj in words_al)
-        recent = max(0.0, 1 - ago_h(r[6]) / 720)
-        return 0.5 * cov + 0.2 * (Q in t) + 0.15 * difflib.SequenceMatcher(None, Q, t).ratio() + 0.1 * named + 0.05 * recent
-    scored = sorted(((score(r), r) for r in th), key=lambda x: x[0], reverse=True) if Q else [(1.0, r) for r in th]
-    line = lambda sc, r: f"{r[1]} [{r[2]}] {sc:.2f} | last activity {loc(r[6])} | id {r[0]}"
+        recent = max(0.0, 1 - ago_h(r[5]) / 720)
+        return 0.5 * cov + 0.2 * (Q in t) + 0.1 * named + 0.05 * recent
+    def score(r):
+        if byid: return 1.0 if r[0].lower() == Q else 0.85
+        return cheap(r) + 0.15 * difflib.SequenceMatcher(None, Q, r[1].lower()).ratio()
+    if Q and not byid:
+        # SequenceMatcher is 95% of scoring at 10k threads (0.41s -> 0.034s without it) and contributes at most 0.15,
+        # so only threads whose cheap score is within 0.30 of the best cheap score (plus the cheap top 8, for the
+        # printed shortlist) can affect the pick, the 0.6 threshold or the 0.1 ambiguity margin: an excluded thread's
+        # full score is below best_full - 0.15. Excluded threads carry their cheap score, a lower bound, for display.
+        cs = [cheap(r) for r in th]
+        best_cheap = max(cs)
+        final = {i for i, s in enumerate(cs) if s >= best_cheap - 0.30} | set(sorted(range(len(cs)), key=lambda i: cs[i], reverse=True)[:8])
+        scored = sorted(((score(r) if i in final else cs[i], r) for i, r in enumerate(th)), key=lambda x: x[0], reverse=True)
+    elif Q:
+        scored = sorted(((score(r), r) for r in th), key=lambda x: x[0], reverse=True)
+    else:
+        scored = [(1.0, r) for r in th]
+    line = lambda sc, r: f"{r[1]} [{r[2]}] {sc:.2f} | last activity {loc(r[5])} | id {r[0]}"
     if Q:
         print("matches:", " | ".join(f"{r[1]} [{r[2]}] {sc:.2f}" for sc, r in scored[:4]))
         best = scored[0][0]; second = scored[1][0] if len(scored) > 1 else 0
@@ -217,18 +279,24 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         if best - second < 0.1:
             close = [(sc, r) for sc, r in scored[:8] if best - sc < 0.1]
             print(f'\nAMBIGUOUS: {len(close)} threads match "{Q}" about equally. Ask which one, or rerun with a fuller name or the id:'); [print("-", line(sc, r)) for sc, r in close]; sys.exit(1)
-    tid, title, proj, root, pj, c, u, _, settled = scored[0][1]; pj = json.loads(pj or "{}")
+    tid, title, proj, root, c, u, _, settled = scored[0][1]
+    pj = json.loads(q(f"select payload_json from {TH} where thread_id=?", (tid,))[0][0] or "{}")
     runs = q(f"select status, count(*) from {RU} where thread_id=? group by 1", (tid,))
     last_run = q(f"select {RUNST} from {RU} r where thread_id=? order by ordinal desc limit 1", (tid,))
     pend = q(f"select count(*) from {RQ} where thread_id=? and status='pending'", (tid,))[0][0]
     print(f"\nTHREAD {title} [{proj}] id {tid}{' (settled)' if settled else ''}\ncreated {loc(c)} | last activity {loc(u)} | last run {last_run[0][0] if last_run else '-'} | runs {dict(runs)} | pending requests {pend}")
     wt = pj.get("worktreePath") or root
     def git(*a):
-        try: return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
+        # --no-optional-locks and the -c overrides: a repo-local core.fsmonitor/core.fsmonitorHookPath in an untrusted
+        # checkout must not make this read-only command execute the repo's hook script (or write its index)
+        try: return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.fsmonitorHookPath=", "-c", "core.pager=cat", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
         except Exception: return ""
     if wt and os.path.isdir(wt):
-        st = git("status", "--porcelain")
-        print(f"workdir {flat(wt, 200)}\nbranch {pj.get('branch') or git('rev-parse','--abbrev-ref','HEAD')} | remote {git('remote','get-url','origin') or 'none'} | head {git('log','-1','--format=%h %s')} | uncommitted files {len(st.splitlines()) if st else 0}")
+        import concurrent.futures # status/remote/log are independent spawns (~35-60ms each here); run them together
+        with concurrent.futures.ThreadPoolExecutor(3) as ex:
+            futs = {n: ex.submit(git, *a) for n, a in (("st", ("status", "--porcelain")), ("remote", ("remote", "get-url", "origin")), ("head", ("log", "-1", "--format=%h %s")))}
+            st, remote, head = futs["st"].result(), futs["remote"].result(), futs["head"].result()
+        print(f"workdir {flat(wt, 200)}\nbranch {pj.get('branch') or git('rev-parse','--abbrev-ref','HEAD')} | remote {remote or 'none'} | head {head} | uncommitted files {len(st.splitlines()) if st else 0}")
         for n in ("AGENTS.md", "CLAUDE.md"):
             f = os.path.join(wt, n); print(f"{n}: {'exists, ' + str(os.path.getsize(f)) + ' bytes' if os.path.exists(f) else 'missing'}")
     first = q(f"select coalesce(json_extract(payload_json,'$.text'),'') from {MS} where thread_id=? and role='user' order by created_at limit 1", (tid,))
@@ -239,7 +307,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
 def projects():  # T3 projects with folder, thread count and last activity; also guesses the common projects folder
     rows = q(f"""select title, workspace_root, n, nullif(mx,'') from (
      select p.title, p.workspace_root, count(t.thread_id) n, max({ACT}) mx from projection_projects p
-     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null where p.deleted_at is null group by p.project_id
+     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null {ACT_JOIN} where p.deleted_at is null group by p.project_id
     ) order by 4 desc""")
     print(f"{len(rows)} T3 project(s)")
     for title, root, n, last in rows: print(f"- {title} | {tilde(root or '-')} | {n} thread(s) | last {loc(last) if last else '-'}")
@@ -256,7 +324,11 @@ SENSITIVE_NAME = r"token|secret|credential|passw|keychain|private[-_.]?key|id_(?
 _SENSITIVE = re.compile(SENSITIVE_NAME, re.I)
 _CAMEL_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
+_NAME_NEEDLES = ("token", "secret", "credential", "passw", "keychain", "private", "id_", ".env", ".pem", ".p12", ".pfx", ".key", ".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".pypirc", "auth")
 def secret_name(n):
+    if not any(c.isupper() for c in n):
+        low = n.lower() # no uppercase: the camel splits below are no-ops, and every SENSITIVE_NAME alternative needs one of these substrings, so a name with none of them cannot match (measured: the regex was ~70% of a 20k-entry dir scan; names with uppercase, e.g. idRsa, always take the full path)
+        if not any(w in low for w in _NAME_NEEDLES): return False
     if not n.islower():
         n = _CAMEL_2.sub(r"\1_\2", _CAMEL_1.sub(r"\1_\2", n))
     return bool(_SENSITIVE.search(n))
@@ -322,23 +394,22 @@ def _dir_size(root, workers=4):
     for d in subdirs: q_dirs.put(d)
     lock = threading.Lock(); in_flight = [len(subdirs)]; totals = [tot]
     def worker():
-        my_tot = 0
         while True:
             cur = q_dirs.get()
             if cur is None: break
-            local, more = scan_dir(cur)
-            my_tot += local
+            try: local, more = scan_dir(cur)
+            except Exception: local, more = 0, [] # a scandir error must never strand the in_flight count (the join below would hang health forever)
             with lock:
+                totals[0] += local
                 for d in more:
                     in_flight[0] += 1
                     q_dirs.put(d)
                 in_flight[0] -= 1
                 if in_flight[0] == 0:
                     for _ in range(workers): q_dirs.put(None)
-        with lock: totals[0] += my_tot
     threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
     for t in threads: t.start()
-    for t in threads: t.join()
+    for t in threads: t.join(timeout=60) # a hung network FS reports a partial size instead of hanging health
     return totals[0]
 
 def _bind_host(tok, port):
@@ -378,9 +449,10 @@ def health():
         else:
             alive = bool(sh(["ps", "-p", str(pid), "-o", "pid="]).strip())
     listen = False
-    if port:
-        for probe in (("127.0.0.1", int(port)), *( (("::1", int(port)),) if host in ("::1", "[::1]", "::") else () )):
-            try: socket.create_connection(probe, 1).close(); listen = True; break
+    if port: # the host's own family first (a dropped SYN to a dead port here costs the full timeout per probe: measured 1.0s each, 2.4s for a dead ::1 health overall); loopback connects succeed in ~15ms, so 0.3s is ample
+        probes = (("::1", int(port)), ("127.0.0.1", int(port))) if host in ("::1", "[::1]", "::") else (("127.0.0.1", int(port)),)
+        for probe in probes:
+            try: socket.create_connection(probe, 0.3).close(); listen = True; break
             except Exception: pass
     binds = set()
     if port and (listen or alive):

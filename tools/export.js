@@ -43,8 +43,8 @@ const CONC=8;let nextIdx=0;
 const worker=async()=>{for(;;){const idx=nextIdx++;if(idx>=ts.length)return;const t=ts[idx];
  let p;try{p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection}catch(e){if(/^(TOKEN_REJECTED|T3_NOT_REACHABLE)/.test(e.message))throw e;out.threads[idx]={title:red(t.title),project:projMap.get(t.projectId),status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,error:red(e.message)};continue}
  const items=p.turnItems;
- const files=new Map();for(const i of items)if(i.type==="file_change"){const fn=red(i.fileName);files.set(fn,(files.get(fn)||0)+1)}
- for(const c of p.checkpoints||[])for(const f of c.files||[])files.set(red(f.path||f),1);
+ const files=new Map();for(const i of items)if(i.type==="file_change"){const fn=red(i.fileName);if(fn)files.set(fn,(files.get(fn)||0)+1)}
+ for(const c of p.checkpoints||[])for(const f of c.files||[]){const fn=red(f&&f.path||f);if(fn&&fn!=="[object Object]"&&!files.has(fn))files.set(fn,1)} // checkpoint-only files get 1; never overwrite a real edit count
  const msgItems=items.filter(i=>(i.type==="user_message"||i.type==="assistant_message")&&i.text);
  const fmt=i=>({role:i.type==="user_message"?"user":"assistant",at:i.createdAt||i.startedAt,text:cut(i.text,i.type==="user_message"?700:900)});
  const conversation=msgItems.length<=8?msgItems.map(fmt):[...msgItems.slice(0,4).map(fmt),{role:"gap",text:`… ${msgItems.length-8} more messages …`},...msgItems.slice(-4).map(fmt)];
