@@ -69,6 +69,13 @@ def build(version):
         if len(parts) < 3 or parts[1].startswith(".") or parts[-1].startswith(".") or "__pycache__" in parts:
             continue
         files.append(entry(rel, "/".join(parts[1:]), "skill"))
+    seen_paths, seen_dests = set(), set()
+    for f in files:
+        if f["path"] in seen_paths: raise SystemExit(f"BAD_MANIFEST: duplicate path {f['path']}")
+        if f["dest"] in seen_dests: raise SystemExit(f"BAD_MANIFEST: duplicate dest {f['dest']}")
+        seen_paths.add(f["path"]); seen_dests.add(f["dest"])
+    for p, d, targets, _why in TOOLS:
+        if not targets or not set(targets) <= set(ALL): raise SystemExit(f"BAD_MANIFEST: tool {p} has no/unknown targets {targets}")
     return {"name": "t3-tots", "version": version, "repo": f"https://github.com/{REPO}",
             "raw_base": f"https://raw.githubusercontent.com/{REPO}/{version}/",
             "requires": {"python": ">=3.8", "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"},

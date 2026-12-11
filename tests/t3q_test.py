@@ -43,6 +43,33 @@ class T3qTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.dir = tmp.name
 
+    def test_indexed_and_unindexed_reports_agree(self):
+        make_db(self.dir, legacy_approvals=True, extra_threads=True)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("insert into orchestration_v2_projection_runs values ('later', 't-queued', 2, 'completed', ?, ?, '{}')", (iso(1), iso(0.5)))
+            db.execute("insert into orchestration_v2_projection_messages values ('t-queued', 'assistant', ?, ?)",
+                       (iso(0.5), json.dumps({"text": "Use the revised plan?"})))
+            db.executemany("insert into projection_pending_approvals values ('t-ask', ?)", [("pending",), ("pending",), ("closed",)])
+            db.commit()
+        finally:
+            db.close()
+        commands = ("overview", "waiting")
+        before = [run(self.dir, cmd, rc=True) for cmd in commands]
+        for out, status in before:
+            self.assertEqual(status, 0, out)
+            self.assertIn("Asks a question", out)
+        self.assertIn("Use the revised plan?", before[1][0])
+        self.assertIn("2 pending approval(s)", before[1][0])
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            for table in ("messages", "runs", "runtime_requests"):
+                db.execute(f"create index by_thread_{table} on orchestration_v2_projection_{table}(thread_id)")
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual(before, [run(self.dir, cmd, rc=True) for cmd in commands])
+
     def test_waiting_works_without_the_old_approvals_table(self):
         make_db(self.dir)
         out = run(self.dir, "waiting")

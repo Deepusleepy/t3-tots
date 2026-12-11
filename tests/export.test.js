@@ -11,6 +11,7 @@ test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS
   const projects = [["p-foo", "Foo", "/w/foo"], ["p-foobar", "FooBar", "/w/foobar"], ["p-d1", "Dup", "/w/d1"], ["p-d2", "dup", "/w/d2"], ["p-s", "accessToken=surveyDummyValue key " + "sk-" + "ant-abcdefghijklmnopqrstuvwxyz0123", "/w/s"]]
     .map(([id, title, workspaceRoot]) => ({ id, title, workspaceRoot: path.resolve(workspaceRoot) }));
   const threads = projects.map((p) => ({ id: "t-" + p.id, projectId: p.id, title: "work on " + p.title, updatedAt: now, createdAt: now, status: "idle" }));
+  threads[0].pendingRuntimeRequest = { id: "req-survey-1" };
   for (const id of ["mcp-recorded", "mcp-unrecorded"]) threads.push({ id, projectId: "p-foo", title: id, updatedAt: now, createdAt: now, status: "idle", creationSource: "mcp" });
   fs.writeFileSync(path.join(tmp, "started-here.json"), JSON.stringify({ "mcp-recorded": now }));
   const srv = http.createServer((req, res) => {
@@ -39,6 +40,7 @@ test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS
       r = await run("export.js", ...bad); assert.equal(r.code, 1, bad.join(" ")); assert.match(r.err, /USAGE/, bad.join(" "));
     }
     r = await run("survey.js"); assert.equal(r.code, 0, r.err); assert.doesNotMatch(r.out, /surveyDummyValue/); assert.match(r.out, /^threads 7 user-made 6 /, "survey counts the recorded MCP thread, not the unrecorded one"); assert.ok(!r.out.includes("sk-ant-"), "survey redacts titles and project names"); assert.match(r.out, /\[redacted\]/);
+    assert.match(r.out, /waiting \(pending request \/ actionable plan \/ error\)\n- Foo \| work on Foo \| request /, "survey's waiting section lists the pending thread with its redacted title");
   } finally { srv.closeAllConnections?.(); srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

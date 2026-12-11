@@ -50,6 +50,13 @@ def main(src, out):
     with open(src, encoding="utf-8") as f:
         plan = json.load(f)
     drives = plan.get("drives", [])
+    entries = drives + plan["items"]
+    if any(not entry.get("machine") for entry in entries):
+        machine = plan.get("machine")
+        if not machine or any(entry.get("machine") and entry["machine"] != machine for entry in entries):
+            raise ValueError("Specify the machine for every drive and item in a multi-computer plan")
+        for entry in entries:
+            if not entry.get("machine"): entry["machine"] = machine
     ids = set()
     for it in plan["items"]:
         it["id"] = re.sub(r"[\s|]+", "-", str(it["id"]).strip())
@@ -60,10 +67,11 @@ def main(src, out):
         it["drive"] = guess_drive(it, drives)
     for d in drives:
         d["reclaimable_bytes"] = sum(i["size_bytes"] for i in plan["items"]
-            if i["drive"] == d["name"] and i.get("machine") == d.get("machine", i.get("machine"))
+            if i["drive"] == d["name"] and i["machine"] == d["machine"]
             and i["risk"] != "keep" and i.get("status") != "done")
     data = json.dumps(plan).replace("<", "\\u003c").replace(">", "\\u003e")
-    page = TEMPLATE.replace("__DATA__", data).replace("__TITLE__", html.escape(plan.get("title", "Cleanup plan")))
+    title = html.escape(plan.get("title", "Cleanup plan"))
+    page = re.sub(r"__DATA__|__TITLE__", lambda m: data if m.group() == "__DATA__" else title, TEMPLATE)
     with open(out, "w", encoding="utf-8") as f:
         f.write(page)
     print("wrote", out, len(plan["items"]), "items")

@@ -35,6 +35,8 @@ function log(...a) {
   } catch {}
 }
 const die = (code, msg) => { if (TOLOG) log(`${code}: ${msg}`); console.error(`${code}: ${msg}`); process.exit(1); };
+if (["install", "uninstall", "status"].includes(cmd) && process.env.T3LISTEN_LABEL && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(process.env.T3LISTEN_LABEL))
+  die("BAD_LABEL", `T3LISTEN_LABEL ${JSON.stringify(process.env.T3LISTEN_LABEL)} is not a plain label (letters, digits, dot, dash, underscore; max 64 chars)`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return d; } };
 function makeJsonCache() {
@@ -210,11 +212,28 @@ async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Nam
   return { url, headers };
 }
 function saveConf(c) { const tmp = `${CONF}.${process.pid}.part`; fs.writeFileSync(tmp, JSON.stringify(c, null, 1) + "\n", { mode: 0o600 }); fs.renameSync(tmp, CONF); lockDown(CONF); }
+async function editConfig(edit) {
+  const lock = CONF + ".lock", deadline = Date.now() + 5000;
+  for (;;) {
+    try { fs.mkdirSync(lock, { mode: 0o700 }); break; }
+    catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) die("CONFIG_BUSY", "Another command is editing listen.json. If no editor is running, check for a leftover listen.json.lock directory.");
+      await sleep(40);
+    }
+  }
+  const release = () => fs.rmdirSync(lock);
+  process.once("exit", release);
+  try { edit(); }
+  finally { process.off("exit", release); release(); }
+}
 async function setup() {
   const { url, headers } = await readHook("T3 Tots listener setup");
-  const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
-  saveConf(c);
-  console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  return editConfig(() => {
+    const old = readJSON(CONF, {}), c = { ...old, url, headers, machine: optv("--machine") || old.machine || os.hostname().replace(/\.local$/, ""), approvals: old.approvals === true, skipStaleMinutes: old.skipStaleMinutes ?? 1440 };
+    saveConf(c);
+    console.log(`saved listen.json (url set, ${Object.keys(headers).length} header(s), machine "${c.machine}", approvals ${c.approvals ? "on" : "off"}). Test it with: node "${path.join(DIR, "t3listen")}" test`);
+  });
 }
 
 // ---------- T3 connection (same discovery as t3ctl) ----------
@@ -571,7 +590,7 @@ class Bot {
     if (perishable(copy) && Object.keys(this.st.pending).length >= MAX_BOT_PENDING) return this.combine(copy, "too many kept for this bot");
     this.st.pending[copy.eventId] = { e: copy, rounds: 0, since: Date.now() }; if (save) saveState();
     this.inFlight.add(copy.eventId);
-    this.chain = this.chain.then(() => this.deliver(copy)).catch((err) => log("error:", err.message)).finally(() => this.inFlight.delete(copy.eventId));
+    this.deliver(copy).catch((err) => log("error:", err.message)).finally(() => this.inFlight.delete(copy.eventId));
   }
   keep(item) { // undelivered: kept for the retry rounds and across a restart
     if (this.main) return retryLater(item);
@@ -600,7 +619,12 @@ class Bot {
       this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
     }
   }
-  async deliver(e) { // one stamped event -> true when nothing is left to keep for this bot
+  deliver(e) {
+    const result = this.chain.then(() => this.deliverNext(e));
+    this.chain = result.catch(() => {});
+    return result;
+  }
+  async deliverNext(e) { // one stamped event -> true when nothing is left to keep for this bot
     let timeouts = 0;
     if (this.gone) return true; // removed from listen.json while this waited its turn
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
@@ -915,7 +939,9 @@ function wsRpc(ep, tag, payload) {
     ws.onmessage = (ev) => {
       let ms; try { ms = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); }
       if (!Array.isArray(ms)) ms = [ms];
-      for (const m of ms) { if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+      for (const m of ms) {
+        if (!m || typeof m !== "object") continue;
+        if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
         if (m._tag === "Exit" && m.requestId === "1") { return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify((m.exit && m.exit.cause) || m.exit || m).slice(0, 300))); }
         if (m._tag === "Defect") return done(reject, new Error("defect")); } };
     ws.onerror = (e) => done(reject, new Error(`ws error ${e.message || ""}`));
@@ -1074,13 +1100,27 @@ function connect(ep) {
     const gen = ++liveGen;
     let first = true, last = Date.now(), busy = Promise.resolve(), closed = false, settled = false, graceTimer = null;
     const id = String(Date.now());
-    const work = (fn) => { busy = busy.then(fn).catch((err) => log("error:", err.message)); };
+    const pending = new Map();
+    const drain = () => Promise.all([busy, ...pending.values()]);
+    const work = (v) => {
+      const key = v?.kind === "thread.updated" ? v.thread?.id : v?.kind === "thread.removed" ? v.threadId : null;
+      const run = () => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen });
+      const report = (err) => log("error:", err.message);
+      if (!key || (!pending.has(key) && pending.size >= 6)) {
+        busy = drain().then(run).catch(report);
+        pending.clear();
+        return;
+      }
+      const next = (pending.get(key) || busy).then(run).catch(report);
+      pending.set(key, next);
+      next.then(() => { if (pending.get(key) === next) pending.delete(key); });
+    };
     const finish = (result) => {
       if (settled) return;
       settled = true; closed = true; listening = false;
       if (liveGen === gen) liveGen++;
       clearInterval(hb); clearTimeout(graceTimer);
-      busy.then(() => resolve(result));
+      drain().then(() => resolve(result));
     };
     const hb = setInterval(() => {
       if (Date.now() - last <= SILENT_MS) { try { ws.send(JSON.stringify({ _tag: "Ping" })); } catch {} return; }
@@ -1097,11 +1137,12 @@ function connect(ep) {
       if (closed) return;
       last = heardAt = Date.now(); let msgs; try { msgs = JSON.parse(ev.data); } catch { return; } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
+        if (!m || typeof m !== "object") continue;
         if (m._tag === "Ping") { ws.send(JSON.stringify({ _tag: "Pong" })); continue; }
         if (m._tag === "Exit" || m._tag === "Defect") { log("T3 ended the stream:", clean(JSON.stringify(m.exit || m)).slice(0, 300)); ws.close(); continue; }
         if (m._tag !== "Chunk") continue;
         ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
-        for (const v of m.values || []) work(() => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen }));
+        for (const v of m.values || []) work(v);
       }
     };
     ws.onerror = () => {};
@@ -1264,7 +1305,14 @@ async function run() {
 }
 
 // ---------- login autostart ----------
-const sh = (c, a, o = {}) => cp.execFileSync(c, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...o });
+function sh(c, a, o = {}) {
+  const timeout = c === "powershell.exe" ? 60000 : 15000;
+  try { return cp.execFileSync(c, a, { encoding: "utf8", timeout, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...o }); }
+  catch (err) {
+    if (c === "powershell.exe" && err.code === "ETIMEDOUT") die("SERVICE_TIMEOUT", `${c} timed out during listener ${cmd}. Check listener status before retrying.`);
+    throw err;
+  }
+}
 const tryRun = (c, a) => { try { return { ok: true, out: sh(c, a) }; } catch (e) { return { ok: false, out: String(e.stdout || "") + String(e.stderr || e.message) }; } };
 const SELF = path.join(DIR, "t3listen"), extra = argv.filter((a) => a === "--approvals" || a === "--allow-remote");
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1287,8 +1335,13 @@ function pidIsListener(pid, platform = process.platform, exec = askOs, alive = (
   if (!r.ok) return alive(pid); // the OS couldn't be asked (no ps, PowerShell blocked): fall back to "is that pid alive", as before
   return /\bnode[\w.@-]*["']?\s.*t3listen["']?\s*(?:$|["']?(?:run\b|--))/i.test(r.out.trim()); // node running "t3listen", "t3listen run" or "t3listen --log": not an editor, and not a one-off command such as status
 }
-function winProcs() { // node processes running THIS t3listen (never touches other node processes)
-  try { return ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ${psq("*" + SELF + "*")} -and $_.CommandLine -like '* run*' } | ForEach-Object { $_.ProcessId }`).split(/\s+/).filter(Boolean).map(Number); } catch { return []; }
+function stopWinListeners() { // node processes running THIS t3listen (never touches other node processes)
+  const procs = ps(`Get-CimInstance Win32_Process -ErrorAction Stop -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ${psq("*" + SELF + "*")} -and $_.CommandLine -like '* run*' } | ForEach-Object { $_.ProcessId }`).split(/\s+/).filter(Boolean).map(Number);
+  for (const pid of procs) {
+    try { process.kill(pid); }
+    catch (err) { if (err.code !== "ESRCH") throw err; }
+  }
+  return procs;
 }
 // systemd unit values: ExecStart and Environment are double-quoted with \\ and \" escaped; % is doubled (specifiers) everywhere and $ in
 // ExecStart (variable expansion). WorkingDirectory takes no quotes, so only % is escaped there. A newline can't be written safely: refuse.
@@ -1321,14 +1374,14 @@ function install() {
   const node = stableNode(process.execPath), args = installArgs();
   if (process.platform === "darwin") {
     const env = Object.entries(autostartEnv()).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join("");
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${LABEL}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(LABEL)}</string>\n<key>ProgramArguments</key><array>${[node, ...args].map((a) => `<string>${xml(a)}</string>`).join("")}</array>\n<key>WorkingDirectory</key><string>${xml(DIR)}</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>30</integer>\n<key>ProcessType</key><string>Background</string>\n<key>StandardErrorPath</key><string>${xml(path.join(DIR, "listen.err.log"))}</string>\n${env ? `<key>EnvironmentVariables</key><dict>${env}</dict>\n` : ""}</dict></plist>\n`;
     fs.mkdirSync(path.dirname(plistPath()), { recursive: true }); fs.writeFileSync(plistPath(), plist);
     const dom = `gui/${process.getuid()}`; tryRun("launchctl", ["bootout", `${dom}/${LABEL}`]);
     let r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); if (!r.ok) { cp.spawnSync("sleep", ["1"]); r = tryRun("launchctl", ["bootstrap", dom, plistPath()]); }
     if (!r.ok) die("INSTALL_FAILED", r.out.trim());
     installedLine(`installed: LaunchAgent ${plistPath()} (starts at login, restarts if it crashes; log ${LOG})`);
   } else if (process.platform === "win32") {
-    for (const p of winProcs()) try { process.kill(p); } catch {}
+    stopWinListeners();
     const action = `New-ScheduledTaskAction -Execute ${psq(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "conhost.exe"))} -Argument ${psq(["--headless", node, ...args].map((a) => `"${a}"`).join(" "))} -WorkingDirectory ${psq(DIR)}`;
     const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
       `$ErrorActionPreference='Stop'; $a=${action}; $t=New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"; $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew; $p=New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName ${psq(TASK)} -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName ${psq(TASK)}`]);
@@ -1347,7 +1400,7 @@ function uninstall() {
   if (process.platform === "darwin") { tryRun("launchctl", ["bootout", `gui/${process.getuid()}/${LABEL}`]); const had = fs.existsSync(plistPath()); if (had) fs.unlinkSync(plistPath()); console.log(had ? `removed LaunchAgent ${LABEL}` : "not installed"); }
   else if (process.platform === "win32") {
     const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `if (Get-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName ${psq(TASK)}; Unregister-ScheduledTask -TaskName ${psq(TASK)} -Confirm:$false; 'task' }`]);
-    const lnk = fs.existsSync(startupLnk()); if (lnk) fs.unlinkSync(startupLnk()); const procs = winProcs(); for (const p of procs) try { process.kill(p); } catch {}
+    const lnk = fs.existsSync(startupLnk()); if (lnk) fs.unlinkSync(startupLnk()); const procs = stopWinListeners();
     console.log(r.out.includes("task") || lnk ? `removed ${r.out.includes("task") ? `task "${TASK}"` : ""}${lnk ? " startup shortcut" : ""}${procs.length ? `, stopped ${procs.length} listener process(es)` : ""}` : `not installed${procs.length ? `; stopped ${procs.length} listener process(es)` : ""}`);
   } else { tryRun("systemctl", ["--user", "disable", "--now", unitName()]); const had = fs.existsSync(unitPath()); if (had) fs.unlinkSync(unitPath()); tryRun("systemctl", ["--user", "daemon-reload"]); console.log(had ? `removed ${unitName()}` : "not installed"); }
   try { fs.unlinkSync(PID); } catch {}
@@ -1457,34 +1510,51 @@ function saveBots(c) { try { compileRouting(c); } catch (err) { die("BAD_LISTEN_
 const confOrDie = () => { const c = readJSON(CONF, null); if (!c) die("NO_LISTEN_CONFIG", `run setup first: node "${path.join(DIR, "t3listen")}" setup`); return c; };
 async function botsCmd() { console.log(botLines(confOrDie()).join("\n")); }
 async function botCmd() {
-  const sub = argv[1], name = argv[2], c = confOrDie(); c.bots = c.bots || {};
+  const sub = argv[1], name = argv[2];
   if (!["add", "remove"].includes(sub) || !name) die("USAGE", "t3listen bot add <name> [--project p]... [--events a,b] [--threads tots|others] | bot remove <name>");
-  if (sub === "remove") { if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; return saveBots(c); }
+  if (sub === "remove") return editConfig(() => {
+    const c = confOrDie();
+    if (!c.bots?.[name]) die("NOT_FOUND", 'no bot called "' + clean(name) + '"');
+    delete c.bots[name];
+    saveBots(c);
+  });
   if (!BOT_NAME.test(name) || name.toLowerCase() === "main") die("USAGE", `"${clean(name)}" is not a usable bot name (letters, digits, - and _; "main" is the main bot)`);
-  const rule = await ruleFromArgs(), had = c.bots[name], ruled = Object.keys(rule).length > 0;
-  if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
-  if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+  const rule = await ruleFromArgs(), ruled = Object.keys(rule).length > 0;
+  const validate = (had) => {
+    if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
+    if (!had && !ruled && !flag("--everything")) die("USAGE", `say what "${name}" gets: --project <p>, --events ${EVENT_GROUPS.join(",")} and/or --threads tots|others (or --everything for a second copy of every event)`);
+  };
+  validate(confOrDie().bots?.[name]);
   const hook = await readHook(`T3 Tots bot "${name}"`);
-  c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
-  saveBots(c);
+  return editConfig(() => {
+    const c = confOrDie();
+    c.bots ||= {};
+    const had = c.bots[name];
+    validate(had);
+    c.bots[name] = { ...hook, only: ruled ? [rule] : (had && had.only) || [], skip: (had && had.skip) || [] };
+    saveBots(c);
+  });
 }
 async function subscribeCmd(un) {
-  const name = argv[1], c = confOrDie(), rule = await ruleFromArgs();
+  const name = argv[1], rule = await ruleFromArgs();
   if (!name || !Object.keys(rule).length) die("USAGE", `t3listen ${un ? "unsubscribe" : "subscribe"} <bot|main> [--project p]... [--events ${EVENT_GROUPS.join(",")}] [--threads tots|others]`);
-  const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
-  const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
-  if (un) {
-    const i = only.findIndex(same);
-    if (i < 0) { if (!skip.some(same)) skip.push(rule); }
-    else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
-    else only.splice(i, 1);
-  } else {
-    const i = skip.findIndex(same);
-    if (i >= 0) skip.splice(i, 1);
-    else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
-    else if (!only.some(same)) only.push(rule);
-  }
-  saveBots(c);
+  return editConfig(() => {
+    const c = confOrDie();
+    const b = name === "main" ? (c.main = c.main || {}) : (c.bots || {})[name]; if (!b) die("NOT_FOUND", `no bot called "${clean(name)}"`);
+    const only = (b.only = [].concat(b.only || [])), skip = (b.skip = [].concat(b.skip || [])), same = (r) => ruleKey(r) === ruleKey(rule);
+    if (un) {
+      const i = only.findIndex(same);
+      if (i < 0) { if (!skip.some(same)) skip.push(rule); }
+      else if (only.length === 1 && name !== "main") die("LAST_SUBSCRIPTION", `that is all "${name}" gets; without it the bot would get everything. Remove the bot instead: t3listen bot remove ${name}`);
+      else only.splice(i, 1);
+    } else {
+      const i = skip.findIndex(same);
+      if (i >= 0) skip.splice(i, 1);
+      else if (!only.length) die("ALREADY_SUBSCRIBED", skip.length ? `"${name}" has no unsubscribe that matches exactly. It leaves out: ${skip.map(ruleText).join("; ")}. Repeat one of those with the same --project, --events and --threads to undo it` : `"${name}" already gets everything`);
+      else if (!only.some(same)) only.push(rule);
+    }
+    saveBots(c);
+  });
 }
 async function test() {
   C = loadConfig(); const bot = optv("--bot"), hook = bot && bot !== "main" ? C.routing.bots[bot] : C;

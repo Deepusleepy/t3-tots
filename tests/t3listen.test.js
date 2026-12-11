@@ -405,7 +405,7 @@ test("redaction: export.js, survey.js and t3listen share thread-match's redactor
   }
 });
 
-test("preview-finish: a thread only in T3's archived list is found by its title", async () => {
+test("preview-finish: a null frame before an archived thread reply does not hide the result", async () => {
   const fs = require("fs"), os = require("os"), http = require("http"), crypto = require("crypto"), { execFile } = require("child_process");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-archived-"));
   fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
@@ -429,7 +429,7 @@ test("preview-finish: a thread only in T3's archived list is found by its title"
       const mask = d.subarray(off, off + 4), m = JSON.parse(Buffer.from(d.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]).toString("utf8"));
       asked.push(m.tag);
       const value = m.tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 1, snapshotSequence: 1, projects: [], threads: [archived] } : {};
-      const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value } }));
+      const out = Buffer.from(JSON.stringify([null, { _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value } }]));
       sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
     });
     sock.on("error", () => {});
@@ -1588,6 +1588,97 @@ test("timeouts: a finish goes into the summary after 3, a question or failure is
   for (const event of ["thread.finished", "thread.cancelled"]) assert.deepEqual([1, 2, 3, 4].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "combine", "combine"], event);
   for (const event of ["request.opened", "request.resolved", "thread.failed", "thread.failed.batch"]) assert.deepEqual([1, 2, 3, 9].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "slow", "slow"], event);
 });
+test("live: a held question keeps its deletion in order while five other threads proceed", async () => {
+  const f = await fakeT3.startFake();
+  const held = Promise.withResolvers();
+  try {
+    f.setThread(askT(false), askProjection(false));
+    const others = ["B", "C", "D", "E", "F", "G"];
+    for (const id of others) f.setThread(busy(id, id), { runs: [{ id, status: "running", startedAt: now() }], turnItems: [] });
+    f.start();
+    await f.waitFor(() => /watching 7 threads/.test(f.out), 8000, "snapshot");
+    const reads = f.reads("Q");
+    f.setReadDelay(id => id === "Q" ? held.promise : 0);
+    f.update(askT(true), askProjection(true));
+    await f.waitFor(() => f.reads("Q") > reads, 8000, "question read");
+    const lastReads = f.reads("G");
+    f.push([{ kind: "thread.removed", threadId: "Q" }, ...others.map(id => {
+      f.setThread(failedT(id, id), { runs: [failRun(id)], turnItems: [errItem(id, "boom " + id)] });
+      return { kind: "thread.updated", thread: f.threads.get(id) };
+    })]);
+    await f.waitFor(() => f.posts.length >= 5, 8000, "other threads while question waits");
+    assert.deepEqual(f.posts.map(e => e.threadId).sort(), others.slice(0, 5));
+    assert.equal(f.reads("G"), lastReads);
+    held.resolve();
+    await f.waitFor(() => f.posts.length >= 8, 8000, "question, deletion and seventh thread");
+    assert.deepEqual(f.posts.slice(5).map(e => [e.threadId, e.event]), [
+      ["Q", "request.opened"], ["Q", "request.resolved"], ["G", "thread.failed"],
+    ]);
+    assert.equal(f.posts[6].status, "deleted");
+  } finally { held.resolve(); await f.close(); }
+});
+
+test("Windows listener setup stops on timeouts and uses Startup only on a failed task registration", async () => {
+  const fs = require("node:fs"), { execFile } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3listen-windows-"));
+  try {
+    copyTools(dir);
+    fs.writeFileSync(path.join(dir, "listen.json"), "{}");
+    const stub = path.join(dir, "windows.cjs");
+    fs.writeFileSync(stub, `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      process.kill = () => { throw new Error("Cannot stop listener"); };
+      require("node:child_process").execFileSync = (file, args, options) => {
+        if (file !== "powershell.exe") throw new Error("unexpected executable " + file);
+        const script = args.at(-1);
+        const step = script.includes("Register-ScheduledTask") ? "register" :
+          script.includes("ConvertTo-Json") ? "status" : script.includes("Get-CimInstance") ? "lookup" : "shortcut";
+        console.log("called", step);
+        if (step === process.env.FAIL_AT || options.timeout < 16000) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+        if (step === "lookup" && process.env.FAIL_AT === "inspect") throw new Error("Lookup failed");
+        if (step === "lookup" && process.env.FAIL_AT === "stop") return "1234";
+        if (step === "register" && process.env.FAIL_AT === "denied") throw new Error("Access denied");
+        return "";
+      };
+    `);
+    const run = (step) => new Promise(resolve => execFile(process.execPath,
+      ["--require", stub, path.join(dir, "t3listen"), step === "status" ? "status" : "install"],
+      { timeout: 10000, windowsHide: true, env: { ...process.env, FAIL_AT: step, APPDATA: dir, T3_HOME: dir } },
+      (err, stdout, stderr) => resolve({ status: err ? err.code : 0, stdout, stderr })));
+    for (const step of ["lookup", "register", "status"]) {
+      const r = await run(step);
+      assert.match(r.stdout, new RegExp("called " + step), r.stderr);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(r.stderr, /TIMEOUT/);
+      assert.doesNotMatch(r.stdout, /called shortcut|installed:|not installed/);
+      if (step === "lookup") assert.doesNotMatch(r.stdout, /called register/);
+    }
+    for (const step of ["inspect", "stop"]) {
+      const r = await run(step);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(r.stderr, /Lookup failed|Cannot stop listener/);
+      assert.doesNotMatch(r.stdout, /called register|called shortcut/);
+    }
+    const fallback = await run("denied");
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.match(fallback.stdout, /installed: Startup shortcut/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("install with an invalid T3LISTEN_LABEL fails BAD_LABEL before writing anything", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-label-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  try {
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), "install"],
+      { env: { ...process.env, T3LISTEN_LABEL: "invalid label", HOME: tmp, APPDATA: tmp } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /BAD_LABEL/, r.out);
+    assert.equal(fs.readdirSync(tmp).sort().join(","), "t3listen,thread-match.js", "nothing was created outside the tools copy");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("request context masks credentials without hiding the question on the next line", () => {
   for (const header of ["Authorization: Bot sample-value", 'password="sample-value']) {
     const p = askProjection(true);

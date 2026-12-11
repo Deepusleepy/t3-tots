@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/cleanup/scan.py --dupes: duplicates are found, and secret, key, .env, .ssh and token files are never opened or hashed."""
-import builtins, importlib.util, io, json, ntpath, os, pathlib, posixpath, runpy, shutil, sys, tempfile, unittest, contextlib
+import builtins, importlib.util, io, json, ntpath, os, pathlib, posixpath, runpy, shutil, subprocess, sys, tempfile, unittest, contextlib
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -142,6 +142,29 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(len(res["stale_artifacts"]), 1, res["stale_artifacts"])
         self.assertEqual(pathlib.Path(res["stale_artifacts"][0]["path"]), nm)
 
+    def test_cleanup_inherits_one_machine_but_rejects_ambiguous_drives(self):
+        report = ROOT / "tools" / "cleanup" / "make_report.py"
+        with tempfile.TemporaryDirectory() as folder:
+            src, dst = pathlib.Path(folder) / "plan.json", pathlib.Path(folder) / "report.html"
+            item = {"id": "a", "name": "Cache", "path": "C:/cache", "machine": "one", "size_bytes": 4096, "risk": "safe"}
+            plan = {"machine": "one", "drives": [{"name": "C:"}], "items": [item]}
+            for flags in ([], ["-O"]):
+                with self.subTest(flags=flags):
+                    def render(items):
+                        src.write_text(json.dumps({**plan, "items": items}), encoding="utf-8")
+                        return subprocess.run([sys.executable, *flags, str(report), str(src), str(dst)],
+                                              capture_output=True, text=True, timeout=10)
+                    result = render([item])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    data = json.loads(dst.read_text(encoding="utf-8").split("const P=")[1].split(";const RISK")[0])
+                    self.assertEqual(data["drives"][0]["machine"], "one")
+                    self.assertEqual(data["drives"][0]["reclaimable_bytes"], 4096)
+                    dst.unlink()
+                    result = render([item, {**item, "id": "b", "machine": "two"}])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("machine", result.stderr)
+                    self.assertFalse(dst.exists())
+
     def test_make_report_and_report_escape_and_drive_matching(self):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3rep-"))
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -154,11 +177,12 @@ class OtherUsers(unittest.TestCase):
         plan_p.write_text(json.dumps({
             "title": "Plan __DATA__ <tag>", "machine": "m", "date": "2026-12-11",
             "drives": [{"machine": "m", "name": "c:", "total_bytes": 0, "used_bytes": 0}],
-            "items": [{"id": "a 1", "name": "x", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
+            "items": [{"id": "a 1", "name": "x __TITLE__ y", "path": "C:\\tmp\\x", "machine": "m", "size_bytes": 1000, "category": "c", "risk": "safe", "confidence": "50%\"><img src=x onerror=alert(1)>", "what_it_is": "<!--", "where_from": "w", "what_to_know": "k", "command": ""}]
         }), encoding="utf-8")
         mr.main(str(plan_p), str(out_p))
         html_out = out_p.read_text(encoding="utf-8")
         self.assertIn("<title>Plan __DATA__ &lt;tag&gt;</title>", html_out)
+        self.assertIn('"name": "x __TITLE__ y"', html_out.split("const P=")[1].split(";const RISK")[0], "a plan field containing __TITLE__ is not rewritten to the page title")
         self.assertNotIn("<!--", html_out.split("const P=")[1].split(";const RISK")[0])
         # report.py: --tz before positional args, md() bold not crossing <code>, T() escaping, preparing badge
         exp_p = tmp / "exp.json"; rep_p = tmp / "rep.html"
@@ -200,6 +224,7 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(by_name.get("a"), 0.01)
         self.assertEqual(by_name.get("b"), 0.01)
         self.assertEqual(r["tree"]["apparent_gb"], 0.01)
+
 
 
 class PublicSafetyFixtures(unittest.TestCase):

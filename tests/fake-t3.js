@@ -48,7 +48,11 @@ async function startFake(given = {}) {
     if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads: [...threads.values()] }));
     const m = u.match(/^\/api\/orchestration\/threads\/(.+)$/);
     if (m) threadReads.set(m[1], (threadReads.get(m[1]) || 0) + 1);
-    if (m && projections.has(m[1])) return setTimeout(() => res.end(JSON.stringify({ projection: { thread: threads.get(m[1]), ...projections.get(m[1]) } })), readDelay(m[1]));
+    if (m && projections.has(m[1])) {
+      const send = () => res.end(JSON.stringify({ projection: { thread: threads.get(m[1]), ...projections.get(m[1]) } }));
+      const delay = readDelay(m[1]);
+      return typeof delay === "number" ? setTimeout(send, delay) : delay.then(send);
+    }
     res.statusCode = 404; res.end("{}");
   });
   t3.on("upgrade", (req, sock) => {
