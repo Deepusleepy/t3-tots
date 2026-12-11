@@ -87,9 +87,9 @@ function rpc(tag, payload) {
 
 const norm = (s) => String(s).toLowerCase().replace(/\s+/g, " ").trim();
 const normp = (s) => norm(s).replace(/\\/g, "/").replace(/\/+$/, "");
-async function findProject(q) {
+async function findProject(q, s = null) {
   if (q === undefined || q === true || !String(q).trim()) throw new Error("--project <id|path|title> is required");
-  return pickProject((await shell()).projects, String(q));
+  return pickProject((s || await shell()).projects, String(q));
 }
 // id, then folder path, then exact title, then one title containing the words. Several matches: AMBIGUOUS, never a guess
 function pickProject(all, q) {
@@ -187,8 +187,8 @@ function outPath(outDir, root, f) {
   const safe = rel && !path.isAbsolute(rel) && !rel.split(/[\\/]+/).includes("..") ? rel : path.basename(f);
   return path.join(outDir, safe);
 }
-async function changedFiles(t, lastTurn, include = []) {
-  const p = (await thread(t.id)).projection; const proj = (await shell()).projects.find((x) => x.id === t.projectId);
+async function changedFiles(t, lastTurn, include = [], s = null) {
+  const p = (await thread(t.id)).projection; const proj = (s || await shell()).projects.find((x) => x.id === t.projectId);
   const root = t.worktreePath || (proj && proj.workspaceRoot);
   let runs = p.runs.filter((r) => r.startedAt); if (lastTurn) runs = runs.slice(-1); if (!runs.length) return [];
   const runIds = new Set(runs.map((r) => r.id)); const found = new Map();
@@ -197,23 +197,23 @@ async function changedFiles(t, lastTurn, include = []) {
   for (const it of p.turnItems) { if (!runIds.has(it.runId)) continue;
     if (it.type === "file_change") add(it.fileName, "file_change");
     if (it.type === "command_execution" || it.type === "assistant_message") for (const m of String(it.input || it.text || "").matchAll(/((?:[A-Za-z]:[\\/]|\/)[\w .@+~-]+(?:[\\/][\w .@+~-]+)*\.\w{1,6})/g)) if (root && normp(m[1]).startsWith(normp(root))) add(m[1].trim(), it.type === "assistant_message" ? "mentioned" : "command"); }
-  // non-git projects have no checkpoints: also scan the project for files modified during these runs
   if (root && fs.existsSync(root)) { const from = Math.min(...runs.map((r) => Date.parse(r.startedAt))) - 2000, to = Math.max(...runs.map((r) => Date.parse(r.completedAt || new Date().toISOString()))) + 5000;
     const walk = (d, depth) => { if (depth > 6) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (/^(\.git|node_modules|\.next|dist|build|\.venv|__pycache__)$/.test(e.name)) continue; const f = path.join(d, e.name);
       if (e.isDirectory()) walk(f, depth + 1); else { try { const m = fs.statSync(f).mtimeMs; if (m >= from && m <= to) add(f, "modified-during-run"); } catch {} } } };
     try { walk(root, 0); } catch {} }
+  const rootReal = root ? canonical(root) : null;
   const picked = new Set(include.map((p) => canonical(path.isAbsolute(p) ? p : path.join(root || "", p))));
   return [...found].map(([f, why]) => { let st = null; try { st = fs.lstatSync(f); } catch {}
-    const skip = sensitivePath(f, root) ? "sensitive name" : !insideProject(f, root) ? "outside the project" : st && !st.isFile() ? (st.isSymbolicLink() ? "symlink" : "not a file")
+    const skip = sensitivePath(f, root) ? "sensitive name" : !insideProject(f, root, rootReal) ? "outside the project" : st && !st.isFile() ? (st.isSymbolicLink() ? "symlink" : "not a file")
       : st && st.nlink > 1 && !picked.has(canonical(f)) ? `hard link, so its content may live outside the project; copy it only if the user picks it, with --include '${f}'`
       : why === "modified-during-run" && !picked.has(canonical(f)) ? `changed during the run, but nothing shows this thread made it; copy it only if the user picks it, with --include '${f}'` : "";
     return { path: f, why, exists: !!st, skip, root }; });
 }
 const CASE_FOLDING_FS = process.platform === "win32" || process.platform === "darwin";
 const canonical = (p) => { let r; try { r = fs.realpathSync.native(p); } catch { r = path.resolve(p); } return CASE_FOLDING_FS ? r.toLowerCase() : r; };
-function insideProject(f, root) {
+function insideProject(f, root, rootReal = null) {
   if (!root) return false;
-  const rel = path.relative(canonical(root), canonical(f));
+  const rel = path.relative(rootReal || canonical(root), canonical(f));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 async function thread(id) { return get(`/api/orchestration/threads/${encodeURIComponent(id)}`); }
@@ -226,9 +226,48 @@ function messages(snap) {
   }
   return out;
 }
+const threadIdle = (t) => !!(t && !t.activeRunId && !["running", "starting", "preparing", "queued"].includes(t.status));
+function waitViaWs(id, end) {
+  return new Promise((resolve, reject) => {
+    const rem = end - Date.now();
+    if (rem <= 0) return reject(new Error("timed out waiting for reply"));
+    const ws = new WebSocket(`${BASE.replace("http", "ws")}/ws?orchestrationProtocol=2`, { headers: H });
+    let done = false;
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(to); clearInterval(hb); try { ws.close(); } catch {} fn(v); };
+    const to = setTimeout(() => finish(reject, new Error("timed out waiting for reply")), rem);
+    const hb = setInterval(() => { try { ws.send(JSON.stringify({ _tag: "Ping" })); } catch {} }, 25000);
+    ws.onopen = () => { ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "orchestration.subscribeShell", payload: {}, headers: [] })); };
+    ws.onmessage = (ev) => {
+      let msgs; try { msgs = JSON.parse(ev.data); } catch { return; }
+      if (!Array.isArray(msgs)) msgs = [msgs];
+      for (const m of msgs) {
+        if (m._tag === "Ping") { ws.send(JSON.stringify({ _tag: "Pong" })); continue; }
+        if (m._tag === "Exit" || m._tag === "Defect") return finish(reject, new Error("ws_fallback"));
+        if (m._tag !== "Chunk") continue;
+        ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
+        for (const v of m.values || []) {
+          if (v.kind === "snapshot" && v.snapshot && Array.isArray(v.snapshot.threads)) {
+            const t = v.snapshot.threads.find((x) => x.id === id);
+            if (threadIdle(t)) return finish(resolve, t);
+          } else if (v.kind === "thread.updated" && v.thread && v.thread.id === id && threadIdle(v.thread)) {
+            return finish(resolve, v.thread);
+          }
+        }
+      }
+    };
+    ws.onerror = () => finish(reject, new Error("ws_fallback"));
+    ws.onclose = () => { if (!done) finish(reject, new Error("ws_fallback")); };
+  });
+}
 async function wait(id, sec = 300) {
-  const end = Date.now() + sec * 1000; await new Promise((r) => setTimeout(r, 3000));
-  while (Date.now() < end) { const s = await shell(); const t = s.threads.find((t) => t.id === id); if (t && !t.activeRunId && t.status !== "running" && t.status !== "starting") return t; await new Promise((r) => setTimeout(r, 3000)); }
+  const end = Date.now() + sec * 1000;
+  await new Promise((r) => setTimeout(r, Math.min(1500, Math.max(0, end - Date.now()))));
+  try { return await waitViaWs(id, end); } catch (e) { if (e.message !== "ws_fallback") throw e; }
+  while (Date.now() < end) {
+    const t = ((await shell()).threads || []).find((x) => x.id === id);
+    if (threadIdle(t)) return t;
+    await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(0, end - Date.now()))));
+  }
   throw new Error("timed out waiting for reply");
 }
 function decodeText(b) { // UTF-8 (with or without BOM) or UTF-16 with BOM, as Windows PowerShell 5 writes by default; CRLF -> LF
@@ -315,6 +354,9 @@ function watchDiff(prev, cur, stallMin = 20, now = Date.now()) { // -> [{ kind, 
   if (cur.state === "running" && !cur.stallReported && quietMin >= 2 * stallMin) { add("quiet", `running with no new activity for ${Math.round(quietMin)}m; check t3ctl subtasks and t3ctl read`); cur.stallReported = true; }
   const idleMin = cur.idleSince ? (now - Date.parse(cur.idleSince)) / 6e4 : 0;
   if (!cur.settled && cur.state === "idle" && !cur.stallReported && idleMin >= stallMin && stallHint(cur.reply)) { add("stalled", `idle ${Math.round(idleMin)}m and the last reply says it is waiting on something`); cur.stallReported = true; }
+  if (same && !ev.length && prev && prev.stallReported === cur.stallReported && prev.queued === cur.queued && prev.queueHeld === cur.queueHeld && prev.settled === cur.settled && prev.error === cur.error && prev.resetAt === cur.resetAt && prev.autoResume === cur.autoResume && JSON.stringify(prev.pending) === JSON.stringify(cur.pending)) {
+    cur.checkedAt = prev.checkedAt;
+  }
   return ev;
 }
 function matchOption(q, v) {
@@ -443,13 +485,15 @@ function recordCmd(o) {
 const limitLine = (t, autoResume, now = Date.now()) => { const at = t.usageLimitResetAt, past = at && Date.parse(at) < now;
   return `${t.title}  resets=${at ? localT(at) + (past ? " (passed)" : "") : "?"}  autoResume=${autoResume}  snoozedUntil=${t.snoozedUntil ? localT(t.snoozedUntil) : "-"}  id=${t.id}`; };
 // tzName: a short zone name like IST or PDT; the default locale often only gives GMT+5:30, so try a few English ones first
-const TZ_FMTS = [undefined, "en-IN", "en-GB", "en-AU", "en-US"].map((l) => { try { return new Intl.DateTimeFormat(l, { timeZoneName: "short" }); } catch { return null; } }).filter(Boolean);
-const LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const tzName = (d) => { let fb = "";
+let TZ_FMTS = null, LOCAL_FMT = null;
+const tzName = (d) => {
+  if (!TZ_FMTS) TZ_FMTS = [undefined, "en-IN", "en-GB", "en-AU", "en-US"].map((l) => { try { return new Intl.DateTimeFormat(l, { timeZoneName: "short" }); } catch { return null; } }).filter(Boolean);
+  let fb = "";
   for (const fmt of TZ_FMTS) { try { const n = (fmt.formatToParts(d).find((x) => x.type === "timeZoneName") || {}).value || "";
     if (n && !/^(GMT|UTC)([+-]|$)/.test(n)) return n; fb = fb || n; } catch {} }
   return fb; };
 const localT = (iso) => { if (!iso) return "-"; const d = new Date(iso); if (!Number.isFinite(d.getTime())) return String(iso);
+  if (!LOCAL_FMT) LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   return `${LOCAL_FMT.format(d)} ${tzName(d)}`.trim(); };
 const isSettled = (t) => t.settledOverride === "settled" || (!!t.settledAt && t.settledOverride !== "unsettled");
 // threadLine: one row of `t3ctl threads`; a held queue shows as "queue held", not the last run's status
@@ -461,7 +505,10 @@ async function threadPrs(t) { const th = ((await thread(t.id)).projection || {})
   const seen = new Set(); return list.filter((x) => { const k = `${x.repository}#${x.number}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); }
 function prRef(o, t, link) { const ref = { projectId: (t && t.projectId) || o.projectId, repository: link ? link.repository : String(o.repo || ""), number: link ? link.number : +o.number }; if (link && link.host) ref.host = link.host; return ref; }
 async function printPr(ref) {
-  const sum = await rpc("pullRequests.summary", ref).catch((e) => ({ error: e.message })); const ch = await rpc("pullRequests.checks", ref).catch((e) => ({ error: e.message }));
+  const [sum, ch] = await Promise.all([
+    rpc("pullRequests.summary", ref).catch((e) => ({ error: e.message })),
+    rpc("pullRequests.checks", ref).catch((e) => ({ error: e.message })),
+  ]);
   console.log(`${ref.repository}#${ref.number}  ${sum.error ? "summary error: " + sum.error.slice(0, 200) : `${sum.state || "?"}${sum.isDraft ? " (draft)" : ""}  ${sum.title || ""}${sum.reviewDecision ? "  review=" + sum.reviewDecision : ""}${sum.checksState ? "  checks=" + sum.checksState : ""}${sum.mergeability ? "  " + sum.mergeability : ""}  ${sum.headBranch}->${sum.baseBranch}`}`);
   if (ch && ch.error) console.log(`  checks error: ${ch.error.slice(0, 200)}`); else if (!ch || !ch.checks || !ch.checks.length) console.log("  checks: none reported");
   else { console.log(`  checks: ${ch.state}`); for (const c of ch.checks) console.log(`    ${c.status}  ${c.name}${c.required ? " (required)" : ""}`); }
@@ -495,7 +542,9 @@ async function verifyDelivery(t, messageId, wantQueue) {
   let d = "unknown", fixed = false, stuckSeen = 0;
   for (let i = 0; i < 16; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const s = await shell(); const now = s.threads.find((x) => x.id === t.id) || {}; d = deliveryOf((await thread(t.id)).projection, messageId, now.activeRunId);
+    const p = (await thread(t.id)).projection || {};
+    const activeRunId = ((p.runs || []).find((r) => r.status === "running" || r.status === "starting" || r.status === "preparing") || {}).id || null;
+    d = deliveryOf(p, messageId, activeRunId);
     if (d === "started" || d === "steered" || d === "held" || (d === "queued" && wantQueue)) break;
     if (d !== "stuck") { stuckSeen = 0; continue; }
     if (++stuckSeen >= 2 && !fixed) { await dispatch("queue.resume", t.id); fixed = true; stuckSeen = 0; } // a run can show "queued" for a moment before it starts
@@ -587,11 +636,11 @@ const main = async () => {
   if (CMDS.includes(cmd)) init();
   if (cmd === "projects") { for (const p of (await shell()).projects) console.log(`${p.id}  ${p.title}  ${p.workspaceRoot}`); }
   else if (cmd === "models") { const m = new Map(); for (const t of (await shell()).threads) if (t.modelSelection) m.set(`${t.modelSelection.instanceId} ${t.modelSelection.model}`, (t.modelSelection.options || []).find((x) => /effort|variant/i.test(x.id))?.id || "-"); for (const [k, v] of [...m].sort()) console.log(`${k}  (effort key: ${v})`); }
-  else if (cmd === "threads") { const s = await shell(); let ts = s.threads; if (o.project !== undefined) { const p = await findProject(o.project); ts = ts.filter((t) => t.projectId === p.id); } if (o.main) { const started = startedIds(); ts = ts.filter((t) => isMainThread(t, started)); } const top = ts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, +o.limit || 15);
-    const ps = await Promise.all(top.map((t) => thread(t.id).then((r) => r.projection, () => null))); top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
+  else if (cmd === "threads") { const s = await shell(); let ts = s.threads; if (o.project !== undefined) { const p = await findProject(o.project, s); ts = ts.filter((t) => t.projectId === p.id); } if (o.main) { const started = startedIds(); ts = ts.filter((t) => isMainThread(t, started)); } const top = ts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, +o.limit || 15);
+    const ps = await Promise.all(top.map((t) => (!t.activeRunId ? thread(t.id).then((r) => r.projection, () => null) : null))); top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
   else if (cmd === "new") {
     const prompt = promptOf(o); if (!o.project || !prompt) throw new Error("usage: new --project <path|name|id> (--prompt <text> | --prompt-file <path>) [--model m] [--effort e] [--title t] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]]");
-    const p = await findProject(o.project); const s0 = await shell(); const sel = modelSel(o, p.defaultModelSelection || recentSel(s0, p.id) || recentSel(s0), s0);
+    const s0 = await shell(); const p = await findProject(o.project, s0); const sel = modelSel(o, p.defaultModelSelection || recentSel(s0, p.id) || recentSel(s0), s0);
     const title = o.title || prompt.slice(0, 60);
     const res = await rpc("orchestration.launchThread", { commandId: uuid(), creationSource: "web", projectId: p.id, title, generateTitle: !o.title,
       modelSelection: sel, runtimeMode: o.runtime || "full-access", interactionMode: o.mode === "plan" ? "plan" : "default", workspaceStrategy: workspaceOf(o),
@@ -645,7 +694,7 @@ const main = async () => {
   else if (cmd === "answer") await answer(o);
   else if (cmd === "diff") { const t = await findThread(o.thread); const p = (await thread(t.id)).projection; const n = p.checkpoints.filter((c) => c.status !== "missing").length;
     const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: +o.turn || n }); console.log(d.diff || "(empty diff - project may not be a git repo)"); }
-  else if (cmd === "files") { const t = await findThread(o.thread); const fl = await changedFiles(t, !!o["last-turn"], o.include === undefined ? [] : String(o.include).split(",").map((x) => x.trim()).filter(Boolean));
+  else if (cmd === "files") { const s = await shell(); const t = await findThread(o.thread, s); const fl = await changedFiles(t, !!o["last-turn"], o.include === undefined ? [] : String(o.include).split(",").map((x) => x.trim()).filter(Boolean), s);
     const outDir = path.join(__dirname, "out"); if (o.copy !== "no") fs.mkdirSync(outDir, { recursive: true });
     for (const f of fl) { let note = f.skip ? `  (not copied: ${f.skip})` : ""; if (f.exists && !f.skip && o.copy !== "no") { const dst = outPath(outDir, f.root, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(f.path, dst); note = ` -> ${dst}`; } console.log(`${f.exists ? "" : "(gone) "}${f.path}  [${f.why}]${note}`); }
     if (!fl.length) console.log("no files found"); }
@@ -682,7 +731,7 @@ const main = async () => {
   else if (cmd === "snooze") { const t = await findThread(o.thread); const until = parseWhen(o.until); if (Date.parse(until) <= Date.now()) throw new Error("--until is in the past");
     await dispatch("thread.snooze", t.id, { snoozedUntil: until }); const n = (await shell()).threads.find((x) => x.id === t.id) || {}; console.log(`snoozed "${t.title}" until ${localT(n.snoozedUntil || until)}`); }
   else if (cmd === "unsnooze") { const t = await findThread(o.thread); if (!t.snoozedUntil) { console.log(`"${t.title}" isn't snoozed`); return; } await dispatch("thread.unsnooze", t.id, { reason: "user" }); console.log(`unsnoozed "${t.title}"`); }
-  else if (cmd === "model") { const s = await shell(); const t = await findThread(o.thread);
+  else if (cmd === "model") { const s = await shell(); const t = await findThread(o.thread, s);
     if (!o.model && !o.effort) { console.log(`"${t.title}"  ${JSON.stringify(t.modelSelection)}`); return; }
     if (t.activeRunId) throw new Error(`"${t.title}" is running; switch the model when it's idle (or interrupt it first)`);
     const cur = t.modelSelection || {}; const sel = o.model ? (() => { const x = modelSel(o, null, s); if (!o.effort && x.instanceId === cur.instanceId && cur.options) x.options = cur.options; return x; })() : { ...cur, options: [{ id: ((cur.options || []).find((x) => /effort|variant/i.test(x.id)) || {}).id || "effort", value: String(o.effort) }] };
@@ -697,12 +746,12 @@ const main = async () => {
     if (o.delete) { if (!o.yes) throw new Error("deleting a scheduled task can't be undone; add --yes"); await rpc("scheduledTasks.delete", { id: String(o.delete) }); console.log(`deleted task ${o.delete}`); return; }
     if (o.upsert) {
       const tprompt = promptOf(o); if (!o.title || !tprompt || !o.project) throw new Error("usage: tasks --upsert --project p --title t (--prompt x | --prompt-file f) (--every 30m | --at HH:MM [--days 1,2,3]) [--thread t] [--model m --effort e] [--worktree base-branch] [--disabled] [--id existing]");
-      const p = await findProject(o.project); const s = await shell(); let schedule;
+      const s = await shell(); const p = await findProject(o.project, s); let schedule;
       if (o.every) schedule = { type: "interval", everyMs: parseEvery(o.every) };
       else if (o.at) { if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(String(o.at))) throw new Error("--at must be HH:MM (24h)"); schedule = { type: "fixed_time", timeOfDay: String(o.at) };
         if (o.days) { const d = String(o.days).split(",").map(Number); if (d.some((x) => !Number.isInteger(x) || x < 0 || x > 6)) throw new Error("--days are 0-6 (0 = Sunday), comma separated"); schedule.weekdays = d; } }
       else throw new Error("give --every 30m or --at HH:MM");
-      const th = o.thread ? await findThread(o.thread) : null; if (th && th.projectId !== p.id) throw new Error("--thread is in a different project");
+      const th = o.thread ? await findThread(o.thread, s) : null; if (th && th.projectId !== p.id) throw new Error("--thread is in a different project");
       const r = await rpc("scheduledTasks.upsert", { ...(o.id ? { id: String(o.id), requireExisting: true } : {}), commandId: uuid(), title: String(o.title), prompt: tprompt, enabled: !o.disabled, schedule, projectId: p.id, threadId: th ? th.id : null,
         workspaceStrategy: workspaceOf(o), modelSelection: modelSel(o, p.defaultModelSelection || recentSel(s, p.id) || recentSel(s), s), runtimeMode: o.runtime || "full-access", interactionMode: o.mode === "plan" ? "plan" : "default", createdBy: "user", creationSource: "web" });
       const task = r.task || r; console.log(`saved task ${task.id || "?"}  "${o.title}"  enabled=${!o.disabled}  ${JSON.stringify(schedule)}`); return; }
@@ -730,7 +779,7 @@ const main = async () => {
     const t = await findThread(o.thread); if (!t.activeRunId) { console.log(`"${t.title}" isn't running (nothing to stop)`); return; }
     await dispatch("run.interrupt", t.id, { runId: t.activeRunId, reason: String(o.reason || "t3ctl stop"), holdQueue: true });
     console.log(`stopped "${t.title}": run interrupted, its sub-tasks stopped, queue held (resume with: t3ctl queue --thread ${t.id} --resume)`); }
-  else if (cmd === "subtasks") { const t = await findThread(o.thread); const s = await shell(); const p = (await thread(t.id)).projection;
+  else if (cmd === "subtasks") { const s = await shell(); const t = await findThread(o.thread, s); const p = (await thread(t.id)).projection;
     const kids = s.threads.filter((x) => x.lineage && x.lineage.parentThreadId === t.id);
     const act = (x) => (/running|starting|queued|waiting|failed/.test(x.status) ? 0 : 1); kids.sort((a, b) => act(a) - act(b) || b.updatedAt.localeCompare(a.updatedAt));
     console.log(`"${t.title}"  sub-task threads: ${kids.length}${kids.length > 15 && !o.all ? " (showing 15; --all for every one)" : ""}`); for (const k of o.all ? kids : kids.slice(0, 15)) console.log(`  ${k.id}  ${k.status}  ${k.title}`);

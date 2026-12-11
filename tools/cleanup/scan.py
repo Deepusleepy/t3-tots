@@ -65,39 +65,47 @@ class Scanner:
         s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
         s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()
         s.min_expand=min(a.min_gb*1e9, 0.2e9)
+        try: rst=os.stat(root) if root else os.stat(".")
+        except OSError: rst=None
+        s.has_blocks=hasattr(rst,"st_blocks")
+        s.has_win_attrs=hasattr(rst,"st_file_attributes")
     def walk(s, path, dev, d=0, rel=""):
-        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks)."""
-        reg_tot=reg_app=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
+        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ)."""
+        reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
-        except OSError: s.errors+=1; return 0,0,0,kids,hlinks
+        except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
         dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
+        has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
+        check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
         with it:
             for e in it:
                 try:
                     if e.is_symlink(): s.symlinks+=1; continue
                     st=e.stat(follow_symlinks=False)
                 except OSError: s.errors+=1; continue
-                if getattr(st,"st_file_attributes",0) & 0x400: s.symlinks+=1; continue
+                if has_win_attrs and (st.st_file_attributes & 0x400): s.symlinks+=1; continue
                 mode=st.st_mode
                 if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
-                    if other_user_home(e.path, s.home): s.other_users.add(e.path); continue
+                    if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
                     child_rel=f"{rel}/{e.name}" if rel else e.name
-                    t,ap,nw,ck,ch=s.walk(e.path, dev, d+1, child_rel)
+                    t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel)
                     if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
-                    c_htot=0; c_happ=0
-                    if ch:
-                        for hk,hv in ch.items():
-                            c_htot+=hv[0]; c_happ+=hv[1]
-                            if hk in hlinks: s.hardlink_dupes+=1
-                            else: hlinks[hk]=hv
                     reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
+                    if ch:
+                        if len(ch)>len(hlinks):
+                            hlinks,ch=ch,hlinks
+                            htot,c_htot=c_htot,htot
+                            happ,c_happ=c_happ,happ
+                        for hk,hv in ch.items():
+                            if hk in hlinks: s.hardlink_dupes+=1
+                            else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
                 elif stat.S_ISREG(mode):
-                    al=onsize(st); sz=st.st_size; newest=max(newest,st.st_mtime)
+                    sz=st.st_size; al=st.st_blocks*512 if has_blocks else sz; newest=max(newest,st.st_mtime)
                     if st.st_nlink>1 and st.st_ino:
                         key=(st.st_dev,st.st_ino)
                         if key in hlinks: s.hardlink_dupes+=1; continue
-                        hlinks[key]=(al,sz)
+                        hlinks[key]=(al,sz); htot+=al; happ+=sz
                     else:
                         reg_tot+=al; reg_app+=sz
                     if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
@@ -109,9 +117,7 @@ class Scanner:
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
-        htot=sum(v[0] for v in hlinks.values()) if hlinks else 0
-        happ=sum(v[1] for v in hlinks.values()) if hlinks else 0
-        return reg_tot+htot,reg_app+happ,newest,kids,hlinks
+        return reg_tot+htot,reg_app+happ,newest,kids,hlinks,htot,happ
 
 def category(p):
     q=p.replace("\\","/").lower()+"/"
@@ -152,18 +158,27 @@ def hash_file(p, n=None):
     except OSError: return None
     return h.hexdigest()
 
-def dupes(sc):
+def dupes(sc, jobs=4):
     groups=[]
-    for size,ps in sc.files_for_dupes.items():
-        if len(ps)<2: continue
-        by={}
-        for p in sorted(ps): by.setdefault(hash_file(p,1<<16),[]).append(p)   # partial hash first
-        for k,g in by.items():
-            if k is None or len(g)<2: continue
-            full={}
-            for p in g: full.setdefault(hash_file(p),[]).append(p)
-            for fk,fg in full.items():
-                if fk and len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
+    candidates=[(size,sorted(ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2]
+    if not candidates: return groups
+    ex=ThreadPoolExecutor(jobs) if jobs>1 else None
+    try:
+        def hash_many(paths, n=None):
+            if ex is not None and len(paths)>=2:
+                return list(ex.map(lambda p: hash_file(p,n), paths))
+            return [hash_file(p,n) for p in paths]
+        for size,ps in candidates:
+            by={}
+            for p,k in zip(ps, hash_many(ps, 1<<16)): by.setdefault(k,[]).append(p)
+            for k,g in by.items():
+                if k is None or len(g)<2: continue
+                full={}
+                for p,fk in zip(g, hash_many(g)): full.setdefault(fk,[]).append(p)
+                for fk,fg in full.items():
+                    if fk and len(fg)>1: groups.append({"size_gb":round(size/1e9,2),"wasted_gb":round(size*(len(fg)-1)/1e9,2),"paths":fg})
+    finally:
+        if ex is not None: ex.shutdown(wait=True)
     return sorted(groups,key=lambda g:-g["wasted_gb"])
 
 def scan_one(root,a):
@@ -173,7 +188,7 @@ def scan_one(root,a):
     sc=Scanner(a, root); dev=os.stat(root).st_dev
     du=shutil.disk_usage(root)
     t0=time.time()
-    total,app,nw,kids,_=sc.walk(root,dev,0,"")
+    total,app,nw,kids,_,_,_=sc.walk(root,dev,0,"")
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),
@@ -184,7 +199,7 @@ def scan_one(root,a):
          "sparse_files":[{"path":p,"apparent_gb":round(x/1e9,2),"alloc_gb":round(y/1e9,2)} for p,(x,y) in list(sc.sparse.items())[:20]],
          "tree":tree,"stale_artifacts":sorted(sc.stale,key=lambda x:-x["gb"])[:200],
          "big_old_files":sorted(sc.big.values(),key=lambda x:-x["gb"])[:100]}
-    if a.dupes: res["duplicates"]=dupes(sc)[:100]
+    if a.dupes: res["duplicates"]=dupes(sc, a.jobs)[:100]
     return res
 
 def main():
@@ -201,4 +216,4 @@ def main():
     s=json.dumps(out,indent=1)
     if a.out: open(a.out,"w",encoding="utf-8").write(s)
     else: print(s)
-main()
+if __name__=="__main__": main()

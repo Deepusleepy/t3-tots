@@ -148,7 +148,7 @@ its.sort((a,b)=>desc?b.size_bytes-a.size_bytes:a.size_bytes-b.size_bytes);if(!it
 const open=document.querySelector(`details.sec[data-c="${CSS.escape(c)}"]`);const isOpen=open?open.open:true;
 return `<details class="sec" data-c="${esc(c)}" ${isOpen?"open":""}><summary>${esc(c)} <button class="sa" data-c="${esc(c)}">Select all safe</button><span class="sz">${GB(its.reduce((a,i)=>a+i.size_bytes,0))} GB · ${its.length} items</span></summary><div class="cards">${its.map(card).join("")}</div></details>`}).join("");
 document.getElementById("secs").innerHTML=h;
-document.querySelectorAll(".card input").forEach(x=>x.onchange=()=>{x.checked?sel.add(x.dataset.id):sel.delete(x.dataset.id);render()});
+document.querySelectorAll(".card input").forEach(x=>x.onchange=()=>{x.checked?sel.add(x.dataset.id):sel.delete(x.dataset.id);x.closest(".card").classList.toggle("sel",x.checked);update()});
 document.querySelectorAll(".sa").forEach(b=>b.onclick=e=>{e.preventDefault();P.items.filter(i=>i.category===b.dataset.c&&i.risk==="safe"&&pickable(i)&&fMach.has(i.machine)).forEach(i=>sel.add(i.id));render()});
 update()}
 function picksText(){const its=P.items.filter(i=>sel.has(i.id));const tot=its.reduce((a,i)=>a+i.size_bytes,0);

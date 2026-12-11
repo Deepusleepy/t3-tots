@@ -98,7 +98,7 @@ async function startFake(given = {}) {
       return new Promise((resolve) => {
         const c = cp.spawn(process.execPath, [path.join(dir, "t3listen"), ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3") }, stdio: ["pipe", "pipe", "pipe"] });
         let stdout = "", stderr = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stderr += d));
-        c.on("exit", (status) => resolve({ status, stdout, stderr })); c.stdin.end(input);
+        c.on("close", (status) => resolve({ status, stdout, stderr })); c.stdin.end(input);
       });
     },
     reads(id) { return threadReads.get(id) || 0; },
@@ -114,7 +114,7 @@ async function startFake(given = {}) {
     start(args = [], env = {}) {
       child = cp.spawn(process.execPath, [path.join(dir, "t3listen"), "run", ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3"), ...env }, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d));
-      const c = child; c.exited = new Promise((r) => c.on("exit", (code) => r(code)));
+      const c = child; c.exited = new Promise((r) => c.on("close", (code) => r(code)));
       return c;
     },
     async stop() { if (!child) return; const c = child; child = null; if (c.exitCode === null) c.kill(); await c.exited; },

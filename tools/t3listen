@@ -9,17 +9,30 @@ const { pickThread, idLike, lookupThread, canonicalHost, validateRuntime } = (()
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
-const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
+const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), ALIVE = path.join(DIR, "listen-alive"), LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
 const LABEL = process.env.T3LISTEN_LABEL || "com.t3tots.listen", TASK = process.env.T3LISTEN_LABEL || "T3 Tots listener";
 const argv = process.argv.slice(2), cmd = argv[0] && !argv[0].startsWith("--") ? argv[0] : "run", flag = (f) => argv.includes(f);
 const optv = (f) => { // --key value or --key=value, like t3ctl
   const eq = argv.find((a) => a.startsWith(f + "=")); if (eq !== undefined) return eq.slice(f.length + 1) || undefined;
   const i = argv.indexOf(f); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : undefined; };
 const DRY = flag("--dry-run"), ONCE = flag("--once"), TOLOG = flag("--log"), VERBOSE = flag("--verbose");
+let logBytes = null;
 function log(...a) {
   const line = `${new Date().toISOString()} ${a.join(" ")}`;
   if (!TOLOG) return console.log(line);
-  try { if (fs.existsSync(LOG) && fs.statSync(LOG).size > 1e6) fs.renameSync(LOG, LOG + ".1"); fs.appendFileSync(LOG, line + "\n"); } catch {}
+  try {
+    if (logBytes === null) logBytes = fs.existsSync(LOG) ? fs.statSync(LOG).size : 0;
+    const chunk = line + "\n";
+    if (logBytes > 1e6) {
+      try {
+        const cur = fs.existsSync(LOG) ? fs.statSync(LOG).size : 0;
+        if (cur > 1e6) { fs.renameSync(LOG, LOG + ".1"); logBytes = 0; }
+        else logBytes = cur;
+      } catch {}
+    }
+    fs.appendFileSync(LOG, chunk);
+    logBytes += Buffer.byteLength(chunk);
+  } catch {}
 }
 const die = (code, msg) => { if (TOLOG) log(`${code}: ${msg}`); console.error(`${code}: ${msg}`); process.exit(1); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -311,15 +324,33 @@ function readPresence(platform = process.platform, exec = cp.execFileSync) {
   const probe = PRESENCE_PROBES[platform]; if (!probe) return null;
   try {
     return probe.parse(JSON.parse(exec(probe.file, probe.args, { encoding: "utf8", timeout: probe.timeout, maxBuffer: 4096, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })));
-  } catch { return null; } // unknown presence must not lose an away notification
+  } catch { return null; }
 }
-// A burst of events shares one probe: each one starts a process (about 1 s on Windows).
+function readPresenceAsync(platform = process.platform) {
+  const probe = PRESENCE_PROBES[platform]; if (!probe) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    cp.execFile(probe.file, probe.args, { encoding: "utf8", timeout: probe.timeout, maxBuffer: 4096, windowsHide: true }, (err, out) => {
+      if (err) return resolve(null);
+      try { resolve(probe.parse(JSON.parse(out))); } catch { resolve(null); }
+    });
+  });
+}
 const PRESENCE_CACHE_MS = 10000;
 function cachedPresence(read = readPresence, clock = Date.now) {
   let at = -Infinity, value = null;
   return () => { const now = clock(); if (now - at >= PRESENCE_CACHE_MS) { value = read(); at = now; } return value; };
 }
-const livePresence = cachedPresence();
+function cachedPresenceAsync(read = readPresenceAsync, clock = Date.now) {
+  let at = -Infinity, value = null, inflight = null;
+  return () => {
+    const now = clock();
+    if (now - at < PRESENCE_CACHE_MS) return value;
+    if (inflight) return inflight;
+    inflight = Promise.resolve().then(() => read()).then((v) => { value = v; at = clock(); inflight = null; return v; }, () => { at = clock(); inflight = null; return null; });
+    return inflight;
+  };
+}
+const livePresence = cachedPresenceAsync();
 const PRESENT_EVENTS = new Set(["request.opened", "thread.finished", "thread.failed", "thread.cancelled", "thread.failed.batch", "thread.missed.summary"]);
 // Reading T3 output often has no keyboard/mouse input for several minutes; 60s treated that as away.
 const PRESENT_IDLE_SECONDS = 900;
@@ -335,7 +366,7 @@ async function post(e, { presence = livePresence, send = fetch, config = C, stat
   // Check at the last boundary before EVERY attempt (live, catch-up and retries).
   // Never send a resolution for a question the phone was not told about.
   if ((e.event === "request.resolved" && unseen)
-      || (config.suppressWhileActive && PRESENT_EVENTS.has(e.event) && presentInT3(presence(), config.activeIdleSeconds))) return { ok: true, suppressed: true };
+      || (config.suppressWhileActive && PRESENT_EVENTS.has(e.event) && presentInT3(await presence(), config.activeIdleSeconds))) return { ok: true, suppressed: true };
 
   try {
     const r = await send(config.url, { method: "POST", headers: { "content-type": "application/json", "user-agent": "t3listen", ...config.headers }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) });
@@ -358,7 +389,7 @@ function settleDelivery(state, e, suppressed = false) {
     // holdFailure records a candidate before posting. If presence suppresses it,
     // do not let that unseen failure hold back the next failure while away.
     if (suppressed && state.failRepeat?.[threadId]?.runId === e.runId) delete state.failRepeat[threadId];
-    if (f) { delete f.e; delete f.parked; if (suppressed) f.suppressed = true; }
+    if (f) { delete f.e; delete f.parked; delete f.threadId; delete f.routed; if (suppressed) f.suppressed = true; }
     return;
   }
   const s = state.sent[e.requestId]; if (!s) return;
@@ -702,21 +733,39 @@ function reloadBots() { // listen.json changed while running (t3listen bot / sub
   syncBots(); saveState(); log(`listen.json changed: ${bots.size - 1} extra bot(s); webhooks and subscriptions reloaded (other settings apply after a restart)`);
 }
 let pruned = Date.now();
-setInterval(() => { if (DRY || !C) return; if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); } for (const b of bots.values()) b.retryRound().catch((err) => log("error:", err.message)); }, RETRY_MS).unref();
+setInterval(() => {
+  if (DRY || !C) return;
+  if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); }
+  for (const b of bots.values()) {
+    const idle = b.main ? (!queue.length && !S.missed.count) : (!Object.keys(b.st.pending || {}).length && !b.st.missed.count);
+    if (!idle) b.retryRound().catch((err) => log("error:", err.message));
+  }
+}, RETRY_MS).unref();
 
 // ---------- state: which requests the phone has been told about ----------
 let S = { sent: {}, finished: {}, failRepeat: {}, missed: newMissed(), pausedUntil: 0, bots: {} };
-let lastSavedState = null;
+let lastSavedState = null, lastSavedAlive = 0;
+function readAlive(st) {
+  let fileMs = 0;
+  try { const v = +fs.readFileSync(ALIVE, "utf8").trim(); if (Number.isFinite(v) && v > 0) fileMs = v; } catch {}
+  const stMs = Number.isFinite(st && st.lastAlive) && st.lastAlive > 0 ? st.lastAlive : 0;
+  return Math.max(stMs, fileMs);
+}
+function saveAlive(ms) {
+  if (DRY || !Number.isFinite(ms) || ms <= lastSavedAlive) return;
+  try { fs.writeFileSync(ALIVE, String(ms)); lastSavedAlive = ms; } catch {}
+}
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
 function saveState() {
   if (DRY) return;
-  const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt);
-  if (nextAlive !== S.lastAlive) S.lastAlive = nextAlive;
   const payload = JSON.stringify(S);
   if (payload === lastSavedState) return;
-  const t = STATE + ".part"; fs.writeFileSync(t, payload);
+  const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt);
+  let finalPayload = payload;
+  if (nextAlive !== S.lastAlive) { S.lastAlive = nextAlive; finalPayload = JSON.stringify(S); }
+  const t = STATE + ".part"; fs.writeFileSync(t, finalPayload);
   for (let i = 0; ; i++) {
-    try { fs.renameSync(t, STATE); lastSavedState = payload; return; }
+    try { fs.renameSync(t, STATE); lastSavedState = finalPayload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
     catch (e) { if (i >= 40 || !RENAME_BUSY.includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
   }
 }
@@ -783,13 +832,15 @@ const END = { completed: "thread.finished", failed: "thread.failed", error: "thr
 const END_WORD = { "thread.finished": "finished", "thread.failed": "failed", "thread.cancelled": "was cancelled" };
 const runSeen = new Map(); // threadId -> { status, activeRunId } last seen
 // localTime: "Oct 21, 7:16 PM IST"; the default locale often names the zone only as GMT+5:30, so try a few English ones (same as t3ctl)
-const TZ_FMTS = [undefined, "en-IN", "en-GB", "en-AU", "en-US"].map((l) => { try { return new Intl.DateTimeFormat(l, { timeZoneName: "short" }); } catch { return null; } }).filter(Boolean);
-const LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const tzName = (d) => { let fb = "";
+let TZ_FMTS = null, LOCAL_FMT = null;
+const tzName = (d) => {
+  if (!TZ_FMTS) TZ_FMTS = [undefined, "en-IN", "en-GB", "en-AU", "en-US"].map((l) => { try { return new Intl.DateTimeFormat(l, { timeZoneName: "short" }); } catch { return null; } }).filter(Boolean);
+  let fb = "";
   for (const fmt of TZ_FMTS) { try { const n = (fmt.formatToParts(d).find((x) => x.type === "timeZoneName") || {}).value || "";
     if (n && !/^(GMT|UTC)([+-]|$)/.test(n)) return n; fb = fb || n; } catch {} }
   return fb; };
 const localTime = (iso) => { const d = new Date(iso); if (!iso || !Number.isFinite(d.getTime())) return iso;
+  if (!LOCAL_FMT) LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   return `${LOCAL_FMT.format(d)} ${tzName(d)}`.trim(); };
 const noteRun = (t) => { const prev = runSeen.get(t.id); runSeen.set(t.id, { status: t.status, activeRunId: t.activeRunId || null }); return prev; };
 const isActive = (t) => !!(t && (t.activeRunId || ACTIVE.has(t.status)));
@@ -948,9 +999,16 @@ async function checkFinish(ep, t, prev) {
   if (!prev.activeRunId && isBusy(t)) return; // still starting
   await reportEnd(ep, t, prev.activeRunId, { live: true });
 }
-function pruneFinished() { const cut = Date.now() - 14 * 864e5; for (const [k, v] of Object.entries(S.finished)) if (!v.at || v.at < cut) delete S.finished[k];
+function pruneFinished() {
+  const refTime = Number.isFinite(S.lastAlive) && S.lastAlive > 0 ? S.lastAlive : Date.now();
+  const deliveredCut = refTime - 3 * 864e5, pendingCut = Date.now() - 14 * 864e5;
+  for (const [k, v] of Object.entries(S.finished)) {
+    const cut = (v && (v.e || v.parked)) ? pendingCut : deliveredCut;
+    if (!v || !v.at || v.at < cut) delete S.finished[k];
+  }
   const keep = Math.max(14 * 864e5, C.repeatFailureMs);
-  for (const [k, r] of Object.entries(S.failRepeat)) if (!(C.repeatFailureMs > 0) || !(r.at > Date.now() - keep)) delete S.failRepeat[k]; }
+  for (const [k, r] of Object.entries(S.failRepeat)) if (!(C.repeatFailureMs > 0) || !(r.at > Date.now() - keep)) delete S.failRepeat[k];
+}
 let listening = false, liveGen = 0, heardAt = 0;
 const endedAt = (run, now = Date.now()) => { const t = Date.parse(run && run.completedAt); return Number.isFinite(t) ? t : now; };
 const tickLastAlive = (open, lastAlive, heard) => open && heard > (lastAlive || 0) ? heard : lastAlive;
@@ -969,7 +1027,8 @@ setInterval(() => {
   if (DRY || !C) return;
   const next = tickLastAlive(listening, S.lastAlive, heardAt);
   if (next === S.lastAlive) return;
-  S.lastAlive = next; try { saveState(); } catch {};
+  S.lastAlive = next;
+  saveAlive(next);
 }, LAST_ALIVE_WRITE_MS).unref();
 
 async function reportUnhealthy(reason, detail) {
@@ -1117,6 +1176,7 @@ async function run() {
     const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
     fs.writeFileSync(PID, String(process.pid)); process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
     S = readJSON(STATE, { sent: {} }); S.sent = S.sent || {}; S.finished = S.finished || {}; S.failRepeat = S.failRepeat || {}; S.missed = { ...newMissed(), ...S.missed };
+    const alive = readAlive(S); if (alive) S.lastAlive = alive;
     S.pausedUntil = Math.min(+S.pausedUntil || 0, Date.now() + 864e5); S.bots = S.bots || {};
     for (const st of [S, ...Object.values(S.bots)]) if (st.sending) { st.missed = mergeMissed({ ...newMissed(), ...st.sending }, { ...newMissed(), ...st.missed }); delete st.sending; }
     for (const st of Object.values(S.bots)) st.pausedUntil = Math.min(+st.pausedUntil || 0, Date.now() + 864e5);
@@ -1124,8 +1184,28 @@ async function run() {
     if (!ONCE) { S.starts = [...startsLastHour(S), Date.now()]; saveState(); }
   }
   syncBots();
-  if (!DRY) fs.watchFile(CONF, { interval: WATCH_MS, persistent: false }, (now, before) => { if (now.mtimeMs !== before.mtimeMs) reloadBots(); });
-  for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { try { saveState(); } catch {} process.exit(0); });
+  if (!DRY) {
+    let lastMtime = 0, reloadTimer = null;
+    try { lastMtime = fs.statSync(CONF).mtimeMs; } catch {}
+    const checkReload = () => {
+      let cur = 0; try { cur = fs.statSync(CONF).mtimeMs; } catch {}
+      if (cur && cur !== lastMtime) { lastMtime = cur; reloadBots(); }
+    };
+    const scheduleReload = () => { clearTimeout(reloadTimer); reloadTimer = setTimeout(checkReload, 100).unref(); };
+    let watched = false, polling = false;
+    const startPoll = () => {
+      if (polling) return;
+      polling = true;
+      fs.watchFile(CONF, { interval: process.env.T3LISTEN_WATCH_MS ? WATCH_MS : 30000, persistent: false }, (now, before) => { if (now.mtimeMs !== before.mtimeMs) reloadBots(); });
+    };
+    try {
+      const w = fs.watch(DIR, { persistent: false }, (_, name) => { if (!name || name === "listen.json") scheduleReload(); });
+      w.on("error", () => { try { w.close(); } catch {} startPoll(); });
+      watched = true;
+    } catch {}
+    if (!watched) startPoll();
+  }
+  for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { const next = tickLastAlive(listening, S.lastAlive, heardAt); if (next) saveAlive(next); try { saveState(); } catch {} process.exit(0); });
   log(`t3listen started${DRY ? " (dry run: payloads are printed, nothing is sent)" : ""}; machine "${C.machine}", approvals ${C.approvals ? "on" : "off"}`);
   if (C.filters && C.filters.ignored.length) log(`listen.json: ${C.filters.ignored.join(", ")} ${C.filters.ignored.length > 1 ? "are not settings" : "is not a setting"} this listener knows; ignored`);
   if (!DRY && !ONCE && startsLastHour(S).length > MAX_STARTS_PER_HOUR) reportUnhealthy("restarts", `it started ${startsLastHour(S).length} times in the last hour; listen.log there says why`).catch((err) => log("error:", err.message));
@@ -1276,20 +1356,44 @@ function filtersLine(raw) {
   return `${on.length ? `on (${on.map((k) => (F[k].off ? `${k} off` : k)).join(", ")})` : "off"}${F.ignored.length ? `; ignored: ${F.ignored.join(", ")}` : ""}`;
 }
 function status() {
-  let inst = "not installed", running = false, pid = null;
-  if (process.platform === "darwin") { if (fs.existsSync(plistPath())) inst = "LaunchAgent"; const r = tryRun("launchctl", ["print", `gui/${process.getuid()}/${LABEL}`]); const m = r.ok && r.out.match(/\bpid = (\d+)/); if (m) { running = true; pid = +m[1]; } }
-  else if (process.platform === "win32") { const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue).State`]); if (r.ok && r.out.trim()) inst = `Task Scheduler (${r.out.trim()})`; else if (fs.existsSync(startupLnk())) inst = "Startup shortcut"; const ps_ = winProcs(); if (ps_.length) { running = true; pid = ps_[0]; } }
-  else { if (fs.existsSync(unitPath())) inst = "systemd user unit"; const r = tryRun("systemctl", ["--user", "show", "-p", "MainPID", "--value", unitName()]); if (r.ok && +r.out.trim() > 0) { running = true; pid = +r.out.trim(); } }
+  let inst = "not installed", running = false, pid = null, svc = "";
+  if (process.platform === "darwin") {
+    if (fs.existsSync(plistPath())) inst = "LaunchAgent";
+    const r = tryRun("launchctl", ["print", `gui/${process.getuid()}/${LABEL}`]); const m = r.ok && r.out.match(/\bpid = (\d+)/); if (m) { running = true; pid = +m[1]; }
+    svc = serviceArgs();
+  } else if (process.platform === "win32") {
+    const r = tryRun("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `$t=Get-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue; $ta=if($t){[string]($t.Actions.Arguments -join ' ')}else{''}; $ts=if($t){[string]$t.State}else{''}; $la=if(Test-Path ${psq(startupLnk())}){(New-Object -ComObject WScript.Shell).CreateShortcut(${psq(startupLnk())}).Arguments}else{''}; $ps=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like ${psq("*" + SELF + "*")} -and $_.CommandLine -like '* run*' } | ForEach-Object { $_.ProcessId }); @{ts=$ts;ta=$ta;la=$la;pids=$ps} | ConvertTo-Json -Compress`]);
+    if (r.ok && r.out.trim()) {
+      try {
+        const w = JSON.parse(r.out.trim());
+        if (w.ts) inst = `Task Scheduler (${w.ts})`;
+        else if (fs.existsSync(startupLnk())) inst = "Startup shortcut";
+        const pids = Array.isArray(w.pids) ? w.pids : w.pids ? [w.pids] : [];
+        if (pids.length) { running = true; pid = +pids[0]; }
+        svc = `${w.ta || ""} ${w.la || ""}`.trim();
+      } catch {
+        if (fs.existsSync(startupLnk())) inst = "Startup shortcut";
+        svc = serviceArgs();
+      }
+    } else {
+      if (fs.existsSync(startupLnk())) inst = "Startup shortcut";
+      svc = serviceArgs();
+    }
+  } else {
+    if (fs.existsSync(unitPath())) inst = "systemd user unit";
+    const r = tryRun("systemctl", ["--user", "show", "-p", "MainPID", "--value", unitName()]); if (r.ok && +r.out.trim() > 0) { running = true; pid = +r.out.trim(); }
+    svc = serviceArgs();
+  }
   if (!running) { const p = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (p && pidIsListener(p)) { running = true; pid = p; } }
-  const st = readJSON(STATE, { sent: {} }), open = Object.values(st.sent || {}).filter((s) => !s.skipped).length;
-  const hasAlive = Number.isFinite(st.lastAlive) && st.lastAlive > 0;
-  const mins = hasAlive ? Math.round((Date.now() - st.lastAlive) / 60000) : 0;
+  const st = readJSON(STATE, { sent: {} }), conf = readJSON(CONF, {}) || {}, open = Object.values(st.sent || {}).filter((s) => !s.skipped).length;
+  const aliveMs = readAlive(st), hasAlive = aliveMs > 0;
+  const mins = hasAlive ? Math.round((Date.now() - aliveMs) / 60000) : 0;
   const starts = startsLastHour(st).length;
-  const alive = hasAlive ? `${localTime(new Date(st.lastAlive).toISOString())} (${mins < 1 ? "under a minute" : `${mins} min`} ago; the last message from T3)` : "never";
+  const alive = hasAlive ? `${localTime(new Date(aliveMs).toISOString())} (${mins < 1 ? "under a minute" : `${mins} min`} ago; the last message from T3)` : "never";
   let tail = ""; try { tail = fs.readFileSync(LOG, "utf8").trim().split("\n").slice(-3).join("\n"); } catch {}
-  const svc = serviceArgs();
   const remoteLine = /--allow-remote\b/.test(svc) ? "\nremote host: allowed (installed with --allow-remote)" : "";
-  console.log(`autostart: ${inst}\nrunning: ${running ? `yes (pid ${pid})` : "no"}\nlast alive: ${alive}\nstarts in the last hour: ${starts}\nconfig: ${fs.existsSync(CONF) ? "listen.json present" : "no listen.json yet"}\napprovals: ${approvalsLine(readJSON(CONF, {}).approvals === true, /--approvals\b/.test(svc))}${remoteLine}\nfilters: ${filtersLine((readJSON(CONF, {}) || {}).filters)}\nlistener settings: ${settingsLine(readJSON(CONF, {}) || {})}\nbots:\n${botLines(readJSON(CONF, {}) || {}).map((l) => "  " + l).join("\n")}\nopen questions sent: ${open}${tail ? `\nlast log lines:\n${tail}` : ""}`);
+  console.log(`autostart: ${inst}\nrunning: ${running ? `yes (pid ${pid})` : "no"}\nlast alive: ${alive}\nstarts in the last hour: ${starts}\nconfig: ${fs.existsSync(CONF) ? "listen.json present" : "no listen.json yet"}\napprovals: ${approvalsLine(conf.approvals === true, /--approvals\b/.test(svc))}${remoteLine}\nfilters: ${filtersLine(conf.filters)}\nlistener settings: ${settingsLine(conf)}\nbots:\n${botLines(conf).map((l) => "  " + l).join("\n")}\nopen questions sent: ${open}${tail ? `\nlast log lines:\n${tail}` : ""}`);
 }
 // ---------- bots and subscriptions (edits listen.json; a running listener picks the change up within a minute) ----------
 const optAll = (f) => argv.flatMap((a, i) => (a === f && argv[i + 1] !== undefined ? [argv[i + 1]] : a.startsWith(f + "=") ? [a.slice(f.length + 1)] : []));

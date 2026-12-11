@@ -138,28 +138,16 @@ Scripts print these words. Relay them in plain words, not as errors. This is the
 | `NO_T3_DATA` | T3 Code never ran there, or `T3CODE_HOME` points elsewhere |
 | `T3_NOT_RUNNING`, `T3_NOT_REACHABLE`, `NO_T3` | Open T3 Code |
 | `NO_TOKEN`, `TOKEN_REJECTED` | Issue or reissue the token ("Token" below) |
-| `NODE_TOO_OLD`, `PYTHON_TOO_OLD` | Upgrade (t3-getting-started lists per-OS commands) |
-| `T3_SCHEMA_CHANGED` | This T3 Code version changed its database. The read-only queries need an update (t3-install-tools "Update T3 Tots (scripts and skills)"); use `t3ctl` meanwhile |
-| `T3_DB_BUSY` | Retry in a few seconds |
-| `BAD_SETTING` | A number setting such as `T3_DAYS` or `T3_LAST` isn't a whole number of 1 or more. Fix it and rerun |
-| `USAGE` | A flag that needs a value got none (for example `--from --to dir`). Nothing ran. Give the value, as `--key=value` if it starts with `--` |
-| `NO_USAGE_CACHE` | Ask the user to open T3's Usage view once |
 | `AMBIGUOUS`, `NO_GOOD_MATCH` | See "Finding a thread". From `t3ctl` or `t3listen preview-finish`, several threads, projects or open approvals match: it lists them; ask which, or pass the id (or the project folder, or `--request <full id>`) |
-| `NOT_FOUND` | No thread matches. List the closest ones and ask. If it ends with "T3's archived threads couldn't be checked", the search skipped archived threads, so retry once before saying the thread doesn't exist |
-| `TOOLS_INCOMPLETE` | A helper file is missing from the tools folder. Reinstall with t3-install-tools |
-| `NOT_PENDING` | That question was already answered or closed |
-| `NOT_ANSWERABLE` | Its run ended, so it can't be answered. Offer a follow-up instead |
-| `WRITE_STATE: none`, `WRITE_STATE: unknown` | Last line of a failed write command. `none`: no change to a thread or a scheduled task left for T3. `unknown`: one left and may have happened, so read the thread before doing anything again, and never repeat it another way while unsure |
-| `WRITE_STATE: sent` | The message was delivered and only the wait for a reply ended. Never send it again |
-| `RECORDED` | `t3ctl record` saved the note |
+| `NOT_FOUND` | No thread matches. List the closest ones and ask. If it ends with "T3's archived threads couldn't be checked", retry once before saying the thread doesn't exist |
+| `NOT_PENDING`, `NOT_ANSWERABLE` | Question already closed, or its run ended (offer a follow-up instead) |
+| `WRITE_STATE: none`, `WRITE_STATE: unknown` | Last line of a failed write command. `none`: no change left for T3. `unknown`: one left and may have happened, so read the thread before doing anything again, and never repeat it another way while unsure |
+| `WRITE_STATE: sent` | Message delivered; only the wait ended. Never send it again |
 | `NEEDS_USER_APPROVAL` | `t3ctl answer` won't accept that approval on its own. Nothing was sent. Show it to the user, and after their yes for that request rerun with `--request <id> --user-approved` |
-| `REDIRECTED` | The approval was declined and the thread was told to skip it or take a safer way and keep going. Note it for the user's report |
-| `REDIRECT_NOT_DELIVERED` | The approval was declined, but the follow-up didn't reach the thread. Don't rerun `answer` (the request is closed). Run the `t3ctl send ... --prompt-file` command it prints |
-| `THREAD_RUNNING` | `t3ctl archive` won't archive a running thread. Wait until it finishes, or stop it first only with the user's OK for that stop |
-| `NOT_LIMITED` | The thread isn't stopped on a usage limit, so there is nothing to resume |
-| `SENT_UNCONFIRMED` | Sent, but T3 still shows it open. Check `t3ctl pending --thread <t>` |
+| `REDIRECTED`, `REDIRECT_NOT_DELIVERED` | Approval declined; note it for the user's report. If follow-up failed, don't rerun `answer`; run the printed `t3ctl send ... --prompt-file` command |
+| `THREAD_RUNNING` | `t3ctl archive` won't archive a running thread. Wait until it finishes, or stop it first only with the user's OK |
 | `DELIVERY_FIXED`, `QUEUE_HELD`, `SEND_STUCK` | See "Sending into threads" |
-| Any other word (listener, install, repo checks) | Relay the sentence the tool printed. The table is in t3-reference "More status words" |
+| Any other word (setup, listener, install, repo checks) | Relay the sentence the tool printed. Full table: t3-reference "More status words" |
 
 The T3 CLI is `~/.t3/bin/t3` (Windows `%USERPROFILE%\.t3\bin\t3.cmd`, or under `T3CODE_HOME/bin`). T3 Code writes it when the app starts.
 

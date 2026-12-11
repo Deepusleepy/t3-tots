@@ -24,7 +24,8 @@ const get=async p=>{let r;try{r=await fetch(B+p,{headers:H})}catch(e){throw new 
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks)
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
 const RED=new RegExp(`(${SECRET_KEYS}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|\\b(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
-const red=s=>String(s??"").replace(RED,"[redacted]").replaceAll(os.homedir(),"~");
+const HOME=os.homedir();
+const red=s=>String(s??"").replace(RED,"[redacted]").replaceAll(HOME,"~");
 const np=s=>String(s||"").toLowerCase().replace(/\\/g,"/").replace(/\/+$/,"");
 const cut=(s,n)=>{s=red(s);return s.length>n?s.slice(0,n)+"…":s};
 (async()=>{const sh=await get("/api/orchestration/shell");const days=+a.days||14,since=Date.now()-days*864e5;
@@ -41,11 +42,13 @@ const out={generatedAt:new Date().toISOString(),days,computer:os.hostname(),proj
 const CONC=8;let nextIdx=0;
 const worker=async()=>{for(;;){const idx=nextIdx++;if(idx>=ts.length)return;const t=ts[idx];
  const p=(await get("/api/orchestration/threads/"+encodeURIComponent(t.id))).projection;const items=p.turnItems;
- const files=new Map();for(const i of items)if(i.type==="file_change")files.set(red(i.fileName),(files.get(red(i.fileName))||0)+1);
+ const files=new Map();for(const i of items)if(i.type==="file_change"){const fn=red(i.fileName);files.set(fn,(files.get(fn)||0)+1)}
  for(const c of p.checkpoints||[])for(const f of c.files||[])files.set(red(f.path||f),1);
- const conv=items.filter(i=>(i.type==="user_message"||i.type==="assistant_message")&&i.text).map(i=>({role:i.type==="user_message"?"user":"assistant",at:i.createdAt||i.startedAt,text:cut(i.text,i.type==="user_message"?700:900)}));
+ const msgItems=items.filter(i=>(i.type==="user_message"||i.type==="assistant_message")&&i.text);
+ const fmt=i=>({role:i.type==="user_message"?"user":"assistant",at:i.createdAt||i.startedAt,text:cut(i.text,i.type==="user_message"?700:900)});
+ const conversation=msgItems.length<=8?msgItems.map(fmt):[...msgItems.slice(0,4).map(fmt),{role:"gap",text:`… ${msgItems.length-8} more messages …`},...msgItems.slice(-4).map(fmt)];
  out.threads[idx]={title:red(t.title),project:projMap.get(t.projectId),spawned:/^(mcp|provider)$/.test(t.creationSource)&&!started[t.id],model:t.modelSelection?.model,effort:(t.modelSelection?.options||[]).find(o=>/effort|variant/i.test(o.id))?.value||null,
   status:t.activeRunId?"running":t.status,settled:t.settledOverride==="settled"||(!!t.settledAt&&t.settledOverride!=="unsettled"),pendingRequest:!!t.pendingRuntimeRequest,actionablePlan:!!t.hasActionableProposedPlan,lastError:t.lastError?cut(t.lastError.message||JSON.stringify(t.lastError),200):null,
-  createdAt:t.createdAt,updatedAt:t.updatedAt,runs:p.runs.length,commands:items.filter(i=>i.type==="command_execution").length,files:[...files].map(([f,n])=>({file:f,edits:n})).slice(0,60),conversation:conv.slice(0,4).concat(conv.length>8?[{role:"gap",text:`… ${conv.length-8} more messages …`}]:[],conv.slice(Math.max(4,conv.length-4)))};}};
+  createdAt:t.createdAt,updatedAt:t.updatedAt,runs:p.runs.length,commands:items.filter(i=>i.type==="command_execution").length,files:[...files].map(([f,n])=>({file:f,edits:n})).slice(0,60),conversation};}};
 await Promise.all(Array.from({length:Math.min(CONC,ts.length)},worker));
 const s=JSON.stringify(out,null,1);if(a.out){fs.mkdirSync(path.dirname(path.resolve(a.out)),{recursive:true});fs.writeFileSync(a.out,s);console.log("wrote",a.out,out.threads.length,"threads")}else console.log(s);})().catch(e=>{console.error("error:",e.message);process.exit(1)});

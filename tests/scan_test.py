@@ -96,6 +96,14 @@ class OtherUsers(unittest.TestCase):
         res = self.scan(tmp / "home" / "me", tmp / "home" / "other" / "deep", tmp / "home" / "me")
         self.assertIn("another user", res[0]["error"]); self.assertNotIn("error", res[1])
 
+    def test_trailing_slash_on_accounts_root_still_skips_other_users(self):
+        tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for rel in ("home/me/a.bin", "home/other/b.bin"):
+            p = tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x")
+        res = self.scan(tmp / "home" / "me", str(tmp / "home") + os.sep)[0]
+        self.assertNotIn("error", res); self.assertEqual(res["other_users_skipped"], 1)
+
     def test_hardlinks_count_once_at_root_and_once_per_sibling_subtree(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-hl-")))
         self.addCleanup(shutil.rmtree, tmp, True)

@@ -55,6 +55,12 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 
 | Word | Meaning and next step |
 |---|---|
+| `NODE_TOO_OLD`, `PYTHON_TOO_OLD` | Upgrade Node/Python (t3-getting-started lists per-OS commands) |
+| `T3_SCHEMA_CHANGED` | T3 Code changed its database; update T3 Tots tools (t3-install-tools) and use `t3ctl` meanwhile |
+| `T3_DB_BUSY`, `NO_USAGE_CACHE` | Retry in a few seconds, or ask the user to open T3's Usage view once |
+| `BAD_SETTING`, `USAGE` | Invalid number setting or missing flag value (`--key=value` if starting with `--`). Nothing ran |
+| `TOOLS_INCOMPLETE` | A helper file is missing from the tools folder. Reinstall with t3-install-tools |
+| `RECORDED`, `THREAD_RUNNING`, `NOT_LIMITED`, `SENT_UNCONFIRMED` | `t3ctl record` saved; archive refused on running thread; thread not usage-limited; answer sent but T3 still shows open (`t3ctl pending`) |
 | `NO_LISTEN_CONFIG`, `BAD_LISTEN_CONFIG`, `BAD_URL`, `BAD_HEADER` | `listen.json` is missing or wrong. Run `t3listen setup` again |
 | `LAST_SUBSCRIPTION`, `ALREADY_SUBSCRIBED` | `t3listen unsubscribe` would leave a bot with no subscription, which means everything, so remove the bot instead; or the bot already gets that. Nothing was changed |
 | `WEBHOOK_REJECTED` | The webhook refused the event. HTTP 401 or 403 means a wrong key, so redo setup. A rate-limit reply clears on its own; the listener keeps retrying |
