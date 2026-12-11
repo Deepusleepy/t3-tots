@@ -3,7 +3,7 @@
 Settings via env: T3_DAYS, T3_ALL=1, T3_Q (thread name or id), T3_LAST, T3_WEEK=1.
 Data folder: T3CODE_HOME (T3 Code's own setting, default ~/.t3) + /userdata; T3_HOME may point at either folder.
 Needs Python 3.8+. Opens statev2.sqlite read-only; never reads secrets/token/auth files."""
-import sqlite3, os, re, json, sys, datetime as dt, difflib
+import sqlite3, os, re, json, sys, datetime as dt
 if sys.version_info < (3, 8): print("PYTHON_TOO_OLD: t3q.py needs Python 3.8 or newer"); sys.exit(1)
 try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
 except Exception: pass
@@ -167,7 +167,7 @@ def waiting():
     print(f"\n{n} thread(s) waiting on you (last {DAYS} days)" if n else f"Nothing waiting on you (last {DAYS} days)")
 
 def thread():  # fuzzy match a user thread; prints state, git context, goal, last N messages
-    import subprocess
+    import subprocess, difflib
     Q = " ".join(os.environ.get("T3_Q", "").lower().split()); ALL = os.environ.get("T3_ALL") == "1"
     byid = []
     if Q and " " not in Q:
@@ -238,13 +238,55 @@ def projects():  # T3 projects with folder, thread count and last activity; also
 # acronyms then camelCase are split ("HTTPAuth" -> "HTTP_Auth", "googleAuth" -> "google_Auth"): token, secret, credential, password, keys, .env, .ssh, .gnupg, "auth" as its own word
 SENSITIVE_NAME = r"token|secret|credential|passw|keychain|private[-_.]?key|id_(?:rsa|dsa|ecdsa|ed25519)|\.env(?:rc)?(?![a-z])|\.pem$|\.p12$|\.pfx$|\.key$|^\.(?:ssh|gnupg|aws|netrc|npmrc|pypirc)$|(?:^|[^a-z0-9])o?auth(?!or(?!i[sz]))"
 _SENSITIVE = re.compile(SENSITIVE_NAME, re.I)
-def secret_name(n):  # Secrets, auth.json, HTTPAuth, MyToken, .env, id_rsa: never opened, not even sized (author.md is fine)
-    n = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", n); n = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", n)
+_CAMEL_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
+def secret_name(n):
+    if not n.islower():
+        n = _CAMEL_2.sub(r"\1_\2", _CAMEL_1.sub(r"\1_\2", n))
     return bool(_SENSITIVE.search(n))
 
+def _win_sys_times(ctypes):
+    class FT(ctypes.Structure): _fields_ = [("lo", ctypes.c_uint32), ("hi", ctypes.c_uint32)]
+    i, k, u = FT(), FT(), FT()
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u)): return None
+    val = lambda f: (f.hi << 32) | f.lo
+    return val(i), val(k), val(u)
+
+def _win_pid_alive(pid, ctypes):
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return True if k32.GetLastError() == 5 else False
+    try:
+        code = ctypes.c_uint32()
+        return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259
+    finally:
+        k32.CloseHandle(h)
+
+def _dir_size(root):
+    tot = 0; stack = [root]
+    while stack:
+        cur = stack.pop()
+        try: it = os.scandir(cur)
+        except OSError: continue
+        with it:
+            for e in it:
+                if secret_name(e.name): continue
+                try:
+                    if e.is_dir(follow_symlinks=False): stack.append(e.path)
+                    elif e.is_file(follow_symlinks=False): tot += e.stat(follow_symlinks=False).st_size
+                except OSError: pass
+    return tot
+
 def health():
-    import socket, subprocess, shutil, platform
+    import socket, subprocess, shutil, platform, time
     OS = platform.system()
+    win_ctypes = None; cpu_t0 = None; cpu_wall0 = 0.0
+    if OS == "Windows":
+        import ctypes
+        win_ctypes = ctypes
+        try: cpu_t0 = _win_sys_times(ctypes); cpu_wall0 = time.monotonic()
+        except Exception: cpu_t0 = None
     def sh(cmd):  # argument lists only, never a shell string
         try: return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
         except Exception: return ""
@@ -258,7 +300,11 @@ def health():
     if not isinstance(host, str) or len(host) > 64: host = None
     alive = False
     if pid:
-        alive = str(pid) in sh(["tasklist", "/FI", f"PID eq {pid}", "/NH"]) if OS == "Windows" else bool(sh(["ps", "-p", str(pid), "-o", "pid="]).strip())
+        if OS == "Windows":
+            try: alive = _win_pid_alive(pid, win_ctypes)
+            except Exception: alive = str(pid) in sh(["tasklist", "/FI", f"PID eq {pid}", "/NH"])
+        else:
+            alive = bool(sh(["ps", "-p", str(pid), "-o", "pid="]).strip())
     listen = False
     if port:
         try: socket.create_connection(("127.0.0.1", int(port)), 1).close(); listen = True
@@ -284,13 +330,7 @@ def health():
         print(f"{'STUCK? ' if h > 1 and quiet > 0.5 else ''}live run: {title} | {st} for {h:.1f}h, last activity {quiet*60:.0f} min ago")
     for title, kind, at in q(f"select t.title, x.kind, x.created_at from {RQ} x join {TH} t using(thread_id) where {ASKS_USER}"):
         print(f"pending {kind}: {title} since {loc(at)}" + (" (stale >24h)" if ago_h(at) > 24 else ""))
-    tot = 0
-    for root, dirs, files in os.walk(D):
-        dirs[:] = [d for d in dirs if not secret_name(d)]
-        for f in files:
-            if secret_name(f): continue
-            try: tot += os.path.getsize(os.path.join(root, f))
-            except OSError: pass
+    tot = _dir_size(D)
     print(f"T3 data folder: {tot/1e9:.2f} GB (secret and token files skipped)")
     du = shutil.disk_usage(os.path.expanduser("~")); print(f"disk: {du.free/1e9:.0f} GB free of {du.total/1e9:.0f} GB ({du.used/du.total*100:.0f}% used{'; on macOS trust Settings/diskutil for total used' if OS == 'Darwin' else ''})")
     if OS == "Darwin":
@@ -300,11 +340,24 @@ def health():
         print(f"memory: ~{avail/1e9:.1f} GB available of {mem/1e9:.0f} GB | pressure: {(sh(['memory_pressure']).strip().splitlines() or [''])[-1]}")
         print("load avg:", os.getloadavg(), "cores", os.cpu_count())
     elif OS == "Windows":
-        import ctypes
+        ctypes = win_ctypes
         class M(ctypes.Structure): _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in ("tot", "av", "tp", "ap", "tv", "avv", "ext")]
         m = M(); m.l = ctypes.sizeof(M); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
         print(f"memory: {m.av/1e9:.1f} GB available of {m.tot/1e9:.0f} GB ({m.load}% used)")
-        print("cpu load %:", sh(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average"]).strip(), "| cores", os.cpu_count())
+        cpu_pct = ""
+        if cpu_t0 is not None:
+            rem = 0.15 - (time.monotonic() - cpu_wall0)
+            if rem > 0: time.sleep(rem)
+            try:
+                cpu_t1 = _win_sys_times(ctypes)
+                if cpu_t1:
+                    di, dk, du_ = cpu_t1[0] - cpu_t0[0], cpu_t1[1] - cpu_t0[1], cpu_t1[2] - cpu_t0[2]
+                    tot_t = dk + du_
+                    if tot_t > 0: cpu_pct = str(max(0, min(100, round((tot_t - di) * 100 / tot_t))))
+            except Exception: pass
+        if not cpu_pct:
+            cpu_pct = sh(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average"]).strip()
+        print("cpu load %:", cpu_pct, "| cores", os.cpu_count())
     else:
         mi = dict(l.split(":", 1) for l in open("/proc/meminfo")); kb = lambda k: int(mi[k].split()[0]) * 1024
         print(f"memory: {kb('MemAvailable')/1e9:.1f} GB available of {kb('MemTotal')/1e9:.0f} GB"); print("load avg:", os.getloadavg(), "cores", os.cpu_count())
