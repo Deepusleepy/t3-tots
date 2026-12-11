@@ -402,9 +402,10 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
   fs.copyFileSync(path.join(__dirname, "..", "tools", "t3ctl"), path.join(tmp, "t3ctl"));
   fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
   fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
+  let shellHits = 0;
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify(shell()));
+    if (u === "/api/orchestration/shell") { shellHits++; return res.end(JSON.stringify(shell())); }
     if (u.startsWith("/api/orchestration/threads/")) return res.end(JSON.stringify({ projection: projection(u.slice("/api/orchestration/threads/".length)) }));
     res.statusCode = 404; res.end("{}");
   });
@@ -434,7 +435,7 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
   fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
   const run = (...a) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3ctl"), ...a], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
     (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
-  return { tmp, run, close: () => srv.close() };
+  return { tmp, run, shellHits: () => shellHits, close: () => srv.close() };
 }
 test("files: a file reached through a linked folder that points outside the project is not copied", async () => {
   const fs = require("fs"), os = require("os");
@@ -643,6 +644,37 @@ test("fork without --run and diff --turn skip the projection fetch they do not u
     r = await t3.run("threads", "--limit", "100000");
     assert.equal(r.code, 0, r.out.slice(0, 200));
     assert.equal(r.out.trim().split("\n").length, 500, "threads --limit is capped at 500");
+  } finally { t3.close(); }
+});
+test("exact-id fast path: read/diff/fork by full id skip the shell when the projection row carries the needed fields; missing fields fall back", async () => {
+  const FULL = "12345678-90ab-cdef-1234-567890abcdef";
+  const row = { id: FULL, title: "Exact thread", status: "idle", projectId: "p1" };
+  let withStatus = true;
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [{ id: "p1", title: "P", workspaceRoot: "/w/p" }], threads: [row], archivedThreads: [] }),
+    projection: () => ({ thread: withStatus ? row : { id: FULL, title: "Exact thread", projectId: "p1" }, runs: [], turnItems: [{ type: "assistant_message", text: "Done." }], runtimeRequests: [], checkpoints: [{ id: "c1", status: "ok" }] }),
+    onRpc: (tag) => (tag === "orchestration.getFullThreadDiff" ? { diff: "diff body" } : {}),
+  });
+  try {
+    let before = t3.shellHits();
+    let r = await t3.run("read", "--thread", FULL);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /status=idle/);
+    assert.equal(t3.shellHits() - before, 0, "read by full id with status present: no shell fetch");
+    r = await t3.run("diff", "--thread", FULL);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /diff body/);
+    assert.equal(t3.shellHits() - before, 0, "diff by full id: no shell fetch (checkpoint count reuses the same projection)");
+    r = await t3.run("fork", "--thread", FULL);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /forked/);
+    assert.equal(t3.shellHits() - before, 0, "fork by full id: no shell fetch");
+    withStatus = false; // projection row without status: read must fall back to the shell and still print it
+    before = t3.shellHits();
+    r = await t3.run("read", "--thread", FULL);
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /status=idle/);
+    assert.ok(t3.shellHits() - before >= 1, "read falls back to shell when the projection row lacks status");
+    before = t3.shellHits();
+    r = await t3.run("read", "--thread", "Exact thread");
+    assert.equal(r.code, 0, r.out);
+    assert.ok(t3.shellHits() - before >= 1, "title lookups keep the shell path");
   } finally { t3.close(); }
 });
 test("new --attach: unsupported types and oversized images are refused before anything is sent", async () => {

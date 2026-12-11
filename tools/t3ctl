@@ -2,7 +2,7 @@
 // t3ctl - tiny client for the local T3 Code server (T3 Tots). Needs Node 22+.
 // Token: the `token` file next to this script (never printed). T3 data: T3CODE_HOME (default ~/.t3) + /userdata.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
-const { LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
+const { LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime, idLike } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3ctl. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -105,6 +105,19 @@ function pickProject(all, q) {
   const m = all.filter((p) => norm(p.title).includes(norm(q))); if (m.length > 1) amb(m);
   if (!m.length) throw new Error(`NOT_FOUND: no project matches "${q}" (list them with: t3ctl projects; add one with: t3 project add <path>)`);
   return m[0];
+}
+// Exact-id fast path (read/pending/diff/fork): one projection fetch instead of the full shell snapshot (measured
+// 713KB at 2,000 threads / 7.2MB at 20,000 vs ~0.5KB for one projection). Accepted only when the projection's thread
+// row carries every field the caller reads (need): live payloads prove id/title/projectId, but derived fields
+// (status, activeRunId, pendingRuntimeRequest, ...) are computed for shell rows server-side and are NOT assumed
+// here - a row missing any needed field falls back to the shell lookup unchanged. Full-length ids only (32+ chars):
+// shorter prefixes keep the shell path so they never pay a wasted fetch.
+async function findThreadExact(q, need = ["id"]) {
+  if (!idLike(q) || String(q).length < 32) return null;
+  try {
+    const p = (await thread(q)).projection;
+    return p && p.thread && p.thread.id === q && need.every((f) => f in p.thread) ? { t: p.thread, p } : null;
+  } catch { return null; }
 }
 async function findThread(q, s = null, loadArchived = null) {
   if (!q || q === true) throw new Error("--thread <id|title> is required");
@@ -295,7 +308,7 @@ function promptOf(o) { // --prompt-file keeps long prompts out of shell quoting
   if (o["prompt-file"] && o["prompt-file"] !== true) { const f = String(o["prompt-file"]).replace(/^~(?=$|[\/\\])/, HOME); const x = decodeText(fs.readFileSync(f)); if (!x.trim()) throw new Error(`--prompt-file ${f} is empty`); return x; }
   return o.prompt && o.prompt !== true ? String(o.prompt) : "";
 }
-async function printLast(id, n) { const snap = await thread(id); for (const m of messages(snap).slice(-n)) console.log(`[${m.role}] ${clean(m.text)}`); }
+async function printLast(id, n, proj = null) { const snap = proj ? { projection: proj } : await thread(id); for (const m of messages(snap).slice(-n)) console.log(`[${m.role}] ${clean(m.text)}`); }
 
 // --- runtime requests (questions / approvals) ---
 const SKIP_KINDS = new Set(["dynamic_tool_call", "auth_refresh"]);
@@ -731,7 +744,7 @@ const main = async () => {
     console.log(`${clean(t.title)}  active=${t.activeRunId || "none"}  queued=${runs.length}${runs.some((r) => r.queueHeld) ? `  (queue held: t3ctl queue --thread ${t.id} --resume)` : ""}`);
     for (const r of runs.sort((a, b) => (a.queuePosition || a.ordinal) - (b.queuePosition || b.ordinal))) console.log(`${r.id}  ${watchClean(textOf(r) || "(text not found)", 140)}`);
   }
-  else if (cmd === "read") { const t = await findThread(o.thread); console.log(`${t.id}  ${clean(t.title)}  status=${t.status}`); await printLast(t.id, +o.last || 6); }
+  else if (cmd === "read") { const ex = await findThreadExact(o.thread, ["id", "title", "status"]); const t = ex ? ex.t : await findThread(o.thread); console.log(`${t.id}  ${clean(t.title)}  status=${t.status}`); await printLast(t.id, +o.last || 6, ex ? ex.p : null); }
 
   else if (cmd === "archive" || cmd === "unarchive") { const t = await findThread(o.thread); const want = cmd === "archive";
     if (want && (t.activeRunId || threadWaitingBg(t))) throw new Error(`THREAD_RUNNING: "${clean(t.title)}" is still running. Stop it first (t3ctl stop --thread ${t.id}), then archive it.`);
@@ -744,10 +757,10 @@ const main = async () => {
     const runId = t.activeRunId || (threadWaitingBg(t) ? (activeRunOf((await thread(t.id)).projection) || {}).id : null);
     if (!runId) { console.log("not running"); return; }
     await dispatch("run.interrupt", t.id, { runId, reason: "t3ctl", holdQueue: !!o.hold }); console.log(`interrupted run in "${clean(t.title)}"`); }
-  else if (cmd === "pending") { const t = await findThread(o.thread); const pend = pendingOf((await thread(t.id)).projection);
+  else if (cmd === "pending") { const ex = await findThreadExact(o.thread, ["id", "title"]); const t = ex ? ex.t : await findThread(o.thread); const pend = pendingOf(ex ? ex.p : (await thread(t.id)).projection);
     if (o.json) console.log(JSON.stringify(cleanEvent(pend))); else { if (!pend.length) console.log(`no open questions or approvals in "${clean(t.title)}"`); else { console.log(`${t.id}  "${clean(t.title)}"`); pend.forEach(printRequest); } } }
   else if (cmd === "answer") await answer(o);
-  else if (cmd === "diff") { const t = await findThread(o.thread); const n = o.turn ? null : (await thread(t.id)).projection.checkpoints.filter((c) => c.status !== "missing").length; // --turn already names the count: don't download the whole projection just to count checkpoints
+  else if (cmd === "diff") { const ex = await findThreadExact(o.thread, ["id"]); const t = ex ? ex.t : await findThread(o.thread); const n = o.turn ? null : (ex ? ex.p : (await thread(t.id)).projection).checkpoints.filter((c) => c.status !== "missing").length; // --turn already names the count: don't download the whole projection just to count checkpoints; the exact-id fetch already has it when present
     const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: +o.turn || n }); console.log(d.diff ? clean(d.diff) : "(empty diff - project may not be a git repo)"); }
   else if (cmd === "files") { const s = await shell(); const t = await findThread(o.thread, s); const fl = await changedFiles(t, !!o["last-turn"], o.include === undefined ? [] : String(o.include).split(",").map((x) => x.trim()).filter(Boolean), s);
     const outDir = path.join(__dirname, "out"); if (o.copy !== "no") fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
@@ -828,7 +841,7 @@ const main = async () => {
       const allLines = await Promise.all(ls.map((l) => prLines(prRef(o, t, l)))); for (const lines of allLines) for (const l of lines) console.log(l); return; }
     if (!o.project || !o.repo || !o.number) throw new Error("usage: pr --thread t [--number n]  |  pr --project p --repo owner/name --number n");
     const p = await findProject(o.project); await printPr({ projectId: p.id, repository: String(o.repo), number: +o.number }); }
-  else if (cmd === "fork") { const t = await findThread(o.thread); const runs = o.run ? ((await thread(t.id)).projection.runs || []) : []; // the projection is only needed to validate --run
+  else if (cmd === "fork") { const ex = await findThreadExact(o.thread, ["id", "projectId", "title"]); const t = ex ? ex.t : await findThread(o.thread); const runs = o.run ? ((await thread(t.id)).projection.runs || []) : []; // the projection is only needed to validate --run
     if (o.run && !runs.some((r) => r.id === o.run)) throw new Error(`no run ${o.run} in "${clean(t.title)}" (see: t3ctl raw --thread ${t.id})`);
     const target = `thread:project:${t.projectId}:${uuid()}`;
     await dispatch("thread.fork", undefined, { createdBy: "user", creationSource: "web", sourceThreadId: t.id, targetThreadId: target, sourcePoint: o.run ? { type: "run", runId: String(o.run) } : { type: "latest_stable" }, ...(o.title ? { title: String(o.title) } : {}) });
