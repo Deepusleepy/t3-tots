@@ -117,7 +117,7 @@ async function startFake(given = {}) {
       const c = child; c.exited = new Promise((r) => c.on("close", (code) => r(code)));
       return c;
     },
-    async stop() { if (!child) return; const c = child; child = null; if (c.exitCode === null) c.kill(); await c.exited; },
+    async stop() { if (!child) return; const c = child; child = null; if (c.exitCode === null) c.kill(); await c.exited; if (process.platform === "win32") { try { if (+fs.readFileSync(path.join(dir, "listen.pid"), "utf8") === c.pid) fs.unlinkSync(path.join(dir, "listen.pid")); } catch {} } },
     async waitFor(pred, ms = 8000, what = "condition") {
       const end = Date.now() + ms;
       while (Date.now() < end) { if (pred()) return; await new Promise((r) => setTimeout(r, 40)); }
