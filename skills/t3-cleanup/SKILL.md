@@ -39,8 +39,9 @@ python3 cleanup/scan.py ROOT --dupes --stale-days 30 --out out/scan.json
 Working thresholds for the report: drill into folders of 5 GB or more. List folders and files of 1 GB or more. Flag build and dependency folders of 0.1 GB or more with their last-modified date, and put those idle over 30 days in the Ask tier.
 
 ## 4. Pattern detectors (scan.py + manual)
-`scan.py` automatically tags known categories (see Location table), stale project artifacts (checked against sibling marker files like `package.json`/`Cargo.toml`/`ProjectSettings`; skip repos with live runs or uncommitted `git status`, include copies in Downloads/backups), duplicates (size -> 64 KB partial hash -> full hash, excluding hardlinks; never auto-pick which copy to keep), and large old files (>=1 GB, >1 year old, plus installers whose extracted folder sits beside them).
+`scan.py` automatically tags known categories (see Location table), stale project artifacts (sibling marker files like `package.json`/`Cargo.toml`/`ProjectSettings` idle over `--stale-days`), duplicates (size -> 64 KB partial hash -> full hash, excluding hardlinks; never auto-pick which copy to keep), and large old files (>=1 GB, >1 year old).
 Check manually where relevant:
+- **Stale artifacts & installers:** skip projects with live runs or uncommitted work (`git status`); include copies in Downloads and backup folders, and installers whose extracted folder sits beside them.
 - **Orphans:** app-data folders in the Location table whose app is no longer installed (`/Applications`, `winget list`/uninstall registry, `dpkg -l`/`rpm -qa`). Always Ask tier.
 - **Old versions:** extra SDK/runtime versions (`nvm`/`fnm`/`volta`, `pyenv`, `rustup`, Android platforms/system-images, Xcode simulator runtimes, JetBrains old IDEs, old VS Code extensions, old Linux kernels, `Windows.old`).
 - **Agents & VMs:** agent data/worktrees/scratch (Location table), Docker `docker_data.vhdx` / `Docker.raw` (clean via `docker system df` + prune then compact; **never delete the vhdx/raw file**), orphaned WSL `ext4.vhdx`, VirtualBox/UTM/Parallels images.

@@ -23,7 +23,7 @@ Reference only. It changes nothing by itself: the rules for acting are in t3-tot
 | Scheduled tasks | `tasks [--upsert ... \| --enable id \| --disable id \| --run id \| --delete id --yes]` |
 | Skills | `skills [list] [--from dir] [--to dir]`, `skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]` (copies these skills into another agent's skills folder; see the repo README) |
 
-Notes: `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `models` skips `<synthetic>`; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
+Notes: `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple, never the first one; an empty value is a usage error). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `models` skips `<synthetic>`; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
 
 ## Windows shell translations
 

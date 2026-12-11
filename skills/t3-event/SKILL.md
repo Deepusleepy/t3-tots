@@ -29,7 +29,7 @@ Show `approval.prompt`, the reason it asks (`approval.reason`; if missing, `node
 A choice you put to the user yourself also goes on a card, never in prose.
 
 ## Commands
-Call ListMachines for `machine` (ask if missing). Run from its tools folder (in memory, else `~/t3-tots`) using `node t3ctl` with full ids and single-quoted values (`'\''` in zsh/bash, `''` in PowerShell).
+Call ListMachines for `machine` (ask if none matches). Run from its tools folder (in memory, else `~/t3-tots`) using `node t3ctl` with full ids and single-quoted values (`'\''` in zsh/bash, `''` in PowerShell).
 - Offline computer with a "T3 routes" connector: answer a **question** via `t3_pending_request` (`respond` with exact picks, then `read` to verify; its close event says `answeredHere: false`, so send nothing). Never approve or decline via MCP: tell the user to handle it in T3 Code.
 - One question: `node t3ctl answer --thread '<threadId>' --request '<requestId>' --pick '<exact label>'` (or `--text '<words>'`).
 - Several questions / multi-select: one call with `--answers '{"<id>": "<label>", "<id>": ["<label>", "<label>"], "<id>": "<words>"}'`.
