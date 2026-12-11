@@ -103,6 +103,20 @@ class OtherUsers(unittest.TestCase):
         res = self.scan(tmp / "home" / "me", tmp / "home" / "other" / "deep", tmp / "home" / "me")
         self.assertIn("another user", res[0]["error"]); self.assertNotIn("error", res[1])
 
+    def test_deep_tree_counts_files_beyond_the_recursion_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            leaf = pathlib.Path(root).joinpath(*(["x"] * 65))
+            leaf.mkdir(parents=True)
+            (leaf / "data").write_bytes(b"x" * 8_000_000)
+            limit = sys.getrecursionlimit()
+            try:
+                sys.setrecursionlimit(60)
+                result = self.scan(root, root)[0]
+            finally:
+                sys.setrecursionlimit(limit)
+            self.assertEqual(result["errors"], 0)
+            self.assertEqual(result["tree"]["apparent_gb"], 0.01)
+
     def test_trailing_slash_on_accounts_root_still_skips_other_users(self):
         tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-")))
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -115,7 +129,7 @@ class OtherUsers(unittest.TestCase):
         try:
             a = type("A", (), {"min_gb": 0, "share": 0.05, "max_depth": 4, "stale_days": 90, "dupes": False, "dupe_min_mb": 50, "big_mb": 1000, "old_days": 365})()
             sc = mod.Scanner(a, str(tmp / "home"))
-            sc.walk(str(tmp / "home") + os.sep, os.stat(tmp / "home").st_dev, 0, "")
+            sc.walk(str(tmp / "home") + os.sep, os.stat(tmp / "home").st_dev)
         finally:
             os.environ.clear(); os.environ.update(env)
         self.assertEqual(len(sc.other_users), 1)

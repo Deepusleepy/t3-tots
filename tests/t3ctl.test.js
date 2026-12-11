@@ -4,6 +4,49 @@ const assert = require("node:assert/strict");
 const path = require("path");
 const t = require(path.join(__dirname, "..", "tools", "t3ctl"));
 
+test("a slow writer keeps its lock, then a crashed writer's lock can be recovered", () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3-lock-"));
+  const { withFileLock } = require("../tools/thread-match");
+  const file = path.join(dir, "record"), lock = file + ".lock";
+  try {
+    withFileLock(file, () => {
+      fs.utimesSync(lock, 1, 1);
+      assert.equal(withFileLock(file, () => "entered", { waitMs: 0, busy: () => "busy" }), "busy");
+    });
+    const dead = Number(require("node:child_process").execFileSync(process.execPath, ["-p", "process.pid"]));
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, dead + "." + require("node:crypto").randomUUID()), "");
+    fs.utimesSync(lock, 1, 1);
+    assert.equal(withFileLock(file, () => "entered", { waitMs: 0, busy: () => "busy" }), "entered");
+    assert.equal(fs.existsSync(lock), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("record releases only its own lock and retains the newest valid timestamps", () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3-record-"));
+  try {
+    for (const name of ["t3ctl", "thread-match.js"]) fs.copyFileSync(path.join(__dirname, "../tools", name), path.join(dir, name));
+    const file = path.join(dir, "started-here.json"), lock = file + ".lock";
+    const rows = Array.from({ length: 5000 }, (_, i) => [String(i), new Date(1e12 + i).toISOString()]);
+    fs.writeFileSync(file, JSON.stringify({ ...Object.fromEntries(rows), invalid: "bad date" }));
+    const hook = path.join(dir, "swap.js");
+    fs.writeFileSync(hook, `
+      const fs = require("fs"), rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (!to.endsWith("started-here.json")) return;
+        rename(to + ".lock", to + ".old");
+        fs.writeFileSync(to + ".lock", "successor");
+      };
+    `);
+    require("node:child_process").execFileSync(process.execPath, ["-r", hook, path.join(dir, "t3ctl"), "record", "--started", "new"], { timeout: 10000 });
+    const result = JSON.parse(fs.readFileSync(file));
+    assert.equal(Object.keys(result).length, 5000);
+    assert.ok(result.new && result["1"] && !result["0"] && !result.invalid);
+    assert.equal(fs.readFileSync(lock, "utf8"), "successor");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("deliveryOf: classifies where a sent message ended up", () => {
   const p = (runs, items = []) => ({ runs, turnItems: items });
   assert.equal(t.deliveryOf(p([{ userMessageId: "m", status: "running" }]), "m", "r1"), "started");

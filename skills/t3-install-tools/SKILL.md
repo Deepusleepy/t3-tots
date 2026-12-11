@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.9` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.10` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
@@ -49,13 +49,13 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.9"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.10"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "531fc75aa35daebf40552e9ea93a10574e632aea493e8a8d0e6d3cd3048d3052"],
- "tools/thread-match.js": ["thread-match.js", "5da69b64ebde84fac9465c82c17436a9766216c7097c3572cb7a2d2a69f1998e"],
- "tools/t3ctl": ["t3ctl", "ad4a195c0cc396938e70705132295b9d860a12a186201249ac1bb49fac273f3f"],
+ "tools/t3q.py": ["t3q.py", "d5bc9c55c07805359b4f67913739cb94b277dc3d35c975d640df4efb92d53192"],
+ "tools/thread-match.js": ["thread-match.js", "a10a56880b5e47148fde885ff21936acdbfdda90c78553948132af000903038b"],
+ "tools/t3ctl": ["t3ctl", "8fd96c76ca6f5030cc4f7e09c251898819c086805ed391998742e8eb4b16b5d4"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "15b99c83b4bde52ffcf0c9e3530af99ddce60b9ab903ca9badf7a94b73d2b25b"],
+ "tools/t3listen": ["t3listen", "68b63179ccb529b468f21348a5c8404e530c3db33c78fa140be349a8c10803ea"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],
@@ -65,7 +65,7 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "9b7c5d14a7cb5e420c55e78c449d09d4b455423e50a8b053126a9e4b7f925bb8"],
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "700de7c70d5a7f3f97fcfe7f3d3c36c8c281b933f0ac1d3a1a2f0ab0f52619cc"],
  "tools/cleanup/make_report.py": ["cleanup/make_report.py", "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }

@@ -6,6 +6,54 @@
 // A failed read is appended to NOT_FOUND; a weak match already in hand is kept; AMBIGUOUS is left as it is.
 "use strict";
 const net = require("net"), os = require("os");
+const fs = require("node:fs"), path = require("node:path"), { randomUUID } = require("node:crypto");
+
+function clearAbandoned(lock) {
+  try {
+    const st = fs.lstatSync(lock);
+    if (Date.now() - st.mtimeMs < 15000) return false;
+    if (st.isFile()) { fs.unlinkSync(lock); return true; }
+    if (!st.isDirectory()) return false;
+    const files = fs.readdirSync(lock);
+    if (files.length) {
+      if (files.length !== 1 || !/^\d+\.[a-f0-9-]{36}$/.test(files[0])) return false;
+      try { process.kill(parseInt(files[0], 10), 0); return false; }
+      catch (e) { if (e.code !== "ESRCH") return false; }
+      fs.unlinkSync(path.join(lock, files[0]));
+    }
+    fs.rmdirSync(lock);
+    return true;
+  } catch (e) {
+    if (e.code === "ENOENT") return true;
+    if (e.code === "ENOTEMPTY" || e.code === "ENOTDIR") return false;
+    throw e;
+  }
+}
+
+function withFileLock(file, change, { waitMs = 5000, busy } = {}) {
+  const lock = `${file}.lock`, owner = path.join(lock, `${process.pid}.${randomUUID()}`);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try { fs.mkdirSync(lock, { mode: 0o700 }); break; }
+    catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      if (clearAbandoned(lock)) continue;
+      if (Date.now() >= deadline && busy) return busy();
+      if (Date.now() >= deadline) throw new Error(`another command is writing ${path.basename(file)}; try again`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  fs.writeFileSync(owner, "", { flag: "wx", mode: 0o600 });
+  const release = () => {
+    if (!fs.existsSync(owner)) return;
+    fs.unlinkSync(owner);
+    fs.rmdirSync(lock);
+  };
+  process.once("exit", release);
+  try { return change(); }
+  finally { process.off("exit", release); release(); }
+}
+
 const norm = (s) => String(s == null ? "" : s).toLowerCase().replace(/\s+/g, " ").trim();
 const idLike = (q) => /^[A-Za-z0-9_:-]{8,}$/.test(String(q)); // no whitespace, 8+ chars; colons allowed (thread:project:…)
 const strongMatch = (t, q) => { q = String(q); return t.id === q || (q.length >= 8 && String(t.id).startsWith(q)) || norm(t.title) === norm(q); };
@@ -119,8 +167,8 @@ const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A
 const KEY_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|secrets?|passwds?|passwords?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token)`;
 const TOK_NAME = String.raw`(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?`;
 const QUOTED_VAL = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*["\\]?|'(?:[^'\\\r\n]|\\[^\r\n])*['\\]?`;
-const VAL = String.raw`(?:${QUOTED_VAL}|[^\s"',}\\\n]{4,})`;
-const TOK_VAL = String.raw`(?:${QUOTED_VAL}|(?!\d+(?:[.,_]\d+)*(?=$|[\s,.;}\])]))[^\s"',}\\\n]{4,})`;
+const VAL = String.raw`(?:${QUOTED_VAL}|\S{4,})`;
+const TOK_VAL = String.raw`(?:${QUOTED_VAL}|(?!\d+(?:[.,_]\d+)*(?=[,.;}\])]*(?:\s|$)))\S{4,})`;
 const RED = new RegExp(`(?<![A-Za-z0-9])(?:${SECRET_KEYS})|(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{1,16}[_-])?|(?<=%[0-9A-Fa-f]{2}))eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]{1,}|(?<![A-Za-z0-9_])(?:${KEY_NAME})["']?\\s*[:=]\\s*${VAL}|(?<![A-Za-z0-9_])(?:${TOK_NAME})["']?\\s*[:=]\\s*${TOK_VAL}|["']?\\bauthorization["']?\\s*[:=]\\s*(?:${QUOTED_VAL}|[^\\r\\n,}]+)|(?<=://)[^/\\s@?#]+(?=@)|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,}`, "gi");
 const COUNT_TOKEN_KEY = /^(?:(?:max|min|input|output|prompt|completion|cached|cache[_-](?:read|write|creation)|total|context|reasoning|thought)[_-]){1,4}tokens?$/i;
 const CRED_KEY = /^(?:(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:authorization|tokens?|secrets?|passwds?|passwords?|(?:api|secret|access|private|client)[_-]?(?:key|secret)s?)|[a-z][A-Za-z0-9]{0,24}(?:ApiKey|SecretKey|AccessKey|PrivateKey|ClientSecret|AccessToken|RefreshToken|AuthToken|Password|Passwd|Secret|Token))$/i;
@@ -142,4 +190,4 @@ function maskFields(value, key, mask) {
 }
 const redactValue = (value, key = "") => maskFields(value, key, redact);
 const cleanEvent = (value, key = "") => maskFields(value, key, clean);
-module.exports = { LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+module.exports = { withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

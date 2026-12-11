@@ -70,15 +70,29 @@ class Scanner:
         except OSError: rst=None
         s.has_blocks=hasattr(rst,"st_blocks")
         s.has_win_attrs=hasattr(rst,"st_file_attributes")
-    def walk(s, path, dev, d=0, rel="", in_sensitive=False, check_accounts=None):
+    def walk(s, path, dev):
         """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ)."""
+        stack = [s._walk_dir(path, dev, 0, False)]
+        result = None
+        while stack:
+            try:
+                child = stack[-1].send(result)
+            except StopIteration as done:
+                stack.pop()
+                result = done.value
+            else:
+                stack.append(child)
+                result = None
+        return result
+
+    def _walk_dir(s, path, dev, d, in_sensitive):
+        subdirs = []
         reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
         except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
         dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
-        if check_accounts is None:
-            check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
+        check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
         with it:
             for e in it:
                 try:
@@ -90,23 +104,7 @@ class Scanner:
                 if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
                     if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
-                    child_rel=f"{rel}/{e.name}" if rel else e.name
-                    child_sens=in_sensitive or (dupes_on and _sensitive_part(e.name))
-                    stale_idx=len(s.stale)
-                    t,ap,nw,ck,ch,c_htot,c_happ=s.walk(e.path, dev, d+1, child_rel, child_sens, e.name.lower() in ACCOUNT_PARENTS)
-                    if e.name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(e.path, nw, s.a.stale_days, now):
-                        del s.stale[stale_idx:]
-                        s.stale.append({"path":e.path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
-                    if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
-                    reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
-                    if ch:
-                        if len(ch)>len(hlinks):
-                            hlinks,ch=ch,hlinks
-                            htot,c_htot=c_htot,htot
-                            happ,c_happ=c_happ,happ
-                        for hk,hv in ch.items():
-                            if hk in hlinks: s.hardlink_dupes+=1
-                            else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
+                    subdirs.append((e.path, e.name))
                 elif stat.S_ISREG(mode):
                     sz=st.st_size; al=st.st_blocks*512 if has_blocks else sz; newest=max(newest,st.st_mtime)
                     if st.st_nlink>1 and st.st_ino:
@@ -120,6 +118,23 @@ class Scanner:
                         s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
                     if dupes_on and sz>=dupe_min and not in_sensitive and not _sensitive_part(e.name):
                         s.files_for_dupes.setdefault(sz,set()).add(e.path)
+        for child_path, name in subdirs:
+            child_sens=in_sensitive or (dupes_on and _sensitive_part(name))
+            stale_idx=len(s.stale)
+            t,ap,nw,ck,ch,c_htot,c_happ=yield s._walk_dir(child_path, dev, d+1, child_sens)
+            if name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(child_path, nw, s.a.stale_days, now):
+                del s.stale[stale_idx:]
+                s.stale.append({"path":child_path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
+            if keep_kids: kids[child_path]=(t,ap,nw,ck if t>=min_exp else None)
+            reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
+            if ch:
+                if len(ch)>len(hlinks):
+                    hlinks,ch=ch,hlinks
+                    htot,c_htot=c_htot,htot
+                    happ,c_happ=c_happ,happ
+                for hk,hv in ch.items():
+                    if hk in hlinks: s.hardlink_dupes+=1
+                    else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
@@ -195,7 +210,7 @@ def scan_one(root,a):
     sc=Scanner(a, root); dev=os.stat(root).st_dev
     du=shutil.disk_usage(root)
     t0=time.time()
-    total,app,nw,kids,_,_,_=sc.walk(root,dev,0,"")
+    total,app,nw,kids,_,_,_=sc.walk(root,dev)
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),

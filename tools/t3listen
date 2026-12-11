@@ -5,7 +5,7 @@
 // by POSTing JSON to the webhook in listen.json. No polling: it follows T3's live event stream. Needs Node 22+.
 // The webhook URL and headers live only in listen.json next to this script and are never printed.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), cp = require("child_process"), vm = require("vm");
-const { LIVE_RUN, pickThread, idLike, lookupThread, canonicalHost, validateRuntime, RED, clean, cleanEvent: sharedCleanEvent } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
+const { withFileLock, LIVE_RUN, pickThread, idLike, lookupThread, canonicalHost, validateRuntime, RED, clean, cleanEvent: sharedCleanEvent } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -192,11 +192,26 @@ function winUserSid() {
     return m ? `*${m[0]}` : null;
   } catch { return null; }
 }
-function lockDown(f) {
-  if (process.platform !== "win32") { fs.chmodSync(f, 0o600); return; }
-  const principal = winUserSid() || process.env.USERNAME;
-  if (!principal) { console.error("note: couldn't restrict listen.json permissions (no user identity)"); return; }
-  try { cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${principal}:F`], { stdio: "ignore", windowsHide: true }); } catch { console.error("note: couldn't restrict listen.json permissions (icacls)"); }
+let winPrincipal;
+function lockDown(f, folder = false) {
+  if (process.platform !== "win32") { fs.chmodSync(f, folder ? 0o700 : 0o600); return; }
+  winPrincipal ??= winUserSid() || process.env.USERNAME;
+  if (!winPrincipal) { console.error(`note: couldn't restrict ${path.basename(f)} permissions (no user identity)`); return; }
+  try {
+    cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${winPrincipal}:${folder ? "(OI)(CI)" : ""}F`], { stdio: "ignore", windowsHide: true, timeout: 5000 });
+  } catch { console.error(`note: couldn't restrict ${path.basename(f)} permissions (icacls)`); }
+}
+let stateTemp;
+function statePart() {
+  if (stateTemp) return stateTemp;
+  let dir = DIR;
+  if (process.platform === "win32") {
+    dir = path.join(DIR, ".listen-private");
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error("Invalid listener state folder");
+    lockDown(dir, true);
+  }
+  return stateTemp = path.join(dir, `${path.basename(STATE)}.${process.pid}.part`);
 }
 async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Name: value" lines (stops after an Authorization line, or at a blank line)
   const lines = [], rl = require("readline").createInterface({ input: process.stdin, output: process.stdin.isTTY ? process.stderr : undefined, terminal: !!process.stdin.isTTY });
@@ -212,20 +227,8 @@ async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Nam
   return { url, headers };
 }
 function saveConf(c) { const tmp = `${CONF}.${process.pid}.part`; fs.writeFileSync(tmp, JSON.stringify(c, null, 1) + "\n", { mode: 0o600 }); fs.renameSync(tmp, CONF); lockDown(CONF); }
-async function editConfig(edit) {
-  const lock = CONF + ".lock", deadline = Date.now() + 5000;
-  for (;;) {
-    try { fs.mkdirSync(lock, { mode: 0o700 }); break; }
-    catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      if (Date.now() >= deadline) die("CONFIG_BUSY", "Another command is editing listen.json. If no editor is running, check for a leftover listen.json.lock directory.");
-      await sleep(40);
-    }
-  }
-  const release = () => fs.rmdirSync(lock);
-  process.once("exit", release);
-  try { edit(); }
-  finally { process.off("exit", release); release(); }
+function editConfig(edit) {
+  return withFileLock(CONF, edit, { busy: () => die("CONFIG_BUSY", "Another command is editing listen.json. Try again shortly.") });
 }
 async function setup() {
   const { url, headers } = await readHook("T3 Tots listener setup");
@@ -795,7 +798,7 @@ function saveState() {
   const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt);
   let finalPayload = payload;
   if (nextAlive !== S.lastAlive) { S.lastAlive = nextAlive; finalPayload = JSON.stringify(S); }
-  const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, finalPayload, { mode: 0o600 });
+  const t = statePart(); fs.writeFileSync(t, finalPayload, { mode: 0o600 });
   for (let i = 0; ; i++) {
     try { fs.renameSync(t, STATE); lastSavedState = finalPayload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
     catch (e) { if (i >= 40 || !RENAME_BUSY.includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
@@ -1237,11 +1240,17 @@ async function onItem(ep, v, full, ctx = {}) {
 async function run() {
   C = loadConfig(); if (+process.versions.node.split(".")[0] < 22 || typeof WebSocket === "undefined") die("NODE_TOO_OLD", `t3listen needs Node 22 or newer (found ${process.version})`);
   if (!DRY) {
-    if (process.platform !== "win32") {
-      for (const f of [CONF, STATE, ALIVE, LOG, HERE, STARTED]) { try { if (fs.existsSync(f)) fs.chmodSync(f, 0o600); } catch {} }
+    withFileLock(PID, () => {
+      let other;
+      try { other = +fs.readFileSync(PID, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+      if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
+      fs.writeFileSync(PID, String(process.pid), { mode: 0o600 });
+    }, { waitMs: 0, busy: () => die("ALREADY_RUNNING", "another t3listen is starting") });
+    process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
+    for (const file of [CONF, STATE, ALIVE, LOG, LOG + ".1", HERE, STARTED]) {
+      try { if (fs.existsSync(file)) lockDown(file); }
+      catch (e) { if (e.code !== "ENOENT") console.error("note: couldn't restrict", path.basename(file), "permissions", e.code); }
     }
-    const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
-    fs.writeFileSync(PID, String(process.pid)); process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
     S = readJSON(STATE, { sent: {} }); S.sent = S.sent || {}; S.finished = S.finished || {}; S.failRepeat = S.failRepeat || {}; S.missed = { ...newMissed(), ...S.missed };
     const alive = readAlive(S); if (alive) S.lastAlive = alive;
     S.pausedUntil = Math.min(+S.pausedUntil || 0, Date.now() + 864e5); S.bots = S.bots || {};
@@ -1369,7 +1378,7 @@ function install() {
   const existingState = readJSON(STATE, null);
   if (existingState && Array.isArray(existingState.starts) && existingState.starts.length) {
     existingState.starts = [];
-    try { const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, JSON.stringify(existingState), { mode: 0o600 }); fs.renameSync(t, STATE); } catch {}
+    try { const t = statePart(); fs.writeFileSync(t, JSON.stringify(existingState), { mode: 0o600 }); fs.renameSync(t, STATE); } catch {}
   }
   const node = stableNode(process.execPath), args = installArgs();
   if (process.platform === "darwin") {
@@ -1403,7 +1412,12 @@ function uninstall() {
     const lnk = fs.existsSync(startupLnk()); if (lnk) fs.unlinkSync(startupLnk()); const procs = stopWinListeners();
     console.log(r.out.includes("task") || lnk ? `removed ${r.out.includes("task") ? `task "${TASK}"` : ""}${lnk ? " startup shortcut" : ""}${procs.length ? `, stopped ${procs.length} listener process(es)` : ""}` : `not installed${procs.length ? `; stopped ${procs.length} listener process(es)` : ""}`);
   } else { tryRun("systemctl", ["--user", "disable", "--now", unitName()]); const had = fs.existsSync(unitPath()); if (had) fs.unlinkSync(unitPath()); tryRun("systemctl", ["--user", "daemon-reload"]); console.log(had ? `removed ${unitName()}` : "not installed"); }
-  try { fs.unlinkSync(PID); } catch {}
+  withFileLock(PID, () => {
+    try {
+      const pid = +fs.readFileSync(PID, "utf8");
+      if (!pid || !pidIsListener(pid)) fs.unlinkSync(PID);
+    } catch (e) { if (e.code !== "ENOENT") throw e; }
+  });
 }
 function serviceArgs() { // what the autostart entry runs, to tell whether it was installed with --approvals
   try {

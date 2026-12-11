@@ -296,6 +296,21 @@ class T3qTest(unittest.TestCase):
         self.assertRegex(out, r"ESTIMATES: 8\.0M tokens .* \$8\.25")
         self.assertRegex(out, r"m: 8\.0M tok \S+ \$8\.25")
 
+    def test_usage_skips_malformed_records_before_deduplication(self):
+        make_db(self.dir)
+        now = int(dt.datetime.now().timestamp() * 1000)
+        good = [now, 0, 0, 1_000_000, 0, 0, 0, 0, "same", 2.5]
+        bad = [[now], [10**25] + good[1:], "junk", None, ["oops", 0, 0, 1, 0, 0, 0],
+               [now, 0, 0, 999, {}, 0, 0, 0, "same"], good[:8] + [["id"]],
+               [now, [], 0, 1, 0, 0, 0], good[:9] + [None, {}]]
+        cache = {"models": ["m"], "files": {"a": {"p": "codex", "r": bad + [good], "t": [good]}}}
+        with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        out, code = run(self.dir, "usage", rc=True)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"ESTIMATES: 1\.0M tokens .* \$2\.50")
+        self.assertIn("9 malformed usage record", out)
+
     def test_usage_negative_model_index_does_not_bill_last_model(self):
         make_db(self.dir)
         rates = {"expensive": {"input_cost_per_token": 10e-6, "output_cost_per_token": 0}}
