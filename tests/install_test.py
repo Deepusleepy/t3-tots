@@ -107,6 +107,27 @@ class Fetcher(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
         self.assertFalse(self.dst.exists()); self.assertFalse((self.tmp / "escape.txt").exists())
 
+    def test_diff_fetches_only_the_one_skill(self):
+        import http.server, threading
+        src = self.tmp / "rel-http"; shutil.copytree(ROOT / "skills", src / "skills"); shutil.copy(ROOT / "manifest.json", src)
+        live = self.tmp / "live-diff"; (live / "t3-status").mkdir(parents=True)
+        (live / "t3-status" / "SKILL.md").write_text("---\nname: t3-status\ndescription: x\n---\nMy edited copy.\n")
+        hits = []
+        class H(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self): hits.append(self.path); return super().do_GET()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=str(src), **k))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(self.tmp / "sync-diff"),
+                   "T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_address[1]}/"}
+            r = run(self.f, "skills", MANIFEST["version"], "--diff", "t3-status", dst=self.dst, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("My edited copy.", r.stdout)
+            self.assertEqual([h for h in hits if h.endswith("/SKILL.md")], ["/skills/t3-status/SKILL.md"])
+            self.assertEqual(hits.count("/manifest.json"), 1)
+        finally: srv.shutdown()
+
     def test_bad_manifest_skill_path_is_rejected(self):
         src = self.tmp / "bad-skill"; src.mkdir(); live = self.tmp / "live-skills"; live.mkdir()
         (src / "manifest.json").write_text(json.dumps({"version": "v1.5.2", "files": [{"kind": "skill", "path": "../../etc/passwd", "dest": "t3-status/SKILL.md", "sha256": "0" * 64}]}))

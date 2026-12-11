@@ -253,10 +253,13 @@ def backup(tag, files):  # copies of live skills in a folder of their own -> tha
         except FileExistsError: continue
     for f in files: shutil.copy(f, d / f"{f.parent.name}.SKILL.md")
     return d
-def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against that tag's manifest.json
+_MANIFESTS = {}  # tag+src -> parsed manifest: copy_at fetches base skills one at a time, but each tag's manifest is read once
+def rel_skills(tag, src=None, only=None):  # the tag's t3-* skills, each verified against that tag's manifest.json; only=<id> fetches just that one skill (for --diff)
     if src and (src / tag).is_dir(): src = src / tag  # a folder that holds several releases, one per tag
     rd = (lambda p: (src / p).read_bytes()) if src else None
-    m = json.loads((rd or (lambda p: fetch(tag, p)))("manifest.json"))
+    mkey = (tag, str(src))
+    if mkey not in _MANIFESTS: _MANIFESTS[mkey] = json.loads((rd or (lambda p: fetch(tag, p)))("manifest.json"))
+    m = _MANIFESTS[mkey]
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing written")
     items = []
     for f in [f for f in m["files"] if f.get("kind") == "skill"]:
@@ -265,6 +268,7 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
         want_sha = safe_sha(f.get("sha256"), "sha256")
         sid = dest.split("/")[0]
         if not sid.startswith("t3-") or dest != sid + "/SKILL.md": continue
+        if only and sid != only: continue  # manifest shape is still validated for every entry above; only the downloads are filtered
         items.append((sid, p, want_sha))
     fetched = fetch_many(tag, [p for _, p, _ in items], reader=rd)
     rel, bad = {}, []
@@ -277,7 +281,8 @@ def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against t
 def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=None):
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
-    m, rel = rel_skills(tag, SRC)
+    m, rel = rel_skills(tag, SRC, only=show)
+    if show and show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
     if not rel: print(f"skills: {tag} manifest lists no skills (before v1.4.0) - skill sync skipped"); return
     if IT in rel:
         t = rel[IT]; lv = LIVE / IT / "SKILL.md"
@@ -291,11 +296,13 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     boot = base or ((DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else None)
     if boot == tag: boot = None
     cache = {tag: rel}
-    def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline)
-        if t not in cache:
-            try: cache[t] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None)[1]
-            except (SystemExit, OSError, ValueError): cache[t] = {}
-        return cache[t].get(sid)
+    def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline); base releases are fetched one skill at a time, not whole
+        if t in cache: return cache[t].get(sid)
+        key = (t, sid)
+        if key not in cache:
+            try: cache[key] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None, only=sid)[1]
+            except (SystemExit, OSError, ValueError): cache[key] = {}
+        return cache[key].get(sid)
     repin = lambda sid, text: pin_fix(text, m, tag) if sid == IT else text  # its pins must be this release's in whatever is saved
     def template_copy(sid, a, b):  # a is exactly what a template shipped: its body, and the description that came with it
         if sealed(sid, a[1], a[2]): return True
