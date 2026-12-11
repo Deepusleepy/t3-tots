@@ -97,11 +97,12 @@ test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   assert.ok(l.endedAt({}, now) > 1e12); // a real "now", not epoch / year-2000 Date.parse(0)
 });
 
-test("tickLastAlive: freeze lastAlive while the socket is down", () => {
-  const last = Date.parse("2026-10-25T10:00:00Z"), now = Date.parse("2026-10-25T12:00:00Z");
-  assert.equal(l.tickLastAlive(true, last, now), now);
-  assert.equal(l.tickLastAlive(false, last, now), last);
-  assert.equal(l.tickLastAlive(false, undefined, now), undefined);
+test("tickLastAlive: follows the last message from T3; frozen while the socket is down or silent", () => {
+  const last = Date.parse("2026-10-25T10:00:00Z"), heard = Date.parse("2026-10-25T12:00:00Z");
+  assert.equal(l.tickLastAlive(true, last, heard), heard);
+  assert.equal(l.tickLastAlive(false, last, heard), last);
+  assert.equal(l.tickLastAlive(false, undefined, heard), undefined);
+  assert.equal(l.tickLastAlive(true, heard, last), heard, "an open socket T3 stopped answering on doesn't move it");
 });
 
 test("afterSnapshotListen: a close wins over an in-flight snapshot completion", async () => {
@@ -1661,4 +1662,104 @@ test("install: its output tells an agent on older skills that skills and tools m
   assert.match(note, /^NEXT \(for the agent that ran this\)/); assert.match(note, /"After an update"/); assert.match(note, /thread\.failed\.batch/);
   const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
   assert.equal((src.match(/installedLine\(`installed: /g) || []).length, 4, "every way install can succeed prints it");
+});
+
+test("mutating commands with --dry-run fail closed and write nothing", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-dry-run-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  const run = (args) => new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), ...args],
+    { env: { ...process.env, T3LISTEN_LABEL: "com.t3tots.test-dry-run" } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+  try {
+    for (const args of [
+      ["setup", "--dry-run"],
+      ["install", "--dry-run"],
+      ["uninstall", "--dry-run"],
+      ["bot", "add", "site", "--everything", "--dry-run"],
+      ["bot", "remove", "site", "--dry-run"],
+      ["subscribe", "main", "--events", "failed", "--dry-run"],
+      ["unsubscribe", "main", "--events", "failed", "--dry-run"],
+    ]) {
+      const r = await run(args);
+      assert.equal(r.code, 1, `${args.join(" ")}: ${r.out}`);
+      assert.match(r.out, /DRY_RUN_UNSUPPORTED/, `${args.join(" ")}: ${r.out}`);
+      assert.ok(!r.out.includes("T3 Tots listener setup"), `${args.join(" ")} must refuse before reading stdin`);
+    }
+    assert.equal(fs.existsSync(path.join(tmp, "listen.json")), false, "no listen.json was written");
+    assert.equal(fs.existsSync(path.join(tmp, "listen.pid")), false, "no pid file was written");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
+  const now = Date.parse("2026-12-03T17:30:00Z"), day = 24 * 3600e3;
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 2 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ threadId: "t", delivered: false, at: now - 20 * day }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 20 * day }, now, 0), false);
+  assert.equal(l.staleClosing({ closing: true }, now, 1440), false);
+  assert.equal(l.staleClosing(undefined, now, 1440), false);
+});
+
+test("staleClosing, live: drops stale closing close at startup and resends fresh closing close with preserved closedAt", async () => {
+  const fs = require("fs");
+  const f = await fakeT3.startFake();
+  try {
+    const now = Date.now(), day = 24 * 3600e3, freshClosedAt = now - 3600e3;
+    fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({
+      sent: {
+        "req-old": { threadId: "T-old", at: now - 5 * day, closing: true, closedAt: now - 3 * day },
+        "req-fresh": { threadId: "T-fresh", at: now - 2 * day, closing: true, closedAt: freshClosedAt },
+      },
+      finished: {}, failRepeat: {},
+    }));
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /req-old was undelivered for more than 1440 minutes; dropped/.test(f.out) && f.state() && !f.state().sent["req-fresh"], 8000, "stale dropped and fresh resent");
+    assert.equal(f.posts[0].event, "request.resolved");
+    assert.equal(f.posts[0].requestId, "req-fresh");
+    assert.equal(f.posts[0].resolvedAt, new Date(freshClosedAt).toISOString());
+    assert.equal(f.state().sent["req-old"], undefined);
+    assert.equal(f.state().sent["req-fresh"], undefined);
+  } finally { await f.close(); }
+});
+
+test("silent T3, live: a half-open connection recovers in-process and posts listener.unhealthy; repeated silence exits 1", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_MAX_SILENT_RECONNECTS: "2" });
+    await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    await fakeT3.sleep(900);
+    assert.doesNotMatch(f.out, /stopped answering/, "a T3 that answers each Ping is not silent");
+    f.silence(true);
+    await f.waitFor(() => /T3_SILENT: nothing from T3 since/.test(f.out) && f.posts.some((p) => p.event === "listener.unhealthy"), 10000, "silent socket detected and unhealthy posted");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 2, 10000, "in-process reconnect after T3 answers again");
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].reason, "t3-silent");
+    assert.equal(sent[0].machine, "m");
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: T3 stopped answering at /);
+    f.silence(true);
+    const code = await Promise.race([c.exited, fakeT3.sleep(15000).then(() => "timeout")]);
+    assert.equal(code, 1, "consecutive silent sockets eventually exit 1 as a last resort");
+  } finally { await f.close(); }
+});
+
+test("restarts, live: more than 3 starts in an hour post listener.unhealthy once; status shows last alive and starts", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    for (let i = 1; i <= 5; i++) {
+      f.start(); await f.waitFor(() => f.count(/watching 0 threads/) === i, 8000, `start ${i}`);
+      if (i === 4) await f.waitFor(() => f.posts.some((p) => p.event === "listener.unhealthy"), 8000, "the unhealthy event");
+      await f.stop();
+    }
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1, "at most one an hour");
+    assert.equal(sent[0].reason, "restarts"); assert.equal(sent[0].startsLastHour, 4);
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: it started 4 times in the last hour/);
+    const r = await f.cli(["status"]);
+    assert.match(r.stdout, /\nlast alive: .+ \(under a minute ago; the last message from T3\)\nstarts in the last hour: 5\n/);
+  } finally { await f.close(); }
 });
