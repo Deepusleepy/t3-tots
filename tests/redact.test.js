@@ -10,7 +10,7 @@ test("redact: hides keys, PEM blocks, JWTs, auth headers, URL userinfo, and snak
     ["gh" + "p_" + "a".repeat(25), "[redacted]"],
     ["AK" + "IA" + "0123456789ABCDEF", "[redacted]"],
     ["eyJ" + "a".repeat(20) + ".payload.sig", "[redacted]"],
-    ["Bearer%20eyJ" + "a".repeat(20) + ".payload.sig", "Bearer%[redacted]"],
+    ["Bearer%20eyJ" + "a".repeat(20) + ".payload.sig", "Bearer%20[redacted]"],
     ["x-eyJ" + "a".repeat(20) + ".payload.sig", "[redacted]"],
     ["https://deploy:s3cretpass@example.com/repo.git", "https://[redacted]@example.com/repo.git"],
     ["Authorization: Basic dXNlcjpwYXNz", "[redacted]"],
@@ -25,7 +25,7 @@ test("redact: hides keys, PEM blocks, JWTs, auth headers, URL userinfo, and snak
 });
 
 test("redact: preserves ordinary identifiers containing sk-, numeric token counts, and plain prose", () => {
-  for (const plain of ["task" + "-scheduler-retry-backoff-logic", "risk" + "-assessment-for-payments-v2", "author.md", "thread:project:1234567890", "max_tokens: 4096.", "input_tokens: 12000", "tokens: 1234 used", "maxTokens=4096"]) {
+  for (const plain of ["task" + "-scheduler-retry-backoff-logic", "risk" + "-assessment-for-payments-v2", "author.md", "thread:project:1234567890", "max_tokens: 4096.", "input_tokens: 12000", "tokens: 1234 used", "maxTokens=4096", "src/keyJsonParserUtilities.test.js", "HoneyJarControllerService.ts"]) {
     assert.equal(tm.redact(plain), plain);
   }
 });
@@ -55,6 +55,8 @@ test("cleanEvent: redacts text and credential keys, preserves ids, and does not 
     runId: "run-456",
     accessToken: "opaque-value",
     secretAccessKey: "another-opaque",
+    read_token: "hf_opaque_val",
+    write_token: "sanity_opaque_val",
     cache_read_input_tokens: "12345",
     title: `see ${home}/demo with ` + "sk-" + "ant-abcdefghijklmnopqrstuvwxyz0123",
     nested: [{ prompt: "https://u:p@example.com/x" }],
@@ -65,6 +67,8 @@ test("cleanEvent: redacts text and credential keys, preserves ids, and does not 
   assert.equal(out.runId, "run-456");
   assert.equal(out.accessToken, "[redacted]");
   assert.equal(out.secretAccessKey, "[redacted]");
+  assert.equal(out.read_token, "[redacted]");
+  assert.equal(out.write_token, "[redacted]");
   assert.equal(out.cache_read_input_tokens, "12345");
   assert.ok(!out.title.includes(home) && !out.title.includes("sk-ant-"), out.title);
   assert.equal(out.nested[0].prompt, "https://[redacted]@example.com/x");
