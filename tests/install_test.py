@@ -269,6 +269,24 @@ class ScanPrivate(unittest.TestCase):
         f = self.tmp / "ok.md"; f.write_text("nothing private\n")
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), *args, str(f)], capture_output=True, text=True, env=env)
 
+    def test_folder_scan_prunes_git_and_pycache(self):
+        gitobj = self.tmp / ".git" / "objects" / "ab"; gitobj.mkdir(parents=True)
+        (gitobj / "blob").write_text("ghp_" + "a" * 30 + "\n")
+        cache = self.tmp / "__pycache__"; cache.mkdir()
+        (cache / "x.pyc").write_text("ghp_" + "b" * 30 + "\n")
+        (self.tmp / "clean.txt").write_text("nothing to see here\n")
+        self.assertEqual(self.m.scan(list(self.m.files([str(self.tmp)])), []), [])
+
+    def test_redact_hits_never_prints_the_secret(self):
+        f = self.tmp / "leak.txt"; f.write_text("key ghp_" + "a" * 30 + " end\n")
+        env = {k: v for k, v in os.environ.items() if k not in ("T3TOTS_PRIVATE_WORDS", "T3TOTS_NO_PRIVATE_WORDS")}
+        env.update(HOME=str(self.tmp), T3TOTS_NO_PRIVATE_WORDS="1")
+        plain = subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), str(f)], capture_output=True, text=True, env=env)
+        self.assertIn("ghp_" + "a" * 30, plain.stdout)  # local debugging stays verbose
+        red = subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), "--redact-hits", str(f)], capture_output=True, text=True, env=env)
+        self.assertEqual(red.returncode, 1)
+        self.assertNotIn("ghp_", red.stdout); self.assertIn("[redacted]", red.stdout); self.assertIn("secret key", red.stdout)
+
     def test_no_private_words_fails_when_required_unless_opted_out(self):
         r = self.run_scan("--require-words"); self.assertEqual(r.returncode, 1); self.assertIn("NO_PRIVATE_WORDS", r.stdout); self.assertIn("warning:", r.stdout)
         r = self.run_scan("--require-words", optout=True); self.assertEqual(r.returncode, 0, r.stdout); self.assertIn("on purpose", r.stdout)

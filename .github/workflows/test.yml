@@ -64,7 +64,7 @@ jobs:
                   sys.exit(f"{f} must use CRLF line endings")
           PY
           python scripts/make-manifest.py --check
-          git ls-files -z | xargs -0 python scripts/scan-private.py --require-words
+          git ls-files -z | xargs -0 python scripts/scan-private.py --require-words --redact-hits
       - name: Python test suites (parallel)
         shell: bash
         run: |
