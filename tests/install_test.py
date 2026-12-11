@@ -341,7 +341,7 @@ class SmallTools(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("manifest ok", r.stdout)
         copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-"))
         for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d)
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("VERSION", "manifest.json"):
             shutil.copy(ROOT / f, copy)
         (copy / "tools" / "loose.py").write_text("print('not in TOOLS')\n")
@@ -352,7 +352,7 @@ class SmallTools(unittest.TestCase):
     def test_make_manifest_rejects_an_unsafe_dest(self):
         copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-bad-"))
         for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d)
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("VERSION", "manifest.json"):
             shutil.copy(ROOT / f, copy)
         p = copy / "scripts/make-manifest.py"
@@ -364,7 +364,7 @@ class SmallTools(unittest.TestCase):
     def test_make_manifest_rejects_a_duplicate_dest(self):
         copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-dup-"))
         for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d)
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("VERSION", "manifest.json"):
             shutil.copy(ROOT / f, copy)
         p = copy / "scripts/make-manifest.py"
