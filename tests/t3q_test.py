@@ -281,7 +281,7 @@ class T3qTest(unittest.TestCase):
         self.assertEqual(ns["_bind_host"]("::1.3773", 3773), "::1")
         self.assertEqual(ns["_bind_host"]("[::]:3773", 3773), "[::]")
         self.assertEqual(ns["_bind_host"]("0.0.0.0:3773", 3773), "0.0.0.0")
-        wre = ns["_make_home_re"](r"C:\Users\you", ignore_case=True)
-        self.assertEqual(wre.sub("~", r"at C:\Users\you. PS c:/users/you> dir C:\Users\your\x"), r"at ~. PS ~> dir C:\Users\your\x")
+        wre = ns["_make_home_re"](r"C:\Acct\me", ignore_case=True)
+        self.assertEqual(wre.sub("~", r"at C:\Acct\me. PS c:/acct/me> dir C:\Acct\mentor\x"), r"at ~. PS ~> dir C:\Acct\mentor\x")
 
 if __name__ == "__main__": unittest.main(verbosity=1)

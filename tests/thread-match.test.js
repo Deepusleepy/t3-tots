@@ -41,9 +41,9 @@ test("lookupThread: a thread in both the shell list and T3's archived list is on
 });
 
 test("homeRedactor: redacts slash variants and punctuation-followed paths without touching sibling users", () => {
-  const win = tm.homeRedactor("C:\\Users\\you");
-  assert.equal(win("at C:\\Users\\you. PS C:\\Users\\you> dir C:/Users/you/a C:\\Users\\you! C:\\Users\\you|x"), "at ~. PS ~> dir ~/a ~! ~|x");
-  assert.equal(win("C:\\Users\\your\\proj"), "C:\\Users\\your\\proj");
-  const nix = tm.homeRedactor("/Users/you");
-  assert.equal(nix("in /Users/you. and /Users/you/app not /Users/your/app"), "in ~. and ~/app not /Users/your/app");
+  const win = tm.homeRedactor("C:\\Acct\\me");
+  assert.equal(win("at C:\\Acct\\me. PS C:\\Acct\\me> dir C:/Acct/me/a C:\\Acct\\me! C:\\Acct\\me|x"), "at ~. PS ~> dir ~/a ~! ~|x");
+  assert.equal(win("C:\\Acct\\mentor\\proj"), "C:\\Acct\\mentor\\proj");
+  const nix = tm.homeRedactor("/srv/acct/me");
+  assert.equal(nix("in /srv/acct/me. and /srv/acct/me/app not /srv/acct/mentor/app"), "in ~. and ~/app not /srv/acct/mentor/app");
 });
