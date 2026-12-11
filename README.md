@@ -125,7 +125,7 @@ Report security issues through [SECURITY.md](SECURITY.md).
 | `export.js`, `survey.js` | All | Redacted thread export and activity survey. |
 | `t3ui` + `ui-*.applescript` | macOS | UI fallback when the local API is down (needs Accessibility). |
 | `cleanup/scan.py` | All | Read-only disk usage scan. |
-| `cleanup/make_report.py`, `report/report.py` | Bot box | HTML cleanup report and project briefing generators. |
+| `cleanup/make_report.py`, `report/report.py` | All OSes + box | HTML cleanup report and project briefing generators. |
 | `t3ctl.cmd`, `t3listen.cmd` | Windows | `cmd` wrappers. In PowerShell, run `node t3ctl` directly. |
 
 ## Requirements

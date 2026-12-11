@@ -5,7 +5,7 @@
 // by POSTing JSON to the webhook in listen.json. No polling: it follows T3's live event stream. Needs Node 22+.
 // The webhook URL and headers live only in listen.json next to this script and are never printed.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), cp = require("child_process"), vm = require("vm");
-const { pickThread, idLike, lookupThread, canonicalHost, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
+const { LIVE_RUN, homeRedactor, pickThread, idLike, lookupThread, canonicalHost, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -30,7 +30,7 @@ function log(...a) {
         else logBytes = cur;
       } catch {}
     }
-    fs.appendFileSync(LOG, chunk);
+    fs.appendFileSync(LOG, chunk, { mode: 0o600 });
     logBytes += Buffer.byteLength(chunk);
   } catch {}
 }
@@ -246,7 +246,8 @@ const SKIP_KINDS = new Set(["dynamic_tool_call", "auth_refresh"]);
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks)
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
 const RED = new RegExp(`(${SECRET_KEYS}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|\\b(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
-const clean = (t) => { t = String(t).replace(RED, "[redacted]"); return HOME && HOME.length > 1 ? t.split(HOME).join("~") : t; };
+const redactHome = homeRedactor(HOME);
+const clean = (t) => redactHome(String(t).replace(RED, "[redacted]"));
 // every text field of an event (questions, option labels, approval prompt, title, answers, errors) is redacted before it is sent, logged or previewed; ids are kept
 function cleanEvent(v, k = "") {
   if (typeof v === "string") return /(^id$|Id$)/.test(k) ? v : clean(v);
@@ -254,7 +255,7 @@ function cleanEvent(v, k = "") {
   if (v && typeof v === "object") { for (const key of Object.keys(v)) v[key] = cleanEvent(v[key], key); return v; }
   return v;
 }
-const trim = (t, n) => { t = clean(t).replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
+const trim = (t, n) => { const s = String(t); t = clean(s.length > n + 1024 ? s.slice(0, n + 1024) : s).replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
 function contextOf(p, it) {
   const items = p.turnItems || [], end = it ? items.indexOf(it) : items.length; let user = null;
   for (let i = (end < 0 ? items.length : end) - 1; i >= 0; i--) {
@@ -753,7 +754,7 @@ function readAlive(st) {
 }
 function saveAlive(ms) {
   if (DRY || !Number.isFinite(ms) || ms <= lastSavedAlive) return;
-  try { fs.writeFileSync(ALIVE, String(ms)); lastSavedAlive = ms; } catch {}
+  try { fs.writeFileSync(ALIVE, String(ms), { mode: 0o600 }); lastSavedAlive = ms; } catch {}
 }
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
 function saveState() {
@@ -763,7 +764,7 @@ function saveState() {
   const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt);
   let finalPayload = payload;
   if (nextAlive !== S.lastAlive) { S.lastAlive = nextAlive; finalPayload = JSON.stringify(S); }
-  const t = STATE + ".part"; fs.writeFileSync(t, finalPayload);
+  const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, finalPayload, { mode: 0o600 });
   for (let i = 0; ; i++) {
     try { fs.renameSync(t, STATE); lastSavedState = finalPayload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
     catch (e) { if (i >= 40 || !RENAME_BUSY.includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
@@ -827,10 +828,11 @@ async function reconcile(ep, threadId, opts = {}) {
 // One event per run (keyed by run id in listen-state.json "finished", kept 14 days), so restarts never repeat one.
 // "finished"/"cancelled" only when the thread is left idle (a queued message starting next is not an end); "failed" always.
 // Sub-task threads (id "thread:delegated-task:...") are reported only when they fail.
-const DELEGATED = "thread:delegated-task:", ACTIVE = new Set(["running", "starting"]);
+const DELEGATED = "thread:delegated-task:";
+const isSubTask = (t) => !!(t && (String(t.id).startsWith(DELEGATED) || (meta.threads.get(t.id) || {}).rel === "subagent"));
 const END = { completed: "thread.finished", failed: "thread.failed", error: "thread.failed", cancelled: "thread.cancelled", interrupted: "thread.cancelled" };
 const END_WORD = { "thread.finished": "finished", "thread.failed": "failed", "thread.cancelled": "was cancelled" };
-const runSeen = new Map(); // threadId -> { status, activeRunId } last seen
+const runSeen = new Map(); // threadId -> { status, live, activeRunId } last seen
 // localTime: "Oct 21, 7:16 PM IST"; the default locale often names the zone only as GMT+5:30, so try a few English ones (same as t3ctl)
 let TZ_FMTS = null, LOCAL_FMT = null;
 const tzName = (d) => {
@@ -842,8 +844,13 @@ const tzName = (d) => {
 const localTime = (iso) => { const d = new Date(iso); if (!iso || !Number.isFinite(d.getTime())) return iso;
   if (!LOCAL_FMT) LOCAL_FMT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   return `${LOCAL_FMT.format(d)} ${tzName(d)}`.trim(); };
-const noteRun = (t) => { const prev = runSeen.get(t.id); runSeen.set(t.id, { status: t.status, activeRunId: t.activeRunId || null }); return prev; };
-const isActive = (t) => !!(t && (t.activeRunId || ACTIVE.has(t.status)));
+const noteRun = (t) => {
+  const prev = runSeen.get(t.id);
+  const live = !!(t.activeRunId || LIVE_RUN.has(t.status) || t.activityRunStatus);
+  runSeen.set(t.id, { status: t.status, live, activeRunId: t.activeRunId || (live && prev && prev.activeRunId) || null });
+  return prev;
+};
+const isActive = (t) => !!(t && (t.activeRunId || t.live || LIVE_RUN.has(t.status) || t.activityRunStatus));
 const isBusy = (t) => isActive(t) || (t && t.status === "queued"); // a queued message is about to start
 async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason }
   let p = opts.snap || null; // catch-up already read the thread once for all of its runs
@@ -851,14 +858,14 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
     try { p = await threadSnap(ep, t.id); } catch (err) { return { skip: `couldn't read thread: ${err.message}` }; }
     if (!p) return { skip: "thread gone" };
     const r = runId && (p.runs || []).find((x) => x.id === runId);
-    if (!runId || !r || END[r.status] || !opts.live) break; await sleep(1500);
+    if (!runId || !r || END[r.status] || r.status === "waiting" || !opts.live) break; await sleep(1500);
   }
   const ended = (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
   let run = (runId && (p.runs || []).find((r) => r.id === runId)) || ended.at(-1);
   if (!run) return { skip: "no run" };
   if (!run.startedAt) return { skip: "run never started (removed from the queue)" };
   const event = END[run.status] || (!isBusy(t) && END[t.status]); if (!event) return { skip: `run status ${run.status}` };
-  const delegated = t.id.startsWith(DELEGATED);
+  const delegated = isSubTask(t);
   if (delegated && event !== "thread.failed") return { skip: "sub-task thread that didn't fail" };
   const items = p.turnItems || [], txt = (x) => x.text ?? x.content ?? (x.message && x.message.text);
   const said = items.filter((x) => x.type === "assistant_message" && typeof txt(x) === "string" && txt(x).trim());
@@ -885,7 +892,7 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
 const AUTO = path.join(DIR, "autoresume.json"), STARTED = path.join(DIR, "started-here.json");
 const loadAuto = makeJsonCache();
 function autoResumeWanted(t) {
-  if (t.id.startsWith(DELEGATED)) return false;
+  if (isSubTask(t)) return false;
   const cfg = loadAuto(AUTO); if (cfg.enabled === false) return false;
   const projects = (Array.isArray(cfg.projects) ? cfg.projects : []).map((x) => String(x).toLowerCase());
   const proj = String(meta.projects.get(t.projectId) || "").toLowerCase();
@@ -894,13 +901,18 @@ function autoResumeWanted(t) {
 function wsRpc(ep, tag, payload) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${ep.base.replace("http", "ws")}/ws?orchestrationProtocol=2`, { headers: ep.H });
-    const to = setTimeout(() => { try { ws.close(); } catch {} reject(new Error("rpc timeout")); }, 30000);
+    let settled = false;
+    const done = (fn, v) => { if (settled) return; settled = true; clearTimeout(to); try { ws.close(); } catch {} fn(v); };
+    const to = setTimeout(() => done(reject, new Error("rpc timeout")), 30000);
     ws.onopen = () => ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] }));
-    ws.onmessage = (ev) => { let ms = JSON.parse(ev.data); if (!Array.isArray(ms)) ms = [ms];
+    ws.onmessage = (ev) => {
+      let ms; try { ms = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); }
+      if (!Array.isArray(ms)) ms = [ms];
       for (const m of ms) { if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
-        if (m._tag === "Exit" && m.requestId === "1") { clearTimeout(to); ws.close(); m.exit._tag === "Success" ? resolve(m.exit.value) : reject(new Error(JSON.stringify(m.exit.cause || m.exit).slice(0, 300))); }
-        if (m._tag === "Defect") { clearTimeout(to); ws.close(); reject(new Error("defect")); } } };
-    ws.onerror = (e) => { clearTimeout(to); reject(new Error(`ws error ${e.message || ""}`)); };
+        if (m._tag === "Exit" && m.requestId === "1") { return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify((m.exit && m.exit.cause) || m.exit || m).slice(0, 300))); }
+        if (m._tag === "Defect") return done(reject, new Error("defect")); } };
+    ws.onerror = (e) => done(reject, new Error(`ws error ${e.message || ""}`));
+    ws.onclose = () => done(reject, new Error("ws closed"));
   });
 }
 // usageLimitFields: webhook fields for a usage-limit stop. lastErrorClass / usageLimitResetAt
@@ -935,10 +947,11 @@ function usageLimitFields(t, run) {
     ...(armed || !busy ? {} : { autoResumeNote: "thread is already busy" }) };
 }
 async function armResume(ep, threadId, run) { // -> { usageLimit, autoResumeSet, ... } or null
+  if (run && run.lastErrorClass && run.lastErrorClass !== "usage_limit") return null;
   let t = null;
   for (let i = 0; i < 3 && !shellReadyToArm(t); i++) {
     if (i) await sleep(1500);
-    try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H }); const sh = r.ok ? await r.json() : {}; for (const p of sh.projects || []) if (!meta.projects.has(p.id)) meta.projects.set(p.id, p.title); t = (sh.threads || []).find((x) => x.id === threadId) || null; } catch {}
+    try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(15000) }); const sh = r.ok ? await r.json() : {}; for (const p of sh.projects || []) if (!meta.projects.has(p.id)) meta.projects.set(p.id, p.title); t = (sh.threads || []).find((x) => x.id === threadId) || null; } catch {}
   }
   const fields = usageLimitFields(t, run);
   if (!fields) return null; // not a usage-limit stop
@@ -993,15 +1006,17 @@ async function reportEnd(ep, t, runId, opts = {}) {
   } finally { if (runId) reporting.delete(runId); }
 }
 async function checkFinish(ep, t, prev) {
-  if (!prev || !isActive(prev)) return; // only a run that we saw running or starting
+  if (!prev || !isActive(prev)) return; // only a run that we saw active (running, starting, preparing, or waiting)
   const now = t.activeRunId || null;
   if (prev.activeRunId && prev.activeRunId === now) return; // same run still going
-  if (!prev.activeRunId && isBusy(t)) return; // still starting
+  if (isActive(t) && (!now || now === prev.activeRunId)) return; // still live (e.g. running -> waiting) on the same run
+  if (!prev.activeRunId && isBusy(t)) return; // still starting or waiting
+  if (isSubTask(t) && END[t.status] && END[t.status] !== "thread.failed") return;
   await reportEnd(ep, t, prev.activeRunId, { live: true });
 }
 function pruneFinished() {
   const refTime = Number.isFinite(S.lastAlive) && S.lastAlive > 0 ? S.lastAlive : Date.now();
-  const deliveredCut = refTime - 3 * 864e5, pendingCut = Date.now() - 14 * 864e5;
+  const deliveredCut = refTime - 6 * 36e5, pendingCut = Date.now() - 14 * 864e5;
   for (const [k, v] of Object.entries(S.finished)) {
     const cut = (v && (v.e || v.parked)) ? pendingCut : deliveredCut;
     if (!v || !v.at || v.at < cut) delete S.finished[k];
@@ -1141,13 +1156,14 @@ const keepWithLineage = (ids, threadMap) => {
   }
   return keep;
 };
+const reqId = (t) => (t && t.pendingRuntimeRequest && !t.pendingRuntimeRequest.userOnly ? t.pendingRuntimeRequest.id : null);
 async function onItem(ep, v, full, ctx = {}) {
   if (v.kind === "snapshot") {
     for (const p of v.snapshot.projects || []) meta.projects.set(p.id, p.title);
     if (!full) return; // later snapshots are project-metadata refreshes with no threads
     const live = new Set();
-    for (const t of v.snapshot.threads || []) { live.add(t.id); noteThread(t); known.set(t.id, t.pendingRuntimeRequest ? t.pendingRuntimeRequest.id : null); }
-    const check = new Set([...v.snapshot.threads.filter((t) => t.pendingRuntimeRequest).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)]);
+    for (const t of v.snapshot.threads || []) { live.add(t.id); noteThread(t); known.set(t.id, reqId(t)); }
+    const check = new Set([...v.snapshot.threads.filter((t) => reqId(t)).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)]);
     for (const tid of check) await reconcile(ep, tid, { startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) });
     const liveOrCheck = new Set([...live, ...check]);
     pruneThreadMaps([known, runSeen], liveOrCheck);
@@ -1163,8 +1179,8 @@ async function onItem(ep, v, full, ctx = {}) {
     const prevRun = noteRun(t);
     if (VERBOSE && prevRun && (prevRun.status !== t.status || prevRun.activeRunId !== (t.activeRunId || null))) log(`thread.updated "${clean(t.title)}" status ${prevRun.status} -> ${t.status}, run ${prevRun.activeRunId ? prevRun.activeRunId.slice(-12) : "-"} -> ${t.activeRunId ? t.activeRunId.slice(-12) : "-"}`);
     await checkFinish(ep, t, prevRun);
-    const now = t.pendingRuntimeRequest ? t.pendingRuntimeRequest.id : null, before = known.has(t.id) ? known.get(t.id) : null; known.set(t.id, now);
-    const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped).length;
+    const now = reqId(t), before = known.has(t.id) ? known.get(t.id) : null; known.set(t.id, now);
+    const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped && !s.closing).length;
     if (VERBOSE && (tracked || now !== before)) log(`thread.updated "${clean(t.title)}" pending ${before ? before.slice(-12) : "-"} -> ${now ? now.slice(-12) : "-"} (tracked ${tracked})`);
     if (now !== before || tracked > 1 || (tracked === 1 && !now)) await reconcile(ep, t.id, { expect: now });
   } else if (v.kind === "thread.removed") { known.delete(v.threadId); runSeen.delete(v.threadId); if (Object.values(S.sent).some((s) => s.threadId === v.threadId)) await reconcile(ep, v.threadId, { gone: "deleted" }); if (![...meta.threads.values()].some((x) => x.parent === v.threadId)) meta.threads.delete(v.threadId); }
@@ -1290,7 +1306,7 @@ function install() {
   const existingState = readJSON(STATE, null);
   if (existingState && Array.isArray(existingState.starts) && existingState.starts.length) {
     existingState.starts = [];
-    try { const t = STATE + ".part"; fs.writeFileSync(t, JSON.stringify(existingState)); fs.renameSync(t, STATE); } catch {}
+    try { const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, JSON.stringify(existingState), { mode: 0o600 }); fs.renameSync(t, STATE); } catch {}
   }
   const node = stableNode(process.execPath), args = installArgs();
   if (process.platform === "darwin") {
@@ -1473,7 +1489,7 @@ async function test() {
 async function previewFinish() { // print the run-end event the listener would send for a thread's latest ended run; posts nothing, saves nothing
   C = loadConfig(); const q = optv("--thread"); if (!q) die("USAGE", "preview-finish --thread <thread id or title>");
   const ep = endpoint(); if (!ep) die("NO_T3", "T3 Code isn't running here");
-  let sh = {}; try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H }); sh = r.ok ? await r.json() : {}; } catch {}
+  let sh = {}; try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(15000) }); sh = r.ok ? await r.json() : {}; } catch {}
   for (const pr of sh.projects || []) meta.projects.set(pr.id, pr.title); // so the preview names the project
   // live + archived (tools/thread-match.js, same as t3ctl). NOT_FOUND on an id-like query still asks T3 directly.
   // A failed archived-list read is included in that NOT_FOUND, same wording as t3ctl.

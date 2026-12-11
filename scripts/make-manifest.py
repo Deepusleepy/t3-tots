@@ -36,8 +36,8 @@ TOOLS = [  # repo path, installed path, targets, purpose
     *[(f"tools/macos/ui-{n}.applescript", f"ui-{n}.applescript", ["macos", "box"], "macOS UI fallback helper")
       for n in ("dump", "menuitem", "model", "press", "type")],
     ("tools/cleanup/scan.py", "cleanup/scan.py", ALL, "read-only disk scan"),
-    ("tools/cleanup/make_report.py", "cleanup/make_report.py", ["box"], "cleanup report builder"),
-    ("tools/report/report.py", "report/report.py", ["box"], "project report builder"),
+    ("tools/cleanup/make_report.py", "cleanup/make_report.py", ALL, "cleanup report builder"),
+    ("tools/report/report.py", "report/report.py", ALL, "project report builder"),
 ]
 
 
@@ -64,10 +64,11 @@ def build(version):
     shipped = {p for p, *_ in TOOLS}
     loose = sorted(set(repo_files("tools")) - shipped)
     if loose: raise SystemExit("UNLISTED_TOOL: add these to TOOLS in scripts/make-manifest.py: " + ", ".join(loose))
-    for d in sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir()) if (ROOT / "skills").is_dir() else []:
-        for f in sorted(x for x in d.rglob("*") if x.is_file() and not x.name.startswith(".") and "__pycache__" not in x.parts):
-            rel = f.relative_to(ROOT).as_posix()
-            files.append(entry(rel, f.relative_to(ROOT / "skills").as_posix(), "skill"))
+    for rel in sorted(repo_files("skills")):
+        parts = pathlib.PurePosixPath(rel).parts
+        if len(parts) < 3 or parts[1].startswith(".") or parts[-1].startswith(".") or "__pycache__" in parts:
+            continue
+        files.append(entry(rel, "/".join(parts[1:]), "skill"))
     return {"name": "t3-tots", "version": version, "repo": f"https://github.com/{REPO}",
             "raw_base": f"https://raw.githubusercontent.com/{REPO}/{version}/",
             "requires": {"python": ">=3.8", "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"},
@@ -75,7 +76,7 @@ def build(version):
 
 
 def main() -> int:
-    version = (ROOT / "VERSION").read_text().strip()
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     m = build(version)
     new = json.dumps(m, indent=1, ensure_ascii=False) + "\n"
     path = ROOT / "manifest.json"
