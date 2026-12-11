@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.3` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.4` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. Skill sync only reads and writes on the box (`/workspace/t3-tots-skill-sync/`) and changes only skills whose id starts with `t3-`; every other skill is left alone.
 
@@ -49,15 +49,15 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.3"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.4"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "97c70e77f826ea588033e1a992235ab472bb13b4afbc08c472c96d3d3cf86dc3"],
+ "tools/t3q.py": ["t3q.py", "3ac8cf985fb484182e16f6d728c643763fd4865ecaedd281ccd10995dabbe190"],
  "tools/thread-match.js": ["thread-match.js", "51e5fca662f3eb5c7e6c997794aaaf9084fd10451a9dea4fdce8d0ad85b56a92"],
- "tools/t3ctl": ["t3ctl", "6fff3de46c9c9eea88284972e3b1db4e6e659d9b681928c84cc117b133155d38"],
+ "tools/t3ctl": ["t3ctl", "971e1a8bcd2d919c197956dc52920d7899684768e1155c87b0a1b4ddb3583e12"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "44aa0bb063b35590bf55184eacd6e6d7907f2b11049cf74aee6574cbee0abcbc"],
+ "tools/t3listen": ["t3listen", "03478a83ab10f827808de9de300ccca28db49dfb46a0f7c0d946858368c507ae"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "b253baa42e698e2cf2bb85707a77ccfd0a05c25af999d97a92c19ec2a6fae7aa"],
+ "tools/export.js": ["export.js", "4f80c492202ae750dd07f05577a696b5d6e4e5bd31cc218f616f7c240a8b5976"],
  "tools/survey.js": ["survey.js", "f98f1e606b7fabd3c06a9a6db8a075fe32272bd14c674213e52746538e52d031"],
  "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
@@ -65,8 +65,8 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "9ec52a4bf18ceb1c7dcc91870b7a49432bf795a9d792188803dbe400a608f476"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "a43ec1beb22c61460df490da170403c755b11431d48dc81ad65d190def9f00ca"],
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "6bfcb6c7c851b57d4245eb6ec7397b4f54bfaea15bcb8d37c5a3b32862e473ee"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "849c3981417219236f00cfaf2a053fbc6ed4a6fedd36e0e1330d9c9bdadd0d08"],
  "tools/report/report.py": ["report/report.py", "f36cce5f7a06c95a3c2e7ac66ecf06c9b8627c5c0ee803e12845308a2cada84a"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))
