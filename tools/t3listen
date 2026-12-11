@@ -381,7 +381,14 @@ async function post(e, { presence = livePresence, send = fetch, config = C, stat
   try {
     const r = await send(config.url, { method: "POST", headers: { "content-type": "application/json", "user-agent": "t3listen", ...config.headers }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) });
     if (r.ok) return { ok: true, status: r.status };
-    let body = ""; try { body = await r.text(); } catch {}
+    let body = ""; try { // read at most 64 KB of an error body: it is only scanned for rate-limit phrases and logged (500 chars); an unbounded body from a broken webhook must not buffer whole megabytes on every retry
+      if (r.body && typeof r.body.getReader === "function") {
+        const reader = r.body.getReader(), dec = new TextDecoder(); let total = 0;
+        for (;;) { const { done, value } = await reader.read(); if (done) break; total += value.length; body += dec.decode(value, { stream: true }); if (total >= 65536) { try { await reader.cancel(); } catch {} break; } }
+        body += dec.decode();
+      } else body = await r.text();
+      body = body.slice(0, 65536);
+    } catch {}
     return { ok: false, status: r.status, body: redact(body), retry: RETRYABLE(r.status, body), pauseMs: rateLimitPause(r.status, body, r.headers ? r.headers.get("retry-after") : null), timedOut: r.status === 504 };
   } catch (err) { return { ok: false, status: 0, body: (err.cause && err.cause.code) || err.name, retry: true, timedOut: err.name === "TimeoutError" || err.name === "AbortError" }; }
 }
@@ -768,19 +775,28 @@ function saveAlive(ms) {
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
 function saveState() {
   if (DRY) return;
+  const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt); // fold the alive tick in before the one stringify
+  if (nextAlive !== S.lastAlive) S.lastAlive = nextAlive;
   const payload = JSON.stringify(S);
-  if (payload === lastSavedState) return;
-  const nextAlive = tickLastAlive(listening, S.lastAlive, heardAt);
-  let finalPayload = payload;
-  if (nextAlive !== S.lastAlive) { S.lastAlive = nextAlive; finalPayload = JSON.stringify(S); }
-  const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, finalPayload, { mode: 0o600 });
+  // A change to lastAlive alone is not worth rewriting the whole state file: the 13-byte listen-alive file carries it
+  // (readAlive merges both on load). Compare with lastAlive normalized away so the alive interval, which mutates
+  // S.lastAlive without touching lastSavedState, does not defeat the unchanged check on the next save.
+  const stripAlive = (s) => s.replace(/"lastAlive":\d+/g, '"lastAlive":0');
+  if (lastSavedState !== null && stripAlive(payload) === stripAlive(lastSavedState)) { lastSavedState = payload; return; }
+  const t = `${STATE}.${process.pid}.part`; fs.writeFileSync(t, payload, { mode: 0o600 });
   for (let i = 0; ; i++) {
-    try { fs.renameSync(t, STATE); lastSavedState = finalPayload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
+    try { fs.renameSync(t, STATE); lastSavedState = payload; if (S.lastAlive > lastSavedAlive) lastSavedAlive = S.lastAlive; return; }
     catch (e) { if (i >= 40 || !RENAME_BUSY.includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
   }
 }
 const known = new Map(); // threadId -> pendingRuntimeRequest.id last seen (null = none)
 const meta = { projects: new Map(), threads: new Map() };
+const dropThreadMeta = (id) => { // forget a thread's meta entry, and its parent's too when no child points at it any more (else ancestors leak until the next snapshot prune)
+  if ([...meta.threads.values()].some((x) => x.parent === id)) return;
+  const par = (meta.threads.get(id) || {}).parent;
+  meta.threads.delete(id);
+  if (par && ![...meta.threads.values()].some((x) => x.parent === par)) meta.threads.delete(par);
+};
 const wanted = (r) => r.status === "pending" && !SKIP_KINDS.has(r.kind) && (r.kind === "user_input" || C.approvals) && (r.responseCapability || {}).type !== "not_resumable";
 const staleClosing = (s, now = Date.now(), staleMin = 1440) => !!(s && s.closing && staleMin > 0 && Number.isFinite(s.closedAt || s.at) && now - (s.closedAt || s.at) > staleMin * 60000);
 
@@ -793,7 +809,7 @@ async function reconcile(ep, threadId, opts = {}) {
   // opts.expect: the request the live update named. The thread read can trail it by a moment, or fail once; without another
   // look the question would never be sent, because no further live update comes for it.
   for (let i = 0; !opts.gone; i++) {
-    let failed = null; try { p = await threadSnap(ep, threadId); } catch (err) { failed = err; }
+    let failed = null; try { p = i === 0 && opts.snap ? opts.snap : await threadSnap(ep, threadId); } catch (err) { failed = err; } // a just-read projection (from buildEnd) is this look's read; later looks fetch fresh
     if (!failed && (!opts.expect || !p || (p.runtimeRequests || []).some((r) => r.id === opts.expect))) { lagDone(opts.expect); break; }
     if (i >= 3 || lagging.has(opts.expect)) { stale = true; // looked enough for now: one read per later update, so other threads aren't held up
       if (failed) log(`couldn't read thread ${threadId.slice(0, 40)}: ${failed.message}`); else if (!lagging.has(opts.expect)) log(`request ${String(opts.expect).slice(-12)} is pending but T3's thread data doesn't show it yet; it is looked at again shortly`);
@@ -892,7 +908,7 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
     delegated, runId: run.id, status: run.status, threadStatus: t.status || null, startedAt: run.startedAt, completedAt: done, completedAtLocal: localTime(done),
     durationSec: run.startedAt ? Math.max(0, Math.round((Date.parse(done) - Date.parse(run.startedAt)) / 1000)) : null,
     lastReply: reply ? trim(txt(reply), 600) : null, ...(event === "thread.failed" && errText ? { error: trim(String(errText), 300) } : {}) };
-  return { e, run, replyText };
+  return { e, run, replyText, snap: p }; // the projection just read, so the reconcile after this needs no second fetch
 }
 // ---------- usage-limit auto-resume ----------
 // When a run fails on a usage limit in a watched project (autoresume.json "projects", none by default) or in a thread
@@ -955,12 +971,14 @@ function usageLimitFields(t, run) {
   return { usageLimit: true, autoResumeSet: armed, ...(resetAt ? { resumeAt: resetAt } : {}),
     ...(armed || !busy ? {} : { autoResumeNote: "thread is already busy" }) };
 }
-async function armResume(ep, threadId, run) { // -> { usageLimit, autoResumeSet, ... } or null
+async function armResume(ep, threadId, run, known = null) { // -> { usageLimit, autoResumeSet, ... } or null
   if (run && run.lastErrorClass && run.lastErrorClass !== "usage_limit") return null;
-  let t = null;
-  for (let i = 0; i < 3 && !shellReadyToArm(t); i++) {
-    if (i) await sleep(1500);
-    try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(15000) }); const sh = r.ok ? await r.json() : {}; for (const p of sh.projects || []) if (!meta.projects.has(p.id)) meta.projects.set(p.id, p.title); t = (sh.threads || []).find((x) => x.id === threadId) || null; } catch {}
+  // The caller usually already holds this thread's shell row (the update that triggered the end); when it reads ready,
+  // arming needs no fetch at all. Otherwise one shell refresh - the old 3x fetch + 1.5s-sleep poll could never arm a
+  // thread that is busy with a newer run, and cost ~3s and three full-shell downloads on every busy usage-limit end.
+  let t = known && known.id === threadId ? known : null;
+  if (!shellReadyToArm(t)) {
+    try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(15000) }); const sh = r.ok ? await r.json() : {}; for (const p of sh.projects || []) meta.projects.set(p.id, p.title); t = (sh.threads || []).find((x) => x.id === threadId) || t; } catch {}
   }
   const fields = usageLimitFields(t, run);
   if (!fields) return null; // not a usage-limit stop
@@ -1002,16 +1020,17 @@ async function reportEnd(ep, t, runId, opts = {}) {
     for (const run of ended) await reportEnd(ep, t, run.id, { ...opts, snap: p });
     return;
   }
-  const { e, skip, run, replyText, late } = await buildEnd(ep, t, runId, opts);
+  const { e, skip, run, replyText, late, snap } = await buildEnd(ep, t, runId, opts);
   if (late) countLate(t, late, !!opts.deferSave);
-  if (!e) { if (VERBOSE) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return; }
-  if (S.finished[e.runId]) return;
-  if (e.event === "thread.failed" && !e.delegated) { const a = await armResume(ep, t.id, run); if (a) Object.assign(e, { usageLimit: true }, a); }
+  if (!e) { if (VERBOSE) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return snap || null; }
+  if (S.finished[e.runId]) return snap || null;
+  if (e.event === "thread.failed" && !e.delegated) { const a = await armResume(ep, t.id, run, t); if (a) Object.assign(e, { usageLimit: true }, a); }
   cleanEvent(e); // before it is saved: listen-state.json never holds a raw title, project or reply
   const { skip: why, note } = filterDecision(C.filters, e.event, replyText);
   if (note) log(`${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} is sent: ${note}`);
   if (why) { S.finished[e.runId] = { threadId: t.id, at: Date.now() }; saveState(); log(`not sent: ${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} (${why})`); return; } // marked reported, so catch-up skips it too
   S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveState(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
+  return snap || null; // checkFinish hands this to the reconcile that follows, so one update reads the thread once
   } finally { if (runId) reporting.delete(runId); }
 }
 async function checkFinish(ep, t, prev) {
@@ -1021,7 +1040,7 @@ async function checkFinish(ep, t, prev) {
   if (isActive(t) && (!now || now === prev.activeRunId)) return; // still live (e.g. running -> waiting) on the same run
   if (!prev.activeRunId && isBusy(t)) return; // still starting or waiting
   if (isSubTask(t) && END[t.status] && END[t.status] !== "thread.failed") return;
-  await reportEnd(ep, t, prev.activeRunId, { live: true });
+  return await reportEnd(ep, t, prev.activeRunId, { live: true }); // the projection buildEnd read (or null)
 }
 function pruneFinished() {
   const refTime = Number.isFinite(S.lastAlive) && S.lastAlive > 0 ? S.lastAlive : Date.now();
@@ -1112,7 +1131,16 @@ function connect(ep) {
 }
 // Catch-up after a restart or reconnect can take minutes on a large T3 (one read per thread that changed). It runs beside the
 // live stream, so a question or failure that happens meanwhile is sent at once. One catch-up at a time: a reconnect waits its turn.
-let catchUpChain = Promise.resolve();
+let catchUpChain = Promise.resolve(), catchUpPending = null, catchUpRunning = false;
+function queueCatchUp(ep, threads, ctx, watching) { // one catch-up at a time; a queued-but-not-started one is replaced by the newest snapshot, not appended (a flapping reconnect must not queue a full re-scan per flap)
+  catchUpPending = { ep, threads, ctx, watching };
+  if (catchUpRunning) return;
+  catchUpRunning = true;
+  catchUpChain = catchUpChain.then(async () => {
+    while (catchUpPending) { const job = catchUpPending; catchUpPending = null; try { await catchUp(job.ep, job.threads, job.ctx); if (job.watching) job.watching(); } catch (err) { log("error:", err.message); } }
+    catchUpRunning = false;
+  }).catch((err) => log("error:", err.message));
+}
 async function catchUp(ep, threads, ctx) {
   catchingUp = true;
   try {
@@ -1126,6 +1154,7 @@ async function catchUp(ep, threads, ctx) {
     if (failedSince) {
       const due = catchUpThreads(threads, failedSince);
       for (let i = 0; i < due.length; i += 6) {
+        if (ctx && ctx.gen !== undefined && ctx.gen !== liveGen) break; // superseded by a newer connection: its catch-up covers these threads
         const chunk = due.slice(i, i + 6);
         const snaps = await Promise.all(chunk.map((t) => threadSnap(ep, t.id).catch((err) => ({ __err: err }))));
         for (let j = 0; j < chunk.length; j++) {
@@ -1170,29 +1199,35 @@ async function onItem(ep, v, full, ctx = {}) {
   if (v.kind === "snapshot") {
     for (const p of v.snapshot.projects || []) meta.projects.set(p.id, p.title);
     if (!full) return; // later snapshots are project-metadata refreshes with no threads
+    const projIds = new Set((v.snapshot.projects || []).map((p) => p.id)); // a full snapshot is the whole project list: drop deleted/renamed-away entries instead of leaking them for the process's life
+    for (const id of [...meta.projects.keys()]) if (!projIds.has(id)) meta.projects.delete(id);
     const live = new Set();
     for (const t of v.snapshot.threads || []) { live.add(t.id); noteThread(t); known.set(t.id, reqId(t)); }
-    const check = new Set([...v.snapshot.threads.filter((t) => reqId(t)).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)]);
-    for (const tid of check) await reconcile(ep, tid, { startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) });
+    const check = [...new Set([...v.snapshot.threads.filter((t) => reqId(t)).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)])];
+    // Reconciles are per-thread independent; run them 6 at a time (the catch-up pattern) instead of one slow thread
+    // read gating every live event behind it on the busy chain. Registration above stays synchronous, so per-thread
+    // ordering is unchanged.
+    let ci = 0;
+    await Promise.all(Array.from({ length: Math.min(6, check.length) }, async () => { while (ci < check.length) { const tid = check[ci++]; await reconcile(ep, tid, { startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) }); } }));
     const liveOrCheck = new Set([...live, ...check]);
     pruneThreadMaps([known, runSeen], liveOrCheck);
     pruneThreadMaps([meta.threads], keepWithLineage(liveOrCheck, meta.threads));
     for (const t of v.snapshot.threads || []) noteRun(t);
     const watching = () => log(`watching ${live.size} threads (${[...runSeen.values()].filter(isActive).length} running); ${Object.values(S.sent).filter((s) => !s.skipped).length} open question(s) sent, ${Object.values(S.sent).filter((s) => s.skipped).length} older one(s) skipped; run ends on`);
     if (DRY) watching();
-    else { pruneFinished(); saveState(); catchUpChain = catchUpChain.then(() => catchUp(ep, v.snapshot.threads, ctx)).then(watching).catch((err) => log("error:", err.message)); }
+    else { pruneFinished(); saveState(); queueCatchUp(ep, v.snapshot.threads, ctx, watching); }
   } else if (v.kind === "project.updated") meta.projects.set(v.project.id, v.project.title);
   else if (v.kind === "thread.updated") {
     const t = v.thread; noteThread(t);
-    if (v.location === "archive") { if (Object.values(S.sent).some((s) => s.threadId === t.id)) await reconcile(ep, t.id, { gone: "archived" }); known.delete(t.id); runSeen.delete(t.id); if (![...meta.threads.values()].some((x) => x.parent === t.id)) meta.threads.delete(t.id); return; }
+    if (v.location === "archive") { if (Object.values(S.sent).some((s) => s.threadId === t.id)) await reconcile(ep, t.id, { gone: "archived" }); known.delete(t.id); runSeen.delete(t.id); dropThreadMeta(t.id); return; }
     const prevRun = noteRun(t);
     if (VERBOSE && prevRun && (prevRun.status !== t.status || prevRun.activeRunId !== (t.activeRunId || null))) log(`thread.updated "${clean(t.title)}" status ${prevRun.status} -> ${t.status}, run ${prevRun.activeRunId ? prevRun.activeRunId.slice(-12) : "-"} -> ${t.activeRunId ? t.activeRunId.slice(-12) : "-"}`);
-    await checkFinish(ep, t, prevRun);
+    const endSnap = await checkFinish(ep, t, prevRun);
     const now = reqId(t), before = known.has(t.id) ? known.get(t.id) : null; known.set(t.id, now);
     const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped && !s.closing).length;
     if (VERBOSE && (tracked || now !== before)) log(`thread.updated "${clean(t.title)}" pending ${before ? before.slice(-12) : "-"} -> ${now ? now.slice(-12) : "-"} (tracked ${tracked})`);
-    if (now !== before || tracked > 1 || (tracked === 1 && !now)) await reconcile(ep, t.id, { expect: now });
-  } else if (v.kind === "thread.removed") { known.delete(v.threadId); runSeen.delete(v.threadId); if (Object.values(S.sent).some((s) => s.threadId === v.threadId)) await reconcile(ep, v.threadId, { gone: "deleted" }); if (![...meta.threads.values()].some((x) => x.parent === v.threadId)) meta.threads.delete(v.threadId); }
+    if (now !== before || tracked > 1 || (tracked === 1 && !now)) await reconcile(ep, t.id, { expect: now, ...(endSnap ? { snap: endSnap } : {}) });
+  } else if (v.kind === "thread.removed") { known.delete(v.threadId); runSeen.delete(v.threadId); if (Object.values(S.sent).some((s) => s.threadId === v.threadId)) await reconcile(ep, v.threadId, { gone: "deleted" }); dropThreadMeta(v.threadId); }
 }
 
 async function run() {
