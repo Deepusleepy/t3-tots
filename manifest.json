@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 36448,
-   "sha256": "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124",
+   "bytes": 37508,
+   "sha256": "516cd2166cdb0ebb17b2191cf606c833fd46f078e7d0a295e3002cd8b2d6f648",
    "targets": [
     "macos",
     "linux",
@@ -26,8 +26,8 @@
    "path": "tools/thread-match.js",
    "dest": "thread-match.js",
    "kind": "tool",
-   "bytes": 10085,
-   "sha256": "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c",
+   "bytes": 9859,
+   "sha256": "cb3d212425ffada63ae2607f86039bca7e69909079465a76d0bbb9465f6d1e54",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 100626,
-   "sha256": "5049cb1886ac96f69492086bfbd3211067b833cbfb03035cd411c67f0566f250",
+   "bytes": 100866,
+   "sha256": "0ec1d7e723390568571939e55e95219f57273eea18c16fe7ea1380ed4bc97fb9",
    "targets": [
     "macos",
     "linux",
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 134893,
-   "sha256": "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c",
+   "bytes": 133728,
+   "sha256": "2034c60207decc8b4435ed143b7776a4dcdda259f38a35dafdcf160e015d839b",
    "targets": [
     "macos",
     "linux",
@@ -92,8 +92,8 @@
    "path": "tools/export.js",
    "dest": "export.js",
    "kind": "tool",
-   "bytes": 8408,
-   "sha256": "bebff0e5c0b36307d336f897708029d258e5287ccd6843e70c2f71c05959b733",
+   "bytes": 7355,
+   "sha256": "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d",
    "targets": [
     "macos",
     "linux",
@@ -106,8 +106,8 @@
    "path": "tools/survey.js",
    "dest": "survey.js",
    "kind": "tool",
-   "bytes": 5697,
-   "sha256": "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c",
+   "bytes": 4568,
+   "sha256": "6401b79ad44fd073e667f3b3cbb6b77fa01e8c8e106e277828d8b28c723cbd7a",
    "targets": [
     "macos",
     "linux",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 64813,
-   "sha256": "6f0da59f2dcd57b7fd1f78c070a758f9836d65b82252ea51a9d6b1fa428cc725"
+   "sha256": "a50868e322a34d8f31ba08e7eed26dc5ed9f942f03c9027c1218a3a68def7941"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

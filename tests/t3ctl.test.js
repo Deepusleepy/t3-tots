@@ -309,6 +309,8 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.equal(r.code, 0, r.out); assert.equal(sent.length, 1); assert.equal(sent[0].type, "runtime-request.respond"); assert.equal(sent[0].decision, "decline");
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: accepting needs --request <id>/, "a yes names the request it was given for"); assert.doesNotMatch(r.out, /req-1/, "and the id that is open now is not handed out"); assert.deepEqual(sent, []);
+    r = await ask("git status", "--decision", "accept", "--user-approved", "--request", "1");
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_PENDING/); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-OLD");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_PENDING/, "the request the user said yes to is gone; the one that opened since is not accepted"); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-1");
@@ -756,4 +758,21 @@ test("matchOption: rejects ambiguous cleaned labels instead of falling back to c
   };
   assert.throws(() => t.buildAnswer(q, "Use [redacted]", true), /AMBIGUOUS/);
   assert.equal(t.buildAnswer(q, "2", true), "v2");
+});
+
+test("watch keeps credentials out of unreadable-thread notices and saved errors", async () => {
+  const fs = require("node:fs");
+  const t3 = await fakeT3({ shell: () => ({ projects: [], threads: [], archivedThreads: [] }) });
+  try {
+    const query = "accessToken=watchDummyValue";
+    const state = path.join(t3.tmp, "watch-test.json");
+    const run = () => t3.run("watch", "--thread", query, "--state", state, "--json");
+    const first = await run();
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /unreadable/);
+    assert.doesNotMatch(first.out + fs.readFileSync(state, "utf8"), /watchDummyValue/);
+    const again = await run();
+    assert.equal(again.code, 0, again.out);
+    assert.equal(again.out.trim(), "");
+  } finally { t3.close(); }
 });

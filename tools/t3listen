@@ -5,7 +5,7 @@
 // by POSTing JSON to the webhook in listen.json. No polling: it follows T3's live event stream. Needs Node 22+.
 // The webhook URL and headers live only in listen.json next to this script and are never printed.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), cp = require("child_process"), vm = require("vm");
-const { LIVE_RUN, homeRedactor, pickThread, idLike, lookupThread, canonicalHost, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
+const { LIVE_RUN, pickThread, idLike, lookupThread, canonicalHost, validateRuntime, RED, clean, cleanEvent: sharedCleanEvent } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -252,17 +252,11 @@ async function threadSnap(ep, id) {
 // ---------- request details (same shape as `t3ctl pending --json`) ----------
 const SKIP_KINDS = new Set(["dynamic_tool_call", "auth_refresh"]);
 // short context for the chat: the thread's last assistant text before the question (else the last user prompt), redacted and trimmed
-// SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks)
-const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
-const RED = new RegExp(`(${SECRET_KEYS}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]+|\\b(?:(?:api|secret|access|private|client)[_-]?(?:key|secret)s?|tokens?|secrets?|passwds?|passwords?)["']?\\s*[:=]\\s*(?:"(?:[^"\\\\\\n]|\\\\.){4,}"|'(?:[^'\\\\\\n]|\\\\.){4,}'|\\S{6,})|\\bauthorization\\s*[:=]\\s*(?:(?:bearer|basic|token)\\s+)?[A-Za-z0-9._~+/=-]{12,}|\\bbearer\\s+[A-Za-z0-9._~+/=-]{16,})`, "gi");
-const redactHome = homeRedactor(HOME);
-const clean = (t) => redactHome(String(t).replace(RED, "[redacted]"));
-// every text field of an event (questions, option labels, approval prompt, title, answers, errors) is redacted before it is sent, logged or previewed; ids are kept
 function cleanEvent(v, k = "") {
-  if (typeof v === "string") return /(^id$|Id$)/.test(k) ? v : clean(v);
-  if (Array.isArray(v)) return v.map((x) => cleanEvent(x, k));
-  if (v && typeof v === "object") { for (const key of Object.keys(v)) v[key] = cleanEvent(v[key], key); return v; }
-  return v;
+  const out = sharedCleanEvent(v, k);
+  if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = out[i]; return v; }
+  if (v && typeof v === "object") { for (const key of Object.keys(v)) if (!Object.hasOwn(out, key)) delete v[key]; for (const key of Object.keys(out)) v[key] = out[key]; return v; }
+  return out;
 }
 const trim = (t, n) => { const s = String(t).replace(/\s+/g, " ").trim(); t = clean(s.length > n + 1024 ? s.slice(0, n + 1024) : s); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
 function contextOf(p, it) {

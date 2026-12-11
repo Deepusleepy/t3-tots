@@ -382,14 +382,26 @@ test("redaction: quoted passwords with spaces and Bearer/Basic credentials are h
     assert.match(out, /\[redacted\]/, s);
     assert.doesNotMatch(out, /horse|efghijkl|two words|hunter2|abcDEF1234567890xyz|abcdefghijkl|dXNlcjpwYXNz|QRST|supersecret|def ghi/, s);
   }
-  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "a token: short", "Authorization: required for this endpoint", "the Authorization header is missing",
-    "topsecret: value12345", "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "the Authorization header is missing",
+    "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["a token: short", "Authorization: required for this endpoint", "topsecret: value12345"]) assert.match(l.clean(s), /\[redacted\]/, s);
 });
-test("redaction: export.js, survey.js and t3listen use the same pattern", () => {
+test("redaction: PEM bodies, camelCase keys and over-cap secrets never survive clean()", () => {
+  const pem = "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY-----";
+  assert.equal(l.clean(pem), "[redacted]");
+  assert.equal(l.clean('myApiKey = "supersecretvalue123"'), "[redacted]");
+  assert.equal(l.clean("accessToken: ysecret12345"), "[redacted]");
+  assert.equal(l.clean("api_key=" + "A".repeat(300)), "[redacted]");
+  assert.equal(l.clean('api_key="' + "B".repeat(600) + '"'), "[redacted]");
+  assert.equal(l.clean("Bearer " + "B".repeat(600)), "[redacted]");
+});
+test("redaction: export.js, survey.js and t3listen share thread-match's redactor (no local copies)", () => {
   const fs = require("fs");
-  const red = (f) => fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8").match(/const RED ?= ?new RegExp\((.*)\);/)[1];
-  assert.equal(red("export.js"), red("t3listen"));
-  assert.equal(red("survey.js"), red("t3listen"));
+  for (const f of ["export.js", "survey.js", "t3listen"]) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8");
+    assert.ok(!/const SECRET_KEYS|const RED ?= ?new RegExp/.test(src), `${f} must not define its own redactor`);
+    assert.match(src, /require\("\.\/thread-match"\)/, `${f} must import from thread-match.js`);
+  }
 });
 
 test("preview-finish: a thread only in T3's archived list is found by its title", async () => {

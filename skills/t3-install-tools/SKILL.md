@@ -51,14 +51,14 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.8"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
- "tools/thread-match.js": ["thread-match.js", "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c"],
- "tools/t3ctl": ["t3ctl", "5049cb1886ac96f69492086bfbd3211067b833cbfb03035cd411c67f0566f250"],
+ "tools/t3q.py": ["t3q.py", "516cd2166cdb0ebb17b2191cf606c833fd46f078e7d0a295e3002cd8b2d6f648"],
+ "tools/thread-match.js": ["thread-match.js", "cb3d212425ffada63ae2607f86039bca7e69909079465a76d0bbb9465f6d1e54"],
+ "tools/t3ctl": ["t3ctl", "0ec1d7e723390568571939e55e95219f57273eea18c16fe7ea1380ed4bc97fb9"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
+ "tools/t3listen": ["t3listen", "2034c60207decc8b4435ed143b7776a4dcdda259f38a35dafdcf160e015d839b"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "bebff0e5c0b36307d336f897708029d258e5287ccd6843e70c2f71c05959b733"],
- "tools/survey.js": ["survey.js", "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c"],
+ "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
+ "tools/survey.js": ["survey.js", "6401b79ad44fd073e667f3b3cbb6b77fa01e8c8e106e277828d8b28c723cbd7a"],
  "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
  "tools/macos/ui-menuitem.applescript": ["ui-menuitem.applescript", "58280f8b42140398d98481549abb1a99cd5d83457e41cd53553813687732b111"],
