@@ -62,14 +62,15 @@ def onsize(st):
 
 class Scanner:
     def __init__(s, a, root=""):
-        s.a=a; s.root=root; s.seen=set(); s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
+        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
         s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()
+        s.min_expand=min(a.min_gb*1e9, 0.2e9)
     def walk(s, path, dev, d=0, rel=""):
-        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries)."""
-        tot=app=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None
+        """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks)."""
+        reg_tot=reg_app=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
-        except OSError: s.errors+=1; return 0,0,0,kids
-        dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now
+        except OSError: s.errors+=1; return 0,0,0,kids,hlinks
+        dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
         with it:
             for e in it:
                 try:
@@ -82,15 +83,23 @@ class Scanner:
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
                     if other_user_home(e.path, s.home): s.other_users.add(e.path); continue
                     child_rel=f"{rel}/{e.name}" if rel else e.name
-                    t,ap,nw,ck=s.walk(e.path, dev, d+1, child_rel)
-                    if keep_kids: kids[e.path]=(t,ap,nw,ck)
-                    tot+=t; app+=ap; newest=max(newest,nw)
+                    t,ap,nw,ck,ch=s.walk(e.path, dev, d+1, child_rel)
+                    if keep_kids: kids[e.path]=(t,ap,nw,ck if t>=min_exp else None)
+                    c_htot=0; c_happ=0
+                    if ch:
+                        for hk,hv in ch.items():
+                            c_htot+=hv[0]; c_happ+=hv[1]
+                            if hk in hlinks: s.hardlink_dupes+=1
+                            else: hlinks[hk]=hv
+                    reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
                 elif stat.S_ISREG(mode):
+                    al=onsize(st); sz=st.st_size; newest=max(newest,st.st_mtime)
                     if st.st_nlink>1 and st.st_ino:
                         key=(st.st_dev,st.st_ino)
-                        if key in s.seen: s.hardlink_dupes+=1; continue
-                        s.seen.add(key)
-                    al=onsize(st); sz=st.st_size; tot+=al; app+=sz; newest=max(newest,st.st_mtime)
+                        if key in hlinks: s.hardlink_dupes+=1; continue
+                        hlinks[key]=(al,sz)
+                    else:
+                        reg_tot+=al; reg_app+=sz
                     if sz>4*al+(1<<20): s.sparse[e.path]=(sz,al)
                     if sz>=big_min and now-st.st_mtime>old_sec:
                         s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
@@ -100,7 +109,9 @@ class Scanner:
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
-        return tot,app,newest,kids
+        htot=sum(v[0] for v in hlinks.values()) if hlinks else 0
+        happ=sum(v[1] for v in hlinks.values()) if hlinks else 0
+        return reg_tot+htot,reg_app+happ,newest,kids,hlinks
 
 def category(p):
     q=p.replace("\\","/").lower()+"/"
@@ -162,7 +173,7 @@ def scan_one(root,a):
     sc=Scanner(a, root); dev=os.stat(root).st_dev
     du=shutil.disk_usage(root)
     t0=time.time()
-    total,app,nw,kids=sc.walk(root,dev,0,"")
+    total,app,nw,kids,_=sc.walk(root,dev,0,"")
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),

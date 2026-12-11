@@ -121,7 +121,9 @@ def overview():
     details = _thread_details([r[0] for r in mine], with_pend_list=False)
     print(f"T3 threads active in last {DAYS} days: {len(mine)} shown, {len(rows)-len(mine)} agent-spawned hidden (T3_ALL=1 shows them)")
     for tid, proj, title, upd, src in mine:
-        run, pend, blocks, _, last, settled = details[tid]
+        det = details.get(tid)
+        if det is None: continue
+        run, pend, blocks, _, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         st = "needs you" if blocks else "running" if run in LIVE else "needs you" if pend or run in ("waiting", "queue held") else "settled" if settled \
             else "needs you" if role == "assistant" and asks_you(text) else (run or "idle")
@@ -134,17 +136,19 @@ def waiting():
      select t.thread_id, t.project_id, t.title, t.payload_json, {ACT} act
      from {TH} t where t.archived_at is null and t.deleted_at is null
     )
-    select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act,
-     coalesce(json_extract(a.payload_json,'$.creationSource'),'?'),
-     (select 1 from {RQ} x where x.thread_id=a.thread_id and {ASKS_USER} limit 1),
-     {APPROVALS.replace('t.thread_id', 'a.thread_id')}
-    from active a left join projection_projects p on p.project_id=a.project_id
-    where a.act >= ? order by a.act desc""", (since(DAYS),))
+    select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act,
+     coalesce(json_extract(t.payload_json,'$.creationSource'),'?'),
+     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
+     {APPROVALS}
+    from active t left join projection_projects p on p.project_id=t.project_id
+    where t.act >= ? order by t.act desc""", (since(DAYS),))
     keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5] or r[6]]
     details = _thread_details([r[0] for r in keep], with_pend_list=True)
     n = 0
     for tid, proj, title, upd, src, _, _ in keep:
-        run, pend, blocks, appr, last, settled = details[tid]
+        det = details.get(tid)
+        if det is None: continue
+        run, pend, blocks, appr, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         asks = role == "assistant" and asks_you(text) and not settled
         if run in LIVE and not (blocks or appr): continue
@@ -168,7 +172,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     byid = []
     if Q and " " not in Q:
         if len(Q) >= 8:
-            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or lower(t.thread_id) like ?) order by 7 desc", (Q, Q + "%"))
+            byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and (lower(t.thread_id)=? or substr(lower(t.thread_id),1,?)=?) order by 7 desc", (Q, len(Q), Q))
         else:
             byid = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and lower(t.thread_id)=? order by 7 desc", (Q,))
     if byid:

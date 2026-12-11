@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 30400,
-   "sha256": "1af676d0432f7732b71ab8e82367fca4f14bafcc5f6895045b15917f7495e162",
+   "bytes": 30481,
+   "sha256": "97c70e77f826ea588033e1a992235ab472bb13b4afbc08c472c96d3d3cf86dc3",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 84472,
-   "sha256": "5b3069202abd76bb84392616219aab9f8b3082af6cb0f14730d62a4c07768a98",
+   "bytes": 84921,
+   "sha256": "6fff3de46c9c9eea88284972e3b1db4e6e659d9b681928c84cc117b133155d38",
    "targets": [
     "macos",
     "linux",
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 128610,
-   "sha256": "3b6666815647ebfea3174d6cf7ecd2059152172c55195f26a73259b120341795",
+   "bytes": 128980,
+   "sha256": "44aa0bb063b35590bf55184eacd6e6d7907f2b11049cf74aee6574cbee0abcbc",
    "targets": [
     "macos",
     "linux",
@@ -192,8 +192,8 @@
    "path": "tools/cleanup/scan.py",
    "dest": "cleanup/scan.py",
    "kind": "tool",
-   "bytes": 12059,
-   "sha256": "1775fb7b1e007e4d0046e39e9dd936a3609de70669710f612d81fe5c31aded1c",
+   "bytes": 12702,
+   "sha256": "9ec52a4bf18ceb1c7dcc91870b7a49432bf795a9d792188803dbe400a608f476",
    "targets": [
     "macos",
     "linux",
@@ -278,7 +278,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 63329,
-   "sha256": "bc52e8cd621d88a33d17c6ff987760acb16a9b33cdb225de19b5046d6e8eb4cb"
+   "sha256": "f8aadce39568d9a5a944bc76d0a71bbc1fbfde8ede9c9a87781e53879963c611"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

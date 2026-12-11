@@ -741,23 +741,34 @@ const main = async () => {
   else if (cmd === "watch") { // change-only report for routines: prints nothing when nothing worth saying changed
     if (!o.thread || o.thread === true) throw new Error("usage: watch --thread a[,b,...] [--state <file>] [--stall-min 20] [--json]");
     const sf = o.state && o.state !== true ? String(o.state).replace(/^~(?=$|[\/\\])/, HOME) : path.join(__dirname, "watch-state.json");
-    let st = {}; try { st = JSON.parse(fs.readFileSync(sf, "utf8")) || {}; } catch {}
+    let prevRaw = null, st = {};
+    try { prevRaw = fs.readFileSync(sf, "utf8"); st = JSON.parse(prevRaw) || {}; } catch {}
     const out = [], snaps = [];
     const qs = String(o.thread).split(",").map((x) => x.trim()).filter(Boolean);
-    const sh = await shell();
+    let sh = null, shErr = null;
+    if (qs.length) {
+      try { sh = await shell(); } catch (e) {
+        if (/^(TOKEN_REJECTED|T3_NOT_REACHABLE|T3_NOT_RUNNING|NO_TOKEN)/.test(e.message)) throw e;
+        shErr = e;
+      }
+    }
     let archPromise = null;
     const loadArch = () => (archPromise = archPromise || rpc("orchestration.getArchivedShellSnapshot", {}).then((r) => (r || {}).threads || []));
     const results = new Array(qs.length);
-    for (let i = 0; i < qs.length; i += 6) {
-      const batch = qs.slice(i, i + 6);
-      await Promise.all(batch.map(async (q, j) => {
-        try {
-          const t = await findThread(q, sh, loadArch);
-          results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await thread(t.id)).projection) };
-        } catch (e) {
-          results[i + j] = { ok: false, q, err: e };
-        }
-      }));
+    if (shErr) {
+      for (let i = 0; i < qs.length; i++) results[i] = { ok: false, q: qs[i], err: shErr };
+    } else {
+      for (let i = 0; i < qs.length; i += 6) {
+        const batch = qs.slice(i, i + 6);
+        await Promise.all(batch.map(async (q, j) => {
+          try {
+            const t = await findThread(q, sh, loadArch);
+            results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await thread(t.id)).projection) };
+          } catch (e) {
+            results[i + j] = { ok: false, q, err: e };
+          }
+        }));
+      }
     }
     for (const r of results) {
       if (!r.ok) {
@@ -769,7 +780,8 @@ const main = async () => {
       }
       delete st["q:" + r.q]; out.push(...watchDiff(st[r.t.id], r.cur, +o["stall-min"] || 20)); st[r.t.id] = r.cur; snaps.push(r.cur);
     }
-    const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, sf);
+    const nextRaw = JSON.stringify(st, null, 1);
+    if (nextRaw !== prevRaw) { const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, nextRaw); fs.renameSync(tmp, sf); }
     if (o.json) { if (out.length) console.log(JSON.stringify({ changes: out, threads: snaps.map(({ reply, ...x }) => x) })); return; }
     for (const e of out) console.log(`${e.kind}  "${e.title}"  ${e.text}`); }
   else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");

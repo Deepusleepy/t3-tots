@@ -51,11 +51,11 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.3"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "1af676d0432f7732b71ab8e82367fca4f14bafcc5f6895045b15917f7495e162"],
+ "tools/t3q.py": ["t3q.py", "97c70e77f826ea588033e1a992235ab472bb13b4afbc08c472c96d3d3cf86dc3"],
  "tools/thread-match.js": ["thread-match.js", "51e5fca662f3eb5c7e6c997794aaaf9084fd10451a9dea4fdce8d0ad85b56a92"],
- "tools/t3ctl": ["t3ctl", "5b3069202abd76bb84392616219aab9f8b3082af6cb0f14730d62a4c07768a98"],
+ "tools/t3ctl": ["t3ctl", "6fff3de46c9c9eea88284972e3b1db4e6e659d9b681928c84cc117b133155d38"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "3b6666815647ebfea3174d6cf7ecd2059152172c55195f26a73259b120341795"],
+ "tools/t3listen": ["t3listen", "44aa0bb063b35590bf55184eacd6e6d7907f2b11049cf74aee6574cbee0abcbc"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "b253baa42e698e2cf2bb85707a77ccfd0a05c25af999d97a92c19ec2a6fae7aa"],
  "tools/survey.js": ["survey.js", "f98f1e606b7fabd3c06a9a6db8a075fe32272bd14c674213e52746538e52d031"],
@@ -65,7 +65,7 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "1775fb7b1e007e4d0046e39e9dd936a3609de70669710f612d81fe5c31aded1c"],
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "9ec52a4bf18ceb1c7dcc91870b7a49432bf795a9d792188803dbe400a608f476"],
  "tools/cleanup/make_report.py": ["cleanup/make_report.py", "a43ec1beb22c61460df490da170403c755b11431d48dc81ad65d190def9f00ca"],
  "tools/report/report.py": ["report/report.py", "f36cce5f7a06c95a3c2e7ac66ecf06c9b8627c5c0ee803e12845308a2cada84a"]
 }
