@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.6` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.7` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. Skill sync only reads and writes on the box (`/workspace/t3-tots-skill-sync/`) and changes only skills whose id starts with `t3-`; every other skill is left alone.
 
@@ -49,13 +49,13 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.6"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.7"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
- "tools/thread-match.js": ["thread-match.js", "2a5fe3007e275c55eb21e1ac904d7d3e78b0adb137a716f6bb62a6571cae4b2f"],
- "tools/t3ctl": ["t3ctl", "8180d855991226fbb84813d34e94692ef8bc18e0a1ab62ec436cfd91b124784d"],
+ "tools/thread-match.js": ["thread-match.js", "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c"],
+ "tools/t3ctl": ["t3ctl", "9e2db236dbff69bd3f6c7b7ed975012ebd57fd623117721cc80781f2a6ee39e6"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "0a827c95670104f2e59a35cbc0b011ae08f09f8aabbd14ea63b1e0e0f6d6507c"],
+ "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "bebff0e5c0b36307d336f897708029d258e5287ccd6843e70c2f71c05959b733"],
  "tools/survey.js": ["survey.js", "00fd2629ca3d08dce4f07bd9ad3ff6aab1898e9dbdeaa3b99ce3de69b7682a3c"],
@@ -478,6 +478,7 @@ foreach ($x in $L) {{ $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force
   if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) {{ Remove-Item -Recurse -Force $T; throw "HASH_MISMATCH $($x[0]) - nothing installed" }} }}
 foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force (Join-Path $T $x[1]) $o }}
 Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
+try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($sid) {{ icacls "$D" /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null }} }} catch {{}}
 "OK {tag}: $($L.Count) files verified in $D"
 '@))""")
     else:

@@ -183,9 +183,18 @@ function loadConfig() {
   return { url: c.url, headers: c.headers || {}, machine: c.machine || os.hostname().replace(/\.local$/, ""), approvals: c.approvals === true || flag("--approvals"),
     skipStaleMinutes: staleMinutes(c.skipStaleMinutes), filters: configFilters(c.filters), routing: configRouting(c), ...reliability(c), ...configPresence(c) };
 }
+function winUserSid() {
+  try {
+    const out = cp.execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const m = out.match(/S-1-\d+(?:-\d+)+/);
+    return m ? `*${m[0]}` : null;
+  } catch { return null; }
+}
 function lockDown(f) {
   if (process.platform !== "win32") { fs.chmodSync(f, 0o600); return; }
-  try { cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:F`], { stdio: "ignore" }); } catch { console.error("note: couldn't restrict listen.json permissions (icacls)"); }
+  const principal = winUserSid() || process.env.USERNAME;
+  if (!principal) { console.error("note: couldn't restrict listen.json permissions (no user identity)"); return; }
+  try { cp.execFileSync("icacls", [f, "/inheritance:r", "/grant:r", `${principal}:F`], { stdio: "ignore", windowsHide: true }); } catch { console.error("note: couldn't restrict listen.json permissions (icacls)"); }
 }
 async function readHook(what) { // stdin: line 1 = webhook URL, then "Header-Name: value" lines (stops after an Authorization line, or at a blank line)
   const lines = [], rl = require("readline").createInterface({ input: process.stdin, output: process.stdin.isTTY ? process.stderr : undefined, terminal: !!process.stdin.isTTY });
@@ -1189,6 +1198,9 @@ async function onItem(ep, v, full, ctx = {}) {
 async function run() {
   C = loadConfig(); if (+process.versions.node.split(".")[0] < 22 || typeof WebSocket === "undefined") die("NODE_TOO_OLD", `t3listen needs Node 22 or newer (found ${process.version})`);
   if (!DRY) {
+    if (process.platform !== "win32") {
+      for (const f of [CONF, STATE, ALIVE, LOG, HERE, STARTED]) { try { if (fs.existsSync(f)) fs.chmodSync(f, 0o600); } catch {} }
+    }
     const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
     fs.writeFileSync(PID, String(process.pid)); process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
     S = readJSON(STATE, { sent: {} }); S.sent = S.sent || {}; S.finished = S.finished || {}; S.failRepeat = S.failRepeat || {}; S.missed = { ...newMissed(), ...S.missed };
