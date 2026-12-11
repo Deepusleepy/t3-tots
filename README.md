@@ -81,7 +81,14 @@ Install into **one** folder only (Cursor also reads the other three, so a second
 | Cursor | `~/.cursor/skills` |
 | Hermes | `~/.hermes/skills` |
 
-Then ask your agent to set up T3 Tots. It follows [AGENTS.md](AGENTS.md) to install and hash-check the tools. Updates use the same commands and preserve skills you edited unless you pass `--force` (backups go to `out/skills-backup/<timestamp>/`).
+Then ask your agent to set up T3 Tots. It follows [AGENTS.md](AGENTS.md) to install and hash-check the tools. To check an existing installation, run these from the unpacked target release on each computer. Replace the path with your tools folder.
+
+```sh
+node tools/t3ctl computer check --tools "~/t3-tots"
+node tools/t3ctl computer update --tools "~/t3-tots"
+```
+
+The check is read-only. Exit 2 means an update is needed. Run the second command only to apply it. It verifies installed files again, preserves edited skills and partial selections, and stops on unrecognized tool changes. A running listener still needs a restart with its original flags. Ask your agent to handle that and follow up on offline computers.
 
 ## Phone answers and listener options
 

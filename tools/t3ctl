@@ -595,6 +595,7 @@ function skillFiles(dir) { // relative paths (with /) of every file in a skill f
 function skillHash(dir) { // one hash per skill folder: its file list and every file's sha256
   if (!fs.existsSync(path.join(dir, "SKILL.md"))) return null;
   return sha256(skillFiles(dir).map((r) => `${r}\0${sha256(fs.readFileSync(path.join(dir, ...r.split("/"))))}\n`).join("")); }
+const safeRel = (v) => typeof v === "string" && v.length > 0 && v.length <= 240 && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) && !v.split("/").some((part) => part === "." || part === "..");
 function skillsSource(from) {
   const cands = from && from !== true ? [path.join(expandHome(from), "skills"), expandHome(from)] : [path.join(__dirname, "skills"), path.join(__dirname, "..", "skills")];
   const isOurs = (d) => { try { return JSON.parse(fs.readFileSync(path.join(d, "..", "manifest.json"), "utf8")).name === "t3-tots"; } catch { return false; } };
@@ -603,7 +604,6 @@ function skillsSource(from) {
   const names = fs.readdirSync(dir).filter((n) => !n.startsWith(".") && fs.existsSync(path.join(dir, n, "SKILL.md"))).sort();
   const mf = path.join(dir, "..", "manifest.json"); let pinned = null;
   if (fs.existsSync(mf)) { let m; try { m = JSON.parse(fs.readFileSync(mf, "utf8")); } catch (e) { die("BAD_MANIFEST", `${mf}: ${e.message}`); }
-    const safeRel = (v) => typeof v === "string" && v.length > 0 && v.length <= 240 && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(v) && !v.split("/").some((part) => part === "." || part === "..");
     pinned = new Map();
     for (const f of (m.files || []).filter((x) => x.kind === "skill")) {
       if (!safeRel(f.path)) die("BAD_MANIFEST", `unsafe skill path ${JSON.stringify(f.path)} in ${mf}`);
@@ -613,21 +613,165 @@ function skillsSource(from) {
     for (const n of names) for (const r of skillFiles(path.join(dir, n))) { const p = `skills/${n}/${r}`; if (pinned.get(p) !== sha256(fs.readFileSync(path.join(dir, n, ...r.split("/"))))) bad.push(p); }
     for (const p of pinned.keys()) if (!fs.existsSync(path.join(dir, "..", ...p.split("/")))) bad.push(p);
     if (bad.length) die("HASH_MISMATCH", `${bad.join(", ")} differ from ${mf}. Nothing installed.`);
-    return { dir, names, version: m.version || "?", verified: true }; }
+    return { dir, names, manifest: m, version: m.version || "?", verified: true }; }
   return { dir, names, version: "unversioned", verified: false }; }
 function moveDir(a, b) { try { fs.renameSync(a, b); } catch (e) { if (e.code !== "EXDEV") throw e; fs.cpSync(a, b, { recursive: true }); fs.rmSync(a, { recursive: true }); } } // EXDEV: another drive
-function skillsCmd(sub, o) {
+function fileHash(p) {
+  const st = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (!st.isFile()) throw new Error("CHECK_INCOMPLETE: expected a regular file at " + p);
+  return sha256(fs.readFileSync(p));
+}
+
+function replaceVerified(file, data, before, mode = 0o600) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + "." + uuid() + ".tmp";
+  try {
+    fs.writeFileSync(tmp, data, { flag: "wx", mode });
+    if (fileHash(tmp) !== sha256(data)) throw new Error("HASH_MISMATCH: " + file);
+    if (fileHash(file) !== before) throw new Error("CHANGED: " + file);
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+function hasLocalExtras(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).some(e =>
+    e.name.startsWith(".") || e.name === "__pycache__" || e.isSymbolicLink() ||
+    (e.isDirectory() && hasLocalExtras(path.join(dir, e.name))));
+}
+
+function computerCmd(sub, o) {
+  if (!["check", "update"].includes(sub) || !o.tools || o.tools === true || o.stray.length !== 1 ||
+      Object.keys(o).some(k => !["tools", "from"].includes(k)))
+    die("USAGE", "computer check|update --tools <installed folder> [--from <release folder>]");
+  const src = skillsSource(o.from);
+  const root = path.dirname(src.dir), dir = path.resolve(expandHome(o.tools));
+  const mf = path.join(dir, "manifest.json"), version = path.join(dir, "VERSION");
+  if (!src.verified || src.manifest.name !== "t3-tots" || !/^v\d+\.\d+\.\d+$/.test(src.version))
+    die("BAD_MANIFEST", "Use an unpacked T3 Tots release.");
+  if (!fs.existsSync(dir) || fs.existsSync(path.join(dir, "tools", "t3ctl")) || fs.realpathSync(dir) === fs.realpathSync(root))
+    die("CHECK_INCOMPLETE", "No existing T3 Tots installation at " + dir);
+  const target = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
+  const files = src.manifest.files.filter(f => f.kind === "tool" && f.targets.includes(target));
+  if (!files.some(f => f.dest === "t3ctl") || new Set(files.map(f => f.dest.toLowerCase())).size !== files.length)
+    die("BAD_MANIFEST", "Missing or duplicate computer tools.");
+  const tools = files.map(f => {
+    if (!safeRel(f.path) || !safeRel(f.dest) || sensitiveName(f.dest) || /^(?:listen\.json|manifest\.json|VERSION)$/i.test(f.dest) || !f.path.startsWith("tools/") ||
+        ![f.dest, "windows/" + f.dest, "macos/" + f.dest].includes(f.path.slice(6)))
+      die("BAD_MANIFEST", "Invalid tool path.");
+    const data = fs.readFileSync(path.join(root, f.path));
+    if (sha256(data) !== f.sha256) die("HASH_MISMATCH", f.path);
+    return { ...f, data };
+  });
+  const manifest = fs.readFileSync(path.join(root, "manifest.json"));
+  function inspect() {
+    const oldHash = fileHash(mf), versionHash = fileHash(version);
+    const old = oldHash ? JSON.parse(fs.readFileSync(mf, "utf8")) : null;
+    if (old ? old.name !== "t3-tots" || !Array.isArray(old.files) : !fileHash(path.join(dir, "t3ctl")))
+      die("CHECK_INCOMPLETE", "Could not identify the T3 Tots installation at " + dir);
+    const previous = new Map((old?.files || []).filter(f => f.kind === "tool").map(f => [f.dest, f.sha256]));
+    if (old && !previous.has("t3ctl")) die("CHECK_INCOMPLETE", "Incomplete installed tool manifest");
+    const pending = [], folders = [];
+    let edits = 0, blocked = false;
+    for (const f of tools) {
+      const file = path.join(dir, f.dest);
+      if (f.dest.includes("/") && fs.lstatSync(path.dirname(file), { throwIfNoEntry: false })?.isSymbolicLink())
+        die("CHECK_INCOMPLETE", "Linked tool folder for " + f.dest);
+      const have = fileHash(file);
+      if (have === f.sha256) continue;
+      if (have && have !== previous.get(f.dest)) {
+        console.log(f.dest + " edited or unknown, kept");
+        blocked = true;
+      } else {
+        console.log(f.dest + (have ? " outdated" : " missing"));
+        pending.push({ file, have, ...f });
+      }
+    }
+    const metadata = oldHash !== sha256(manifest) || !versionHash || fs.readFileSync(version, "utf8").trim() !== src.version;
+    if (metadata) console.log("Release metadata needs updating");
+    const seen = new Set(), managed = new Set();
+    for (const agent of [".agents", ".claude", ".codex", ".cursor", ".hermes"]) {
+      const base = path.join(HOME, agent, "skills");
+      if (!fs.existsSync(base)) continue;
+      const to = fs.realpathSync(base);
+      if (seen.has(to)) continue;
+      seen.add(to);
+      const record = path.join(to, SKILLS_RECORD);
+      const rec = fileHash(record) ? JSON.parse(fs.readFileSync(record, "utf8")) : { skills: {} };
+      if (!rec?.skills || typeof rec.skills !== "object" || Array.isArray(rec.skills))
+        die("CHECK_INCOMPLETE", agent + " has an invalid skill record");
+      const names = [];
+      for (const n of src.names) {
+        if (!/^t3-[a-z0-9-]+$/.test(n)) continue;
+        const dst = path.join(to, n), st = fs.lstatSync(dst, { throwIfNoEntry: false });
+        const was = rec.skills[n]?.hash;
+        if (!st && !was) continue;
+        if (st && !st.isDirectory() && !st.isSymbolicLink())
+          die("CHECK_INCOMPLETE", agent + " " + n + " is not a skill folder");
+        if (st) {
+          const real = fs.realpathSync(dst);
+          if (st.isSymbolicLink() && managed.has(real)) continue;
+          if (!st.isSymbolicLink()) managed.add(real);
+        }
+        const want = skillHash(path.join(src.dir, n));
+        const have = skillHash(dst);
+        if (have === want) continue;
+        if (st && !have && (st.isSymbolicLink() || !was || fs.readdirSync(dst).length))
+          die("CHECK_INCOMPLETE", agent + " " + n + " missing SKILL.md, kept existing contents");
+        if (st && (st.isSymbolicLink() || hasLocalExtras(dst) || (have && have !== was))) {
+          console.log(agent + " " + n + " edited, linked or untracked, kept");
+          edits++;
+        } else {
+          console.log(agent + " " + n + (have ? " outdated" : " missing"));
+          names.push(n);
+        }
+      }
+      if (names.length) folders.push({ to, names });
+    }
+    console.log(target + " " + src.version + ": " + tools.length + " tools, " + managed.size + " local skills checked");
+    if (blocked) die("CHECK_INCOMPLETE", "Review local tool changes before updating.");
+    if (!pending.length && !metadata && !folders.length) {
+      console.log((edits ? "VERIFIED_WITH_EDITS " : "VERIFIED ") + src.version + " (" + tools.length + " tools, " + edits + " skill exceptions)");
+      return null;
+    }
+    return { pending, folders, metadata, oldHash, versionHash };
+  }
+  const plan = inspect();
+  if (!plan) return;
+  if (sub === "check") { console.log("UPDATE_REQUIRED " + src.version); process.exitCode = 2; return; }
+  if (plan.metadata && process.platform === "win32") {
+    const { execFileSync } = require("node:child_process");
+    const options = { windowsHide: true, encoding: "utf8", timeout: 10000 };
+    const system = path.join(process.env.SystemRoot, "System32");
+    const sid = execFileSync(path.join(system, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], options).match(/S-1-\d+(?:-\d+)+/);
+    if (!sid) die("CHECK_INCOMPLETE", "Could not determine Windows user for folder permissions.");
+    execFileSync(path.join(system, "icacls.exe"), [dir, "/inheritance:r", "/grant:r", "*" + sid[0] + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], options);
+  }
+  for (const f of plan.pending)
+    replaceVerified(f.file, f.data, f.have, ["t3ctl", "t3listen", "t3ui"].includes(f.dest) ? 0o700 : 0o600);
+  if (plan.metadata) {
+    replaceVerified(mf, manifest, plan.oldHash);
+    replaceVerified(version, src.version + "\n", plan.versionHash);
+  }
+  for (const { to, names } of plan.folders)
+    skillsCmd("install", { from: root, to, only: names.join(",") }, dir);
+  if (inspect()) die("CHECK_INCOMPLETE", "Recheck this computer before calling it current.");
+}
+
+function skillsCmd(sub, o, computerDir) {
   if (!["list", "install"].includes(sub)) throw new Error("usage: skills list [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
   const src = skillsSource(o.from), to = o.to && o.to !== true ? path.resolve(expandHome(o.to)) : null;
   if (sub === "install" && !src.verified) die("BAD_MANIFEST", `no manifest.json next to ${src.dir}, so its hashes can't be checked. Nothing installed. Use a release folder or repo checkout.`);
   if (sub === "install" && !to) throw new Error("--to <skills folder> is required, e.g. ~/.claude/skills");
   const only = o.only && o.only !== true ? String(o.only).split(",").map((s) => s.trim()).filter(Boolean) : null;
   const unknown = (only || []).filter((n) => !src.names.includes(n)); if (unknown.length) throw new Error(`no skill named ${unknown.join(", ")} in ${src.dir}`);
+  const recordHash = to ? fileHash(path.join(to, SKILLS_RECORD)) : null;
   let rec = { skills: {} }; if (to) try { rec = JSON.parse(fs.readFileSync(path.join(to, SKILLS_RECORD), "utf8")); rec.skills = rec.skills || {}; } catch {}
   const rows = (only || src.names).map((n) => { const want = skillHash(path.join(src.dir, n)); if (!to) return { n, st: "available" };
     const have = skillHash(path.join(to, n)), was = rec.skills[n] && rec.skills[n].hash;
-    const st = !fs.existsSync(path.join(to, n)) ? "new" : have === want ? "same" : have && have === was ? "update" : "edited";
-    return { n, st, want }; });
+    const empty = !have && was && fs.existsSync(path.join(to, n)) && !fs.readdirSync(path.join(to, n)).length;
+    const st = !fs.existsSync(path.join(to, n)) || empty ? "new" : have === want ? "same" : have && have === was ? "update" : "edited";
+    return { n, st, want, have }; });
   console.log(`skills ${src.version} from ${src.dir}${src.verified ? " (hashes verified)" : " (no manifest.json, hashes not verified)"}${to ? ` -> ${to}` : ""}`);
   const dry = sub === "list" || !!o["dry-run"], stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const label = { available: "", new: "install", update: "update", same: "up to date", edited: o.force ? "replace (changed here; old copy kept in out/skills-backup)" : "kept: changed here (--force replaces it)" };
@@ -636,11 +780,17 @@ function skillsCmd(sub, o) {
     console.log(`  ${r.n}  ${label[r.st]}`.trimEnd());
     if (dry || (r.st === "edited" && !o.force)) continue;
     if (r.st === "same") { rec.skills[r.n] = { hash: r.want, version: src.version }; continue; }
-    const dst = path.join(to, r.n), tmp = path.join(to, `.${r.n}.t3tots-tmp`);
-    fs.rmSync(tmp, { recursive: true, force: true }); // our own scratch folder from an interrupted run
-    for (const f of skillFiles(path.join(src.dir, r.n))) { const t = path.join(tmp, ...f.split("/")); fs.mkdirSync(path.dirname(t), { recursive: true }); fs.copyFileSync(path.join(src.dir, r.n, ...f.split("/")), t); }
-    if (fs.existsSync(dst)) { const bk = path.join(__dirname, "out", "skills-backup", stamp); fs.mkdirSync(bk, { recursive: true }); moveDir(dst, path.join(bk, r.n)); r.backup = path.join(bk, r.n); }
-    try { fs.renameSync(tmp, dst); } catch (e) { if (r.backup && !fs.existsSync(dst)) { try { moveDir(r.backup, dst); } catch {} } throw e; }
+    const dst = path.join(to, r.n), tmp = fs.mkdtempSync(path.join(to, `.${r.n}.t3tots-`));
+    try {
+      for (const f of skillFiles(path.join(src.dir, r.n))) { const t = path.join(tmp, ...f.split("/")); fs.mkdirSync(path.dirname(t), { recursive: true }); fs.copyFileSync(path.join(src.dir, r.n, ...f.split("/")), t); }
+      if (skillHash(tmp) !== r.want) throw new Error("HASH_MISMATCH: " + r.n);
+      if (skillHash(dst) !== r.have || (computerDir && fs.existsSync(dst) &&
+          (fs.lstatSync(dst).isSymbolicLink() || hasLocalExtras(dst) || (!r.have && fs.readdirSync(dst).length))))
+        throw new Error("CHANGED: " + r.n + " changed during installation, kept");
+      if (fs.existsSync(dst)) { const bk = path.join(computerDir || __dirname, "out", "skills-backup", stamp); fs.mkdirSync(bk, { recursive: true }); moveDir(dst, path.join(bk, r.n)); r.backup = path.join(bk, r.n); }
+      try { fs.renameSync(tmp, dst); } catch (e) { if (r.backup && !fs.existsSync(dst)) { try { moveDir(r.backup, dst); } catch {} } throw e; }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    if (skillHash(dst) !== r.want) die("HASH_MISMATCH", r.n + " after install");
     rec.skills[r.n] = { hash: r.want, version: src.version };
     if (r.backup) console.log(`    old copy: ${r.backup}`);
   }
@@ -648,7 +798,7 @@ function skillsCmd(sub, o) {
   if (!to) console.log(`${rows.length} skills. Add --to <folder> to compare with an installed copy.`);
   else if (sub === "list") console.log(`${n("new")} not installed, ${n("update")} to update, ${n("same")} up to date, ${n("edited")} changed here`);
   else console.log(`${dry ? "dry run: would install" : "installed"} ${n("new")} new, ${dry ? "update" : "updated"} ${n("update") + (o.force ? n("edited") : 0)}, ${n("same")} up to date, ${o.force ? 0 : n("edited")} kept (changed here)`);
-  if (to && !dry) { rec.version = src.version; fs.writeFileSync(path.join(to, SKILLS_RECORD), JSON.stringify(rec, null, 1) + "\n"); }
+  if (to && !dry) { rec.version = src.version; replaceVerified(path.join(to, SKILLS_RECORD), JSON.stringify(rec, null, 1) + "\n", recordHash); }
 }
 const CMDS = ["queue", "projects", "models", "threads", "new", "send", "read", "settle", "unsettle", "archive", "unarchive", "rename", "interrupt", "pending", "answer", "diff", "files", "status", "raw", "limits", "resume-at-reset", "snooze-until-reset", "snooze", "unsnooze", "model", "search", "tasks", "prs", "pr", "fork", "stop", "subtasks", "subagent-stop", "watch"];
 const main = async () => {
@@ -658,6 +808,7 @@ const main = async () => {
   // A word that belongs to no flag means quoting was lost on the way ("--prompt Fix the bug" would send just "Fix"). Nothing is sent.
   const extra = cmd === "skills" ? o.stray.slice(1) : o.stray;
   if (extra.length && CMDS.concat("skills").includes(cmd)) die("USAGE", `unexpected "${String(extra[0]).slice(0, 40)}": a value with spaces must be quoted as one argument, or use --prompt-file. Nothing was sent.`);
+  if (cmd === "computer") return computerCmd(process.argv[3], o);
   if (cmd === "skills") return skillsCmd(process.argv[3] && !process.argv[3].startsWith("--") ? process.argv[3] : "list", args(process.argv.slice(3)));
   if (cmd === "record") return recordCmd(o);
   if (CMDS.includes(cmd)) init();
@@ -872,7 +1023,7 @@ const main = async () => {
     if (nextRaw !== prevRaw) { const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, nextRaw, { mode: 0o600 }); fs.renameSync(tmp, sf); }
     if (o.json) { if (out.length) console.log(JSON.stringify({ changes: out, threads: snaps.map(({ reply, ...x }) => x) })); return; }
     for (const e of out) console.log(`${e.kind}  "${e.title}"  ${e.text}`); }
-  else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
+  else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl computer check|update --tools folder [--from release]\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
 };
 if (require.main !== module) module.exports = { addStarted, startedIds, runtimeBase, WRITE_TAGS, READ_CMDS, oneById, skillHash, args, missingValue, pickThread, pickProject, outPath, insideProject, modelSel, workspaceOf, sensitivePath, sensitiveName, SENSITIVE_NAME, isMainThread, limitLine, localT, tzName, isSettled, threadLine, decodeText, approvalAllowed, redirectText, deliveryOf, stallHint, watchSnap, watchDiff, pendingOf, requestInfo, parseWhen, parseEvery, buildAnswer, matchOption };
 else main().catch((e) => { const m = String(e.message).match(/"message":"([^"]{3,300})"/); const msg = redact(m && /^\[\{"_tag":"Fail"/.test(e.message) ? m[1] : e.message); console.error(/^[A-Z][A-Z0-9_]{3,}[: (]/.test(msg) ? msg : `error: ${msg}`); writeState(); process.exit(1); });
