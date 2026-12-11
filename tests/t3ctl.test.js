@@ -310,7 +310,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: accepting needs --request <id>/, "a yes names the request it was given for"); assert.doesNotMatch(r.out, /req-1/, "and the id that is open now is not handed out"); assert.deepEqual(sent, []);
     r = await ask("git status", "--decision", "accept", "--user-approved", "--request", "1");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_PENDING/); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: .*full request id/); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-OLD");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_PENDING/, "the request the user said yes to is gone; the one that opened since is not accepted"); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-1");
@@ -353,7 +353,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /REDIRECTED/); assert.deepEqual(sent.map((p) => p.type), ["runtime-request.respond"]);
     requests = [pendingReq("A-42", "rm -rf build"), pendingReq("B-42", "npm install")]; sent = [];
     r = await run("answer", "--thread", thread.id, "--request", "42", "--decision", "accept", "--user-approved");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^AMBIGUOUS/); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: .*full request id/); assert.doesNotMatch(r.out, /A-42|B-42/); assert.deepEqual(sent, []);
     r = await run("answer", "--thread", thread.id, "--decision", "accept", "--user-approved");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^AMBIGUOUS/); assert.deepEqual(sent, []);
     r = await run("answer", "--thread", thread.id, "--request", "B-42", "--decision", "accept", "--user-approved");

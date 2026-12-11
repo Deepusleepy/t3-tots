@@ -298,6 +298,7 @@ class ScanPrivate(unittest.TestCase):
         self.assertNotIn("ZED_BODY", ns["flat"](block, 200))
         preview = ns["message_preview"]("start api_key=" + "Z" * 1600 + " end")
         self.assertEqual(preview, "start [redacted] end")
+        self.assertEqual(ns["flat"]("(tokens: 4096)", 400), "(tokens: 4096)")
         self.assertEqual(ns["flat"]("nothing secret here, just words", 400), "nothing secret here, just words")
         import io, contextlib
         buf = io.StringIO()

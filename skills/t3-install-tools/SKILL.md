@@ -51,11 +51,11 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.8"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "516cd2166cdb0ebb17b2191cf606c833fd46f078e7d0a295e3002cd8b2d6f648"],
+ "tools/t3q.py": ["t3q.py", "355a3835602104253fcfdf78ec0dc57a1608b9ddf223d802edeea85497436f7e"],
  "tools/thread-match.js": ["thread-match.js", "cb3d212425ffada63ae2607f86039bca7e69909079465a76d0bbb9465f6d1e54"],
- "tools/t3ctl": ["t3ctl", "0ec1d7e723390568571939e55e95219f57273eea18c16fe7ea1380ed4bc97fb9"],
+ "tools/t3ctl": ["t3ctl", "29f0b96999cda26da409ec211db1e1613e41aad336b7d9a76130810a430a32b2"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "2034c60207decc8b4435ed143b7776a4dcdda259f38a35dafdcf160e015d839b"],
+ "tools/t3listen": ["t3listen", "db6cfb4f7c9829638974ad67da1ac359ac05cab0453b2fc10d61456752a2c452"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
  "tools/survey.js": ["survey.js", "6401b79ad44fd073e667f3b3cbb6b77fa01e8c8e106e277828d8b28c723cbd7a"],
@@ -529,7 +529,7 @@ Create `README.md` in the tools folder if it's missing (keep the user's edits ot
 ## Checking a computer
 Use ListMachines plus saved and pending T3 computers on every check, even at the same tag. Use each computer's dedicated tools folder.
 - On each online computer unpack the target tag in temp (gh release archive or transfer from box). Match manifest.json to the trusted tag manifest and verify tools/t3ctl and tools/thread-match.js against it before running them. Clean up even on failure.
-- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This reads OS tools and existing local Tots skills. `UPDATE_REQUIRED` (exit 2) lists repairs. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
+- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This checks OS tools and existing Tots skill installs. Full installs get new skills. Partial installs keep their selection. `UPDATE_REQUIRED` (exit 2) lists repairs. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
 - Require final `VERIFIED` for the target tag or `VERIFIED_WITH_EDITS` (report kept exceptions). Anything else is unverified. In the update note track offline, failed, skipped and restart-pending by machine ID and tag. Recheck next run, even at the same tag. No automatic repair of deliberate skips. Clear pending only after verification and any restart. Never report all current while any are pending.
 
 ## Update T3 Tots (scripts and skills)

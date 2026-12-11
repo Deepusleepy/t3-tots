@@ -44,7 +44,7 @@ _KEY_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}(?:(?:api|secret|access|private|clie
 _TOK_NAME = r"(?:[A-Za-z0-9]{1,24}[_-]){0,4}tokens?"
 _QUOTED = r'''"(?:[^"\\\r\n]|\\[^\r\n])*["\\]?|'(?:[^'\\\r\n]|\\[^\r\n])*['\\]?'''
 _VAL = r"(?:" + _QUOTED + r"|[^\s\"',}\\\n]{4,})"
-_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=$|[\s,.;}\]]))[^\s\"',}\\\n]{4,})"
+_TOK_VAL = r"(?:" + _QUOTED + r"|(?!\d+(?:[.,_]\d+)*(?=$|[\s,.;}\])]))[^\s\"',}\\\n]{4,})"
 _QUOTE = "\"'"
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.I)
 RED = re.compile(r"(?<![A-Za-z0-9])(?:" + SECRET_KEYS + r")|(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{1,16}[_-])?|(?<=%[0-9a-f]{2}))eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.-]+|(?<![A-Za-z0-9_])(?:" + _KEY_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _VAL + r"|(?<![A-Za-z0-9_])(?:" + _TOK_NAME + r")[" + _QUOTE + r"]?\s*[:=]\s*" + _TOK_VAL + r"|[" + _QUOTE + r"]?\bauthorization[" + _QUOTE + r"]?\s*[:=]\s*(?:" + _QUOTED + r"|[^\r\n,}]+)|(?<=://)[^/\s@?#]+(?=@)|\bbearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)
@@ -52,14 +52,17 @@ def redact(text):
     return RED.sub("[redacted]", _PEM.sub("[redacted]", text))
 _print = print
 def print(*a, **k): _print(*[redact(x) if isinstance(x, str) else x for x in a], **k)  # titles, git remotes and commit subjects too
-def flat(s, n):
+def clean_line(s):
     t = redact(s or "")
     hre = globals().get("_HOME_RE")
     t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
-    s = " ".join(t.split()); return s if len(s) <= n else s[:n] + "…"
+    return " ".join(t.split())
+def flat(s, n):
+    s = clean_line(s)
+    return s if len(s) <= n else s[:n] + "…"
 def message_preview(msg):
-    text = redact(msg)
-    return flat(text, 900) if len(text) <= 900 else flat(text[:400], 400) + " … " + flat(text[-500:], 500)
+    text = clean_line(msg)
+    return text if len(text) <= 900 else text[:400] + " … " + text[-500:]
 def env_int(name, default):  # whole-number settings; anything else stops with BAD_SETTING instead of a traceback
     v = os.environ.get(name, "").strip() or str(default)
     if not v.isdigit() or int(v) < 1: print(f"BAD_SETTING: {name} must be a whole number of 1 or more (got {v!r})"); sys.exit(1)
@@ -184,8 +187,8 @@ def waiting():
         if run == "queue held": why.append(f"queue held: a message waits to start (resume: t3ctl queue --thread '{tid}' --resume, or cancel it)")
         if asks and not why: why.append("last reply asks you a question or hands a decision back")
         print(f"\n## [{proj}] {title}\nid {tid} | last activity {loc(upd)}{' | settled' if settled else ''} | " + "; ".join(why))
-        msg = " ".join((text or "").split())
-        if msg: print("last assistant message:" if role == "assistant" else "no reply yet; the user's last message:", message_preview(msg))
+        msg = message_preview(text)
+        if msg: print("last assistant message:" if role == "assistant" else "no reply yet; the user's last message:", msg)
     print(f"\n{n} thread(s) waiting on you (last {DAYS} days)" if n else f"Nothing waiting on you (last {DAYS} days)")
 
 def thread():  # fuzzy match a user thread; prints state, git context, goal, last N messages

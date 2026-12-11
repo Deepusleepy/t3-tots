@@ -254,11 +254,15 @@ const SKIP_KINDS = new Set(["dynamic_tool_call", "auth_refresh"]);
 // short context for the chat: the thread's last assistant text before the question (else the last user prompt), redacted and trimmed
 function cleanEvent(v, k = "") {
   const out = sharedCleanEvent(v, k);
+  if (!out || typeof out !== "object") return out;
   if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = out[i]; return v; }
   if (v && typeof v === "object") { for (const key of Object.keys(v)) if (!Object.hasOwn(out, key)) delete v[key]; for (const key of Object.keys(out)) v[key] = out[key]; return v; }
   return out;
 }
-const trim = (t, n) => { const s = String(t).replace(/\s+/g, " ").trim(); t = clean(s.length > n + 1024 ? s.slice(0, n + 1024) : s); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
+const trim = (t, n) => {
+  const s = clean(t).replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
+};
 function contextOf(p, it) {
   const items = p.turnItems || [], end = it ? items.indexOf(it) : items.length; let user = null;
   for (let i = (end < 0 ? items.length : end) - 1; i >= 0; i--) {
