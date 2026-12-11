@@ -1748,7 +1748,9 @@ test("silent T3, live: healthy reconnects reset the silent streak; consecutive u
     assert.equal(sent[0].machine, "m");
     assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: T3 stopped answering at /);
     f.silence(true);
-    const code = await Promise.race([c.exited, fakeT3.sleep(15000).then(() => "timeout")]);
+    let timer;
+    const code = await Promise.race([c.exited, new Promise((r) => { timer = setTimeout(() => r("timeout"), 15000); })]);
+    clearTimeout(timer);
     assert.equal(code, 1, "consecutive silent connections without recovery eventually exit 1");
   } finally { await f.close(); }
 });
