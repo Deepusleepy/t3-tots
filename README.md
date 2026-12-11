@@ -146,7 +146,7 @@ Report security issues through [SECURITY.md](SECURITY.md).
 - Run `scripts/check.sh` to verify syntax, tests, manifest freshness, CRLF on Windows wrappers, and private-word rules. Put never-ship words one per line in `~/.config/t3-tots/private-words.txt` (do not commit it), or set `T3TOTS_NO_PRIVATE_WORDS=1` to skip that check.
 - After adding or changing a tool, update `TOOLS` in `scripts/make-manifest.py` and run it to rebuild `manifest.json` from `VERSION`.
 - Run `scripts/sync-skills --from <folder>` (or set `T3TOTS_SKILLS_SRC`) to copy live skills into `skills/`, scan for private details, and update the manifest.
-- Never decide an approval from its display text. Approval decisions go through `approvalAuthority`.
+- Never decide an approval from its display text. A grant requires the full request ID and explicit user approval.
 - Release only from a tag so installers can verify every file hash.
 
 ## Thanks

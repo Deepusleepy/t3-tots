@@ -393,7 +393,13 @@ function buildAnswer(q, v, allowText) { // v: string | string[]; returns the wir
 async function pickRequest(t, o, wantApproval) {
   const snap = await thread(t.id), p = snap.projection, open = pendingOf(p).filter((r) => (r.kind === "user_input") !== wantApproval); let pend = open;
   const ambiguous = (why) => new Error(`AMBIGUOUS: ${why} (${pend.map((r) => r.requestId).join(", ")}); pass the full id with --request`);
-  if (o.request) { const q = String(o.request), exact = open.filter((r) => r.requestId === q); pend = exact.length ? exact : open.filter((r) => r.requestId.endsWith(q)); if (pend.length > 1) throw ambiguous(`--request ${q} matches several requests`); }
+  if (o.request) {
+    const q = String(o.request), exact = open.filter(r => r.requestId === q);
+    pend = exact.length ? exact : open.filter(r => r.requestId.endsWith(q));
+    if (wantApproval && !["decline", "cancel"].includes(o.decision) && pend.length && !exact.length)
+      throw new Error("USAGE: approving requires the full request id with --request");
+    if (pend.length > 1) throw ambiguous(`--request ${q} matches several requests`);
+  }
   else if (pend.length > 1) throw ambiguous(wantApproval ? "several approvals are open" : "several questions are open");
   if (!pend.length) throw new Error(`NOT_PENDING: no open ${wantApproval ? "approval" : "question"}${o.request ? " with that --request id" : ""} in "${t.title}" (it may have been answered already)`);
   if (!pend[0].answerable) throw new Error(`NOT_ANSWERABLE: that request can't be answered any more (the run ended). Send a follow-up instead.`);
@@ -994,6 +1000,7 @@ const main = async () => {
     let prevRaw = null, st = {};
     try { prevRaw = fs.readFileSync(sf, "utf8"); st = JSON.parse(prevRaw) || {}; } catch {}
     const out = [], snaps = [];
+    const queryKey = q => "q:" + (clean(q) === q ? q : sha256(q));
     const qs = String(o.thread).split(",").map((x) => x.trim()).filter(Boolean);
     let sh = null, shErr = null;
     if (qs.length) {
@@ -1021,14 +1028,16 @@ const main = async () => {
       }
     }
     for (const r of results) {
+      const k = queryKey(r.q);
+      if (k !== "q:" + r.q) delete st["q:" + r.q];
       if (!r.ok) {
         if (/^(TOKEN_REJECTED|T3_NOT_REACHABLE|T3_NOT_RUNNING|NO_TOKEN)/.test(r.err.message)) throw r.err;
-        const k = "q:" + r.q, msg = String(r.err.message).slice(0, 200);
-        if (!st[k] || st[k].readError !== msg) out.push({ kind: "unreadable", threadId: r.q, title: r.q, text: msg });
+        const query = clean(r.q), msg = clean(r.err.message).slice(0, 200);
+        if (!st[k] || st[k].readError !== msg) out.push({ kind: "unreadable", threadId: query, title: query, text: msg });
         st[k] = { readError: msg };
         continue;
       }
-      delete st["q:" + r.q]; out.push(...watchDiff(st[r.t.id], r.cur, +o["stall-min"] || 20)); st[r.t.id] = r.cur; snaps.push(r.cur);
+      delete st[k]; out.push(...watchDiff(st[r.t.id], r.cur, +o["stall-min"] || 20)); st[r.t.id] = r.cur; snaps.push(r.cur);
     }
     const nextRaw = JSON.stringify(st, null, 1);
     if (nextRaw !== prevRaw) { const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, nextRaw, { mode: 0o600 }); fs.renameSync(tmp, sf); }

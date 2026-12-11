@@ -51,6 +51,19 @@ class T3qTest(unittest.TestCase):
         self.assertIn("Asks a question", out)
         self.assertIn("3 thread(s) waiting on you", out)
 
+    def test_waiting_keeps_the_question_after_a_private_header(self):
+        make_db(self.dir)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("update orchestration_v2_projection_messages set payload_json=? where thread_id='t-done'",
+                       (json.dumps({"text": "Authorization: Bot sample-value\nShould we continue?"}),))
+            db.commit()
+        finally:
+            db.close()
+        out = run(self.dir, "waiting")
+        self.assertIn("[redacted] Should we continue?", out)
+        self.assertNotIn("sample-value", out)
+
     def test_waiting_still_reads_the_old_approvals_table(self):
         make_db(self.dir, legacy_approvals=True)
         db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))

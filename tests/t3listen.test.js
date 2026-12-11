@@ -32,6 +32,7 @@ test("cleanEvent: questions, option labels, approval prompt, titles and answers 
     options: [{ label: "ghp_" + "a".repeat(30), description: `in ${home}/proj`, value: "whsec_" + "b".repeat(24) }] }], answers: { q1: ["sk-ant-" + "c".repeat(24)] },
     approval: { requestKind: "command", prompt: `cat ${home}/.ssh/id && echo glpat-${"d".repeat(20)}`, options: [{ decision: "accept", label: "xo" + "xb-1234567890-abc" }] } };
   l.cleanEvent(e); const s = JSON.stringify(e);
+  assert.equal(l.cleanEvent({ value: "sample-value" }, "password"), "[redacted]");
   for (const bad of [home + "/", "sk_live_", "ghp_", "whsec_", "sk-ant-", "glpat-", "xoxb-", "abcdefghijkl"]) assert.ok(!s.includes(bad), `${bad} leaked: ${s}`);
   assert.equal(e.threadId, "t-1"); assert.equal(e.requestId, "r-1"); assert.equal(e.questions[0].id, "q1");
   assert.match(e.approval.prompt, /~\/\.ssh\/id/);
@@ -382,14 +383,26 @@ test("redaction: quoted passwords with spaces and Bearer/Basic credentials are h
     assert.match(out, /\[redacted\]/, s);
     assert.doesNotMatch(out, /horse|efghijkl|two words|hunter2|abcDEF1234567890xyz|abcdefghijkl|dXNlcjpwYXNz|QRST|supersecret|def ghi/, s);
   }
-  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "a token: short", "Authorization: required for this endpoint", "the Authorization header is missing",
-    "topsecret: value12345", "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "the Authorization header is missing",
+    "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["a token: short", "Authorization: required for this endpoint", "topsecret: value12345"]) assert.match(l.clean(s), /\[redacted\]/, s);
 });
-test("redaction: export.js, survey.js and t3listen use the same pattern", () => {
+test("redaction: PEM bodies, camelCase keys and over-cap secrets never survive clean()", () => {
+  const pem = "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY-----";
+  assert.equal(l.clean(pem), "[redacted]");
+  assert.equal(l.clean('myApiKey = "supersecretvalue123"'), "[redacted]");
+  assert.equal(l.clean("accessToken: ysecret12345"), "[redacted]");
+  assert.equal(l.clean("api_key=" + "A".repeat(300)), "[redacted]");
+  assert.equal(l.clean('api_key="' + "B".repeat(600) + '"'), "[redacted]");
+  assert.equal(l.clean("Bearer " + "B".repeat(600)), "[redacted]");
+});
+test("redaction: export.js, survey.js and t3listen share thread-match's redactor (no local copies)", () => {
   const fs = require("fs");
-  const red = (f) => fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8").match(/const RED ?= ?new RegExp\((.*)\);/)[1];
-  assert.equal(red("export.js"), red("t3listen"));
-  assert.equal(red("survey.js"), red("t3listen"));
+  for (const f of ["export.js", "survey.js", "t3listen"]) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8");
+    assert.ok(!/const SECRET_KEYS|const RED ?= ?new RegExp/.test(src), `${f} must not define its own redactor`);
+    assert.match(src, /require\("\.\/thread-match"\)/, `${f} must import from thread-match.js`);
+  }
 });
 
 test("preview-finish: a thread only in T3's archived list is found by its title", async () => {
@@ -1575,19 +1588,28 @@ test("timeouts: a finish goes into the summary after 3, a question or failure is
   for (const event of ["thread.finished", "thread.cancelled"]) assert.deepEqual([1, 2, 3, 4].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "combine", "combine"], event);
   for (const event of ["request.opened", "request.resolved", "thread.failed", "thread.failed.batch"]) assert.deepEqual([1, 2, 3, 9].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "slow", "slow"], event);
 });
+test("request context masks credentials without hiding the question on the next line", () => {
+  for (const header of ["Authorization: Bot sample-value", 'password="sample-value']) {
+    const p = askProjection(true);
+    p.turnItems.unshift({ type: "assistant_message", text: header + "\nShould we continue?" });
+    assert.equal(l.requestInfo(p, askReq).context, "[redacted] Should we continue?");
+  }
+});
+
 test("questions, live: a question the webhook refused is sent once after a reconnect, by the copy already kept for retry", async () => {
   const f = await fakeT3.startFake();
   try {
     f.setHookStatus(() => 400);
     f.start([], { T3LISTEN_RETRY_MS: "1600", T3LISTEN_RECONNECT_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(true));
-    await f.waitFor(() => f.hits >= 1, 8000, "the refused try");
+    await f.waitFor(() => /webhook answered HTTP 400 for request\.opened/.test(f.out), 8000, "the refused try");
     f.setHookStatus(() => 200);
-    f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === 2, 15000, "reconnect"); await fakeT3.sleep(400);
-    assert.equal(f.posts.length, 0, "the reconnect doesn't send it beside the kept copy");
-    await f.waitFor(() => f.posts.length >= 1, 10000, "the kept copy at the next retry round"); await fakeT3.sleep(400);
-    assert.deepEqual(f.posts.map((e) => e.event), ["request.opened"], "one question");
-    assert.match(f.out, /sent request\.opened .*\(retry 1\)/);
+    f.dropSockets();
+    await f.waitFor(() => /watching 1 threads/.test(f.out), 15000, "the reconnected snapshot");
+    await f.waitFor(() => /sent request\.opened .*\(retry 1\)/.test(f.out), 10000, "the kept copy at the next retry round");
+    await fakeT3.sleep(1600);
+    assert.equal(f.hits, 2, "one refusal and one retry, with no extra delivery on reconnect");
+    assert.deepEqual(f.posts.map(e => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
 });
 test("questions, live: thread data that trails by longer than the first looks is looked at again without a new update", async () => {
