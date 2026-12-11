@@ -464,10 +464,13 @@ elif cmd == "emit":
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
         rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
-        if GH:  # gh downloads stay sequential (one authenticated subprocess per file); the plain-URL path downloads all files at once
-            dlblock = ("foreach ($x in $L) { $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null\n"
-                       f"  cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}\n"
-                       "  if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) { Remove-Item -Recurse -Force $T; throw \"HASH_MISMATCH $($x[0]) - nothing installed\" } }")
+        if GH:  # one authenticated gh subprocess per file, run as parallel jobs; hashes still verified before anything moves
+            dlblock = ("$jobs=@()\n"
+                       "foreach ($x in $L) { $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null\n"
+                       f"  $jobs += Start-Job -ArgumentList $x[0],$o,'{api}','{tag}' -ScriptBlock {{ param($p,$o,$api,$tag) cmd /c \"gh api `\"$api${{p}}?ref=${{tag}}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ \"DOWNLOAD_FAILED $p\" }} else {{ \"OK $p\" }} }} }}\n"
+                       "$bad=$null; foreach ($j in $jobs) { Wait-Job $j | Out-Null; $r=@(Receive-Job $j); if ($j.State -ne 'Completed' -or $r[0] -notlike 'OK *') { if (-not $bad) { $bad='DOWNLOAD_FAILED'; if ($r[0]) { $bad=$r[0] } } } }\n"
+                       "if ($bad) { Remove-Item -Recurse -Force $T; throw \"$bad - nothing installed\" }\n"
+                       "foreach ($x in $L) { $o=Join-Path $T $x[1]; if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) { Remove-Item -Recurse -Force $T; throw \"HASH_MISMATCH $($x[0]) - nothing installed\" } }")
         else:  # PS 5.1-compatible async batch: start every download, wait once, then verify hashes before anything moves
             dlblock = ("$jobs=@()\n"
                        "foreach ($x in $L) { $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null\n"

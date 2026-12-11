@@ -283,8 +283,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 66389,
-   "sha256": "42d2d573bed0ba6cdf21ea08d0ec97adb65c165e32470ac394203c8a77af2910"
+   "bytes": 66919,
+   "sha256": "0890083ed5f024c05f608fdd4136490f7ab050af10e4b21988057d6e0b292336"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

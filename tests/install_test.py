@@ -174,6 +174,27 @@ class Fetcher(unittest.TestCase):
         self.assertEqual((dest / "VERSION").read_text().strip(), MANIFEST["version"])
         self.assertFalse((dest / ".t3tots-staging").exists())
 
+    def test_emitted_windows_gh_script_runs_parallel_jobs_under_pwsh(self):
+        pwsh = shutil.which("pwsh") or shutil.which("powershell")
+        if not pwsh or os.name != "nt": self.skipTest("needs pwsh on Windows")
+        run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        shimdir = self.tmp / "shim"; shimdir.mkdir()
+        (shimdir / "gh.cmd").write_bytes((
+            "@echo off\r\n"
+            'for /f "tokens=4,* delims=/" %%a in ("%~2") do set "R=%%b"\r\n'
+            'for /f "tokens=1 delims=?" %%a in ("%R%") do set "F=%%a"\r\n'
+            'set "F=%F:/=\\%"\r\n'
+            f'type "{ROOT}\\%F%"\r\n').encode())  # bytes, not text mode (doubled CRs break cmd parsing); token splits + backslash conversion because %VAR:*x=% substitution and cmd's type with forward slashes both misparse under cmd /c
+        dest = self.tmp / "win-gh"
+        env = {"PATH": str(shimdir) + os.pathsep + os.environ.get("PATH", "")}
+        script = run(self.f, "emit", "windows", dest.as_posix(), "--gh", dst=self.dst, env=env).stdout
+        self.assertIn("Start-Job", script)
+        sp = self.tmp / "emit-gh.ps1"; sp.write_text(script)
+        r = subprocess.run([pwsh, "-NoProfile", "-File", str(sp)], capture_output=True, text=True, timeout=300, env={**os.environ, **env})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("files verified", r.stdout)
+        self.assertEqual(sha((dest / "t3ctl.cmd").read_bytes()), [f["sha256"] for f in TOOLS if f["dest"] == "t3ctl.cmd"][0])
+        self.assertFalse((dest / ".t3tots-staging").exists())
+
     def test_linux_install_chmods_only_what_it_installs(self):
         if not shutil.which("curl"):
             self.skipTest("no curl")
