@@ -34,22 +34,18 @@ Best tool per OS, all read-only. One job per drive/volume (and on big roots one 
 ## 3. Depth pass (adaptive)
 Recurse only into folders at least `--min-gb` (default 1 GB) or at least `--share` of the root (default 5%), up to `--max-depth` 8. Everything smaller is a leaf. Lower thresholds on small disks (`--min-gb 0.3`).
 ```
-python3 cleanup/scan.py ROOT --dupes --stale-days 90 --out out/scan.json
+python3 cleanup/scan.py ROOT --dupes --stale-days 30 --out out/scan.json
 ```
 Working thresholds for the report: drill into folders of 5 GB or more. List folders and files of 1 GB or more. Flag build and dependency folders of 0.1 GB or more with their last-modified date, and put those idle over 30 days in the Ask tier.
 
 ## 4. Pattern detectors (scan.py + manual)
-- **Known categories:** each tree node gets a `category` (Docker, WSL disk, Ollama, HuggingFace, LM Studio, pip/uv/conda, npm/pnpm/bun/yarn, cargo, gradle/maven/nuget, Xcode, simulators, Android SDK/AVD, Unity, iOS backups, browser/Electron/Slack/Discord/Teams caches, logs, Trash, Windows Update/Installer/WinSxS, snaps/flatpaks, agent data and worktrees).
-- **Stale project artifacts:** `node_modules`, `target`, `.venv`/`venv`, `dist`, `build`, `.next`, `.turbo`, `.gradle`, `Pods`, `DerivedData`, Unity `Library`. Count them only when the sibling marker file exists (package.json, Cargo.toml, ProjectSettings and so on) and nothing inside changed for N days. Skip projects with live runs or uncommitted work (`git status`). Include copies inside Downloads and backup folders.
-- **Duplicates:** group by size, then by a partial hash (64 KB), then by a full hash. Hardlinked copies already excluded. Never auto-pick which copy to keep.
-- **Large old files:** 1 GB or more, untouched for a year (ISOs, installers, VM images, videos, zips in Downloads). Also installers whose extracted folder sits beside them.
-- **Orphans:** app-data folders (`~/Library/Application Support|Caches|Containers`, `%APPDATA%`, `%LOCALAPPDATA%`, `%LOCALAPPDATA%\Programs`, `~/.config`, `~/.local/share`) whose app is no longer installed. Compare against `/Applications`, `winget list`/uninstall registry, `dpkg -l`/`rpm -qa`. Always Ask tier.
-- **Old versions:** multiple SDK/runtime versions (nvm/fnm/volta node, pyenv, rustup toolchains, Android platforms/system-images, Xcode simulator runtimes, JetBrains old IDE dirs, `~/.vscode/extensions` old versions, old Linux kernels, old Windows `Windows.old`).
-- **Agents (check every one that exists):** `~/.cursor`, `~/.codex` (sessions = Ask/Never), `~/.claude`, `~/.opencode`, `~/.gemini` (antigravity/scratch often holds whole project copies), `~/.t3`, `~/.cache/codex-runtimes`, Ollama/LM Studio/HuggingFace models, agent scratch/worktree folders (`Scratchpad`, `*-worktree*`).
-- **VMs/containers:** Docker `docker_data.vhdx` / `Docker.raw` (clean with `docker system df` + prune, then compact; **never delete the vhdx/raw file**), orphaned WSL `ext4.vhdx`, VirtualBox `.vdi`, UTM/Parallels bundles.
-- **Windows extras:** `%TEMP%`, `C:\Windows\Temp`, `SoftwareDistribution\Download`, CrashDumps/Minidump, Recycle Bin per drive, browser caches (Chrome/Edge/Brave `User Data\*\Cache`), Steam/Xbox libraries.
-- **macOS extras:** Xcode DerivedData, `~/Library/Developer/CoreSimulator` (`xcrun simctl delete unavailable`), iOS DeviceSupport, Archives, Mail downloads, iOS backups.
-- **OS-managed (report separately, not as reclaimable):** pagefile/hiberfil/swapfile, restore points, APFS local snapshots, WinSxS (DISM only), Windows.old, $WinREAgent, leftover mounted WIMs. Explain the OS-used vs scanned gap as admin-only / system-managed space.
+`scan.py` automatically tags known categories (see Location table), stale project artifacts (sibling marker files like `package.json`/`Cargo.toml`/`ProjectSettings` idle over `--stale-days`), duplicates (size -> 64 KB partial hash -> full hash, excluding hardlinks; never auto-pick which copy to keep), and large old files (>=1 GB, >1 year old).
+Check manually where relevant:
+- **Stale artifacts & installers:** skip projects with live runs or uncommitted work (`git status`); include copies in Downloads and backup folders, and installers whose extracted folder sits beside them.
+- **Orphans:** app-data folders in the Location table whose app is no longer installed (`/Applications`, `winget list`/uninstall registry, `dpkg -l`/`rpm -qa`). Always Ask tier.
+- **Old versions:** extra SDK/runtime versions (`nvm`/`fnm`/`volta`, `pyenv`, `rustup`, Android platforms/system-images, Xcode simulator runtimes, JetBrains old IDEs, old VS Code extensions, old Linux kernels, `Windows.old`).
+- **Agents & VMs:** agent data/worktrees/scratch (Location table), Docker `docker_data.vhdx` / `Docker.raw` (clean via `docker system df` + prune then compact; **never delete the vhdx/raw file**), orphaned WSL `ext4.vhdx`, VirtualBox/UTM/Parallels images.
+- **OS-managed (report separately, not as reclaimable):** pagefile/hiberfil/swapfile, restore points, APFS local snapshots, WinSxS (DISM only), `Windows.old`, `$WinREAgent`, leftover mounted WIMs. Explain the OS-used vs scanned gap as admin-only / system-managed space.
 
 ## 5. Correct accounting
 - Count **allocated** bytes (st_blocks), not apparent size: sparse files (Docker.raw, VM disks) and compressed files show both.
@@ -89,9 +85,8 @@ For every candidate folder, one line with: size, last-modified (newest file), an
 Verdict per item: **safe** (regenerable or pushed duplicate), **probably safe** (scratch with no unique work, glance first), **keep** (in use, unique, dirty/unpushed, personal), with the reason and exact command. Delete still only what the user picks.
 
 ## 7c. Report (always make_report.py)
-Write the plan as `/workspace/t3-out/<machine>-cleanup-plan.json` and build the page on the box: `python3 /workspace/t3-tots-tools/cleanup/make_report.py /workspace/t3-out/<machine>-cleanup-plan.json /workspace/t3-out/<machine>-cleanup-interactive.html` (the schema is in the script's docstring). Never hand-write report HTML.
-- Fields for each item: `id` (unique and short, like a1 or dl3), `name`, `path`, `machine`, `size_bytes`, `category` (one section per area), `risk` (`safe` / `probably-safe` / `ask` / `keep`), `confidence` (0 to 100), `what_it_is`, `where_from`, `what_to_know`, `command`, and optionally `action` (delete / prune / move-to-<drive letter> / uninstall / run-as-admin / keep), `status:"done"` for items already cleared, and `drive`. Top level: `title`, `machine`, `date`, `drives[{machine,name,total_bytes,used_bytes}]` and `notes[]`.
-- Write in plain English and keep each field to one line. Use `ask` for anything that might be the only copy or is personal.
+Write the plan as `/workspace/t3-out/<machine>-cleanup-plan.json` (schema is in `make_report.py`'s docstring) and build the page on the box: `python3 /workspace/t3-tots-tools/cleanup/make_report.py /workspace/t3-out/<machine>-cleanup-plan.json /workspace/t3-out/<machine>-cleanup-interactive.html`. Never hand-write report HTML.
+- Write plain English, one line per field, and mark anything personal or potentially unique as `ask`.
 - Check it with headless Chrome (`google-chrome --headless=new --no-sandbox --screenshot=<png> --window-size=1280,2600 file://<html>`), then send the HTML (plus the PNG if it helps).
 
 ## 7d. Pasted picks: parse, confirm, execute

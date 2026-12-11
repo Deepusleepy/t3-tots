@@ -26,7 +26,7 @@ Change nothing on the user's computers unless the user approved that exact chang
 
 A saved sync list or update level is approval for a later "sync everything" or "update <level>" only for items already in that list, and only after this turn's diff is shown. Anything new still needs a yes.
 
-Windows admin steps: the remote shell has no admin rights. When an approved step needs them, write a `.ps1` that starts with `Start-Transcript <log>`, launch it with `Start-Process pwsh -Verb RunAs -ArgumentList '-File','<script>'`, tell the user to click Yes on the UAC prompt, then poll the log until it shows done or an error. Don't ask the user to paste admin commands when this works.
+Windows admin steps: the remote shell has no admin rights. When an approved step needs them, write a `.ps1` that starts with `Start-Transcript <log>`, launch it with `Start-Process powershell -Verb RunAs -ArgumentList '-File','<script>'`, tell the user to click Yes on the UAC prompt, then poll the log until it shows done or an error. Don't ask the user to paste admin commands when this works.
 
 ## T3 database
 T3 Code keeps its state in `<T3 home>/userdata`. T3 home is `T3CODE_HOME` if set, else `~/.t3` (Windows `%USERPROFILE%\.t3`). The stable app and Nightly share that folder. Open `statev2.sqlite` there only read-only. Never INSERT, UPDATE, DELETE or VACUUM it, and never edit a copy. Writes into T3 go only through `t3ctl`, or, for Grok Bot with a T3 connector, through T3's MCP as the t3-routes skill says.
@@ -79,17 +79,17 @@ With a "T3 routes" note, a plain send goes through the connector as the note say
 Many skills start from words the user typed. Run `T3_Q='<words>' python3 t3q.py thread` on every computer and take the best score overall. `T3_Q` also takes a thread id or an id prefix of 8 or more characters. Threads that agents spawned match only with `T3_ALL=1`. t3q.py exits 1 with `AMBIGUOUS` when the top two are within 0.1 and with `NO_GOOD_MATCH` when the best is under 0.6; list the closest ones it prints and ask. If you act on the best and another match scored 0.6 or more, name it in one line so the user can correct you. If `worktreePath` is empty and the messages name another working folder, use that folder and say which one. A thread lives on one computer: search all, act only on the owner. With a token, `t3ctl search --query '<words>'` also finds a thread by content. `t3ctl --thread` takes a full id, an id prefix of 8 or more characters, an exact title, or words found in exactly one title. More than one match exits 1 with `AMBIGUOUS` and the candidates, so pass the full id.
 
 ## Grok Bot only
-These steps need tools only Grok Bot has. A skill that uses them points here in one line. Any other agent (Claude Code, Codex, Cursor and so on) runs on one computer and does this instead:
+Any other agent (Claude Code, Codex, Cursor, etc.) runs on one computer:
 
 | Grok Bot step | Other agents |
 |---|---|
-| ListMachines, every connected computer | Only the computer you run on |
-| The box (`/workspace`, `/workspace/t3-tots-tools`, its `google-chrome`), CopyToBox, CopyFromBox | Run the same script from the tools folder and write to `<tools folder>/out/` (report helpers need local Python 3.9+; skip screenshots) |
+| ListMachines / all computers | Only this computer |
+| Box (`/workspace`, `CopyToBox`/`CopyFromBox`, Chrome) | Run scripts from `<tools folder>` to `<tools folder>/out/` (Python 3.9+ for reports; skip screenshots) |
 | SendToUser | Give the file path |
-| Routines (scheduled or webhook) and watches | Run the check once when asked; schedule it only with the user's own tools if they ask |
-| Tap-to-answer cards | Ask in plain text with numbered options; answers still follow "Decisions" |
+| Routines and watches | Run once when asked; schedule only if asked |
+| Tap-to-answer cards | Plain text with numbered options (still follow "Decisions") |
 | Memory | Ask, or use the notes file the user names |
-| Phone answers (`t3listen` to a chat webhook) | Skip unless the user gives their own webhook |
+| Phone answers (`t3listen`) | Skip unless the user gives a webhook |
 
 ## Computers
 Grok Bot only (see "Grok Bot only"). Call ListMachines every run. Never hard-code machine ids or home paths. The default scope is every connected computer with T3 data, run in parallel and labelled by name. Narrow it only when the user names one ("mac only"). To create things, use the computer the user names, else the one their message came from. Say which computers were offline, once per outage, then check quietly until each is back. Keep a Mac awake (`caffeinate -dimsu -w <pid>` tied to the job, or ask the user to change the setting) when a watch or delegated run must last overnight.
@@ -112,13 +112,7 @@ Read-only database queries. It needs no token. Commands: `overview`, `waiting`, 
 ### t3ctl
 Uses T3's local API and needs the token, except `skills`. Running it with no arguments prints usage. If a command prints the usage line instead of running, that computer has older tools: say so once and offer t3-install-tools "Update T3 Tots (scripts and skills)". Don't retry other spellings.
 
-For the command list run `node t3ctl` with no arguments (it needs no token). The full table is in t3-reference "t3ctl commands".
-
-`--project` takes a project id, its folder, an exact title, then the one title containing the words. Several matches print `AMBIGUOUS` with the candidates (never the first one); an empty value is a usage error.
-
-`status --json` adds `queued` (messages waiting in the queue) and `queueHeld` (the queue was held on purpose); `threads` and `status` show a held queue as `queue held` and settled threads as `(settled)`. `threads --main` hides threads that agents spawned (reviewers, sub-tasks), the same split t3q.py uses. A PM's or a thread's sub-task threads are listed by `subtasks --thread t`. `models` lists the models already used in T3, with the name of each provider's effort setting; skip the `<synthetic>` entry. `limits` prints reset times in local time and marks a reset that already passed with `(passed)`.
-
-The default token scopes don't cover usage or cost totals, T3 settings (including "Auto-resume limited threads"), managing or removing worktrees, file writes or terminals. Starting a thread in a new worktree with `new --worktree` works with the default token.
+Full command table, output fields, `--project` matching, and default token scope limits: t3-reference "t3ctl commands".
 
 ### t3listen
 Optional phone-answer listener. It arms Resume at reset for threads T3 Tots started and for projects in `autoresume.json`. Its commands and settings are in t3-reference "t3listen"; setup is in t3-phone-answers.
@@ -158,7 +152,7 @@ The issue commands for each OS are in t3-reference "Token commands".
 Check the token only by running `t3ctl projects`. Record the issue date and the 90-day expiry in `README.md`, with how to revoke it: `t3 auth session list`, then `t3 auth session revoke <id>`.
 
 ## Opt-in features
-Digests, the recurring cleanup scan, stale-thread lists, watches and phone answers run only after the user turns them on. Leave out usage and cost figures unless the user asks (t3-usage). The shipped routines (t3-getting-started section 6) stay paused until the user turns them on. Turning one on counts as asking for what it reports. T3 Tots weekly update follows the update mode the user chose (t3-install-tools "Update mode"): only "Auto update" (auto) is the yes for its runs to install a newer T3 Tots release; in "Notify me" (notify) it reports and installs no release. "Update T3 Tots" in chat still shows the plan and asks. To turn one on, resume the shipped routine and update the "Routines on" memory note. Never create a duplicate.
+Digests, recurring cleanup, stale-thread lists, watches, and phone answers run only after the user turns them on; leave out usage/cost unless asked (`t3-usage`). Shipped routines (t3-getting-started section 6) stay paused until resumed (never create duplicates; update the "Routines on" memory note). Weekly T3 Tots updates follow the saved update mode (`t3-install-tools` "Update mode": auto vs notify vs off); chat updates always ask first.
 
 ## Memory
 - Save decisions, modes and preferences, not activity. A check where nothing changed is not worth a memory entry or a journal line.
