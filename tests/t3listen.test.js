@@ -1670,7 +1670,7 @@ test("mutating commands with --dry-run fail closed and write nothing", async () 
   const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-dry-run-"));
   fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js")); fs.copyFileSync(path.join(__dirname, "..", "tools", "private-file.js"), path.join(tmp, "private-file.js"));
   const run = (args) => new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), ...args],
     { env: { ...process.env, T3LISTEN_LABEL: "com.t3tots.test-dry-run" } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
   try {
