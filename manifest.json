@@ -26,8 +26,8 @@
    "path": "tools/thread-match.js",
    "dest": "thread-match.js",
    "kind": "tool",
-   "bytes": 10085,
-   "sha256": "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c",
+   "bytes": 10712,
+   "sha256": "2a9895a318cfbd7fd0e6afb532570f4a8c676d6b65a506781e9e5678237d7835",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 91936,
-   "sha256": "9e2db236dbff69bd3f6c7b7ed975012ebd57fd623117721cc80781f2a6ee39e6",
+   "bytes": 92390,
+   "sha256": "7f1b6ffae39ee28966cef5100bbfb5975e0c901054fb7ad60487837df15058e1",
    "targets": [
     "macos",
     "linux",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 65258,
-   "sha256": "82c4462b9f575777255dd24dc049bf2aad4203347ac7b1e293551195535b4ff7"
+   "sha256": "71aa15de76de40af1184308a043efbf507af0090df16d349e5099c61daf70250"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

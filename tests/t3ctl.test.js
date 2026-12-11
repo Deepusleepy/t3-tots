@@ -612,6 +612,19 @@ test("findThread: when T3's archived list can't be read, NOT_FOUND says the arch
     assert.match(r.out, /^NOT_FOUND: no thread matches "Release".*T3's archived threads couldn't be checked: .*archive rpc down/s);
   } finally { t3.close(); }
 });
+test("withFileLock: releases only its own lock, never one another process claimed after a stale steal", () => {
+  const fs = require("fs"), os = require("os");
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-lock-")), "data.json");
+  t.withFileLock(file, () => {
+    assert.ok(fs.existsSync(file + ".lock"), "lock held inside the change");
+    fs.writeFileSync(file + ".lock", "someone-else"); // simulate our lock timing out as stale and being re-claimed
+  });
+  assert.equal(fs.readFileSync(file + ".lock", "utf8"), "someone-else", "the other process's lock survives our release");
+  fs.rmSync(file + ".lock", { force: true });
+  t.withFileLock(file, () => {});
+  assert.ok(!fs.existsSync(file + ".lock"), "an uncontended lock is released");
+});
+
 test("modelSel: --effort ignores empty option slots and trims the value", () => {
   assert.deepEqual(t.modelSel({ effort: " high " }, { instanceId: "codex", model: "gpt-6.1-sol", options: [null, { id: "reasoningEffort", value: "low" }] }, null).options,
     [{ id: "reasoningEffort", value: "high" }]);

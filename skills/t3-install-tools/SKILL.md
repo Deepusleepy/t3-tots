@@ -52,8 +52,8 @@ import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys,
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.7"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
- "tools/thread-match.js": ["thread-match.js", "be6089ae60f0b150582b118f81125d01fad39241251f5418ed390b198d35e28c"],
- "tools/t3ctl": ["t3ctl", "9e2db236dbff69bd3f6c7b7ed975012ebd57fd623117721cc80781f2a6ee39e6"],
+ "tools/thread-match.js": ["thread-match.js", "2a9895a318cfbd7fd0e6afb532570f4a8c676d6b65a506781e9e5678237d7835"],
+ "tools/t3ctl": ["t3ctl", "7f1b6ffae39ee28966cef5100bbfb5975e0c901054fb7ad60487837df15058e1"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
  "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],

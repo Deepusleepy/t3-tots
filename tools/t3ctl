@@ -476,21 +476,26 @@ const STARTED = path.join(__dirname, "started-here.json");
 const startedIds = () => { try { const m = JSON.parse(fs.readFileSync(STARTED, "utf8")); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch { return {}; } };
 const STARTED_KEPT = 5000;
 function withFileLock(file, change) {
-  const lock = `${file}.lock`, giveUpAt = Date.now() + 5000;
+  const lock = `${file}.lock`, giveUpAt = Date.now() + 5000, token = `${process.pid}:${Date.now()}:${Math.random()}`;
+  let fd;
   for (;;) {
-    try { fs.closeSync(fs.openSync(lock, "wx")); break; } catch (e) {
+    try { fd = fs.openSync(lock, "wx"); break; } catch (e) {
       if (e.code !== "EEXIST") throw e;
       try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { force: true }); } catch {}
       if (Date.now() > giveUpAt) throw new Error(`another t3ctl is writing ${path.basename(file)}; try again`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
-  try { return change(); } finally { fs.rmSync(lock, { force: true }); }
+  try { fs.writeFileSync(fd, token); } catch {}
+  try { return change(); } finally {
+    try { fs.closeSync(fd); } catch {}
+    try { if (fs.readFileSync(lock, "utf8") === token) fs.rmSync(lock, { force: true }); } catch {} // only release our own lock: if ours timed out as stale and another process claimed it since, deleting would break theirs
+  }
 }
 function addStarted(threadId) {
   withFileLock(STARTED, () => {
     const m = startedIds(); m[threadId] = new Date().toISOString();
-    const newest = Object.entries(m).filter(([, at]) => Number.isFinite(Date.parse(at))).sort((a, b) => Date.parse(b[1]) - Date.parse(a[1])).slice(0, STARTED_KEPT);
+    const newest = Object.entries(m).map(([k, at]) => [k, Date.parse(at)]).filter(([, ts]) => Number.isFinite(ts)).sort((a, b) => b[1] - a[1]).slice(0, STARTED_KEPT).map(([k]) => [k, m[k]]); // parse each timestamp once (the comparator used to re-parse per comparison)
     const json = JSON.stringify(Object.fromEntries(newest)), t = `${STARTED}.${process.pid}.part`;
     try { fs.writeFileSync(t, json, { mode: 0o600 }); fs.renameSync(t, STARTED); } catch { fs.writeFileSync(STARTED, json, { mode: 0o600 }); fs.rmSync(t, { force: true }); } // Windows: rename can hit a brief lock
   });
@@ -874,5 +879,5 @@ const main = async () => {
     for (const e of out) console.log(`${e.kind}  "${e.title}"  ${e.text}`); }
   else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
 };
-if (require.main !== module) module.exports = { addStarted, startedIds, runtimeBase, WRITE_TAGS, READ_CMDS, oneById, skillHash, args, missingValue, pickThread, pickProject, outPath, insideProject, modelSel, workspaceOf, sensitivePath, sensitiveName, SENSITIVE_NAME, isMainThread, limitLine, localT, tzName, isSettled, threadLine, decodeText, approvalAllowed, redirectText, deliveryOf, stallHint, watchSnap, watchDiff, pendingOf, requestInfo, parseWhen, parseEvery, buildAnswer, matchOption };
+if (require.main !== module) module.exports = { addStarted, startedIds, withFileLock, runtimeBase, WRITE_TAGS, READ_CMDS, oneById, skillHash, args, missingValue, pickThread, pickProject, outPath, insideProject, modelSel, workspaceOf, sensitivePath, sensitiveName, SENSITIVE_NAME, isMainThread, limitLine, localT, tzName, isSettled, threadLine, decodeText, approvalAllowed, redirectText, deliveryOf, stallHint, watchSnap, watchDiff, pendingOf, requestInfo, parseWhen, parseEvery, buildAnswer, matchOption };
 else main().catch((e) => { const m = String(e.message).match(/"message":"([^"]{3,300})"/); const msg = redact(m && /^\[\{"_tag":"Fail"/.test(e.message) ? m[1] : e.message); console.error(/^[A-Z][A-Z0-9_]{3,}[: (]/.test(msg) ? msg : `error: ${msg}`); writeState(); process.exit(1); });

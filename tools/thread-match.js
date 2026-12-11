@@ -13,10 +13,18 @@ function pickThread(all, q) {
   q = String(q);
   const list = (m) => m.slice(0, 8).map((t) => `${t.id}  ${t.title}`).join("\n  ");
   const amb = (m) => { throw new Error(`AMBIGUOUS: ${m.length} threads match "${q}". Pass the full id:\n  ${list(m)}`); };
+  // Exact id first (a cheap compare-only scan: the common path must not pay for title normalization). The other
+  // tiers are then collected in one pass with each title normalized once and the query normalized once - the old
+  // shape re-scanned the list up to three times, re-normalizing the query per element. Precedence is unchanged.
   const exact = all.find((t) => t.id === q); if (exact) return exact;
-  if (q.length >= 8) { const pre = all.filter((t) => String(t.id).startsWith(q)); if (pre.length === 1) return pre[0]; if (pre.length > 1) amb(pre); }
-  const same = all.filter((t) => norm(t.title) === norm(q)); if (same.length === 1) return same[0]; if (same.length > 1) amb(same);
-  const m = all.filter((t) => norm(t.title).includes(norm(q))).sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  const nq = norm(q); const pre = [], same = [], pre_sub = [];
+  for (const t of all) {
+    if (q.length >= 8 && String(t.id).startsWith(q)) pre.push(t);
+    const nt = norm(t.title); if (nt === nq) same.push(t); else if (nt.includes(nq)) pre_sub.push(t);
+  }
+  if (pre.length === 1) return pre[0]; if (pre.length > 1) amb(pre);
+  if (same.length === 1) return same[0]; if (same.length > 1) amb(same);
+  const m = pre_sub.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   if (!m.length) throw new Error(`NOT_FOUND: no thread matches "${q}"${/^[0-9a-f-]{1,7}$/i.test(q) ? " (an id prefix needs 8 or more characters)" : ""}. Find it with: T3_Q='<words>' python3 t3q.py thread`);
   if (m.length > 1) amb(m);
   return m[0];
@@ -36,8 +44,9 @@ async function lookupThread(q, listed, loadArchived) {
     if (hit) return hit;
     throw archiveUnchecked(miss, err);
   }
-  const seen = new Set(listed.map((t) => t.id));
-  return pickThread([...listed, ...(archived || []).filter((t) => !seen.has(t.id))], q);
+  const seen = new Set(listed.map((t) => t.id)); // dedupe against the listed threads and within the archived list itself (a duplicated archived entry used to read as two matches)
+  const fresh = (archived || []).filter((t) => { if (seen.has(t.id)) return false; seen.add(t.id); return true; });
+  return pickThread([...listed, ...fresh], q);
 }
 const runtimeInt = (v) => (Number.isInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? +v : NaN);
 function canonicalHost(raw) {
@@ -93,7 +102,7 @@ function homeRedactor(home = os.homedir()) {
   if (trimmed.length <= 1) return (s) => s;
   const esc = trimmed.split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]");
   const re = new RegExp(`${esc}(?![A-Za-z0-9_-])`, process.platform === "win32" ? "gi" : "g");
-  return (s) => String(s).replace(re, "~");
+  return (s) => String(s ?? "").replace(re, "~");
 }
 // SECRET_KEYS: word for word the same as scripts/scan-private.py (tests/install_test.py checks).
 const SECRET_KEYS = String.raw`sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_[a-z]+_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|https://hooks\.slack\.com/services/[A-Za-z0-9/]+|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+`;
