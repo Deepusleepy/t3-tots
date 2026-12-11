@@ -202,6 +202,32 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(r["tree"]["apparent_gb"], 0.01)
 
 
+    def test_parallel_jobs_match_serial_results(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3scan-par-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "root.txt").write_bytes(b"r" * 5000)
+        big = tmp / "sub1" / "big.bin"; big.parent.mkdir(parents=True); big.write_bytes(b"b" * 2_000_000)
+        import time as _time
+        old = _time.time() - 400 * 86400; os.utime(big, (old, old))
+        (tmp / "sub1" / "orig.bin").write_bytes(b"o" * 3_000_000)
+        (tmp / "sub2").mkdir(); (tmp / "sub2" / "copy.bin").write_bytes(b"o" * 3_000_000)  # dupe candidate (same size/content)
+        try: os.link(tmp / "sub1" / "orig.bin", tmp / "sub2" / "link.bin")  # hardlink across the parallel units
+        except OSError: pass
+        sparse = tmp / "sub2" / "sparse.bin"
+        with open(sparse, "wb") as f: f.truncate(5_000_000)
+        nm = tmp / "sub3" / "node_modules"; nm.mkdir(parents=True); (tmp / "sub3" / "package.json").write_text("{}"); (nm / "dep.bin").write_bytes(b"n" * 1000)
+        try: os.symlink(tmp / "sub1", tmp / "sub2" / "alink")
+        except OSError: pass
+        results = {}
+        for jobs in ("1", "4"):
+            out, argv = io.StringIO(), sys.argv
+            sys.argv = [SCAN, str(tmp), "--min-gb", "0", "--jobs", jobs, "--dupes", "--dupe-min-mb", "0.001", "--big-mb", "1"]
+            try:
+                with contextlib.redirect_stdout(out): runpy.run_path(SCAN, run_name="__main__")
+            finally: sys.argv = argv
+            r = json.loads(out.getvalue())["results"][0]; r.pop("seconds", None); results[jobs] = r
+        self.assertEqual(results["4"], results["1"], "parallel single-root scan must match serial exactly (minus seconds)")
+
 class PublicSafetyFixtures(unittest.TestCase):
     """The public-safety scan allows only the exact fixture values in the test files that need them."""
 

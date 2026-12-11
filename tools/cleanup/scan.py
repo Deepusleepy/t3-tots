@@ -70,7 +70,7 @@ class Scanner:
         except OSError: rst=None
         s.has_blocks=hasattr(rst,"st_blocks")
         s.has_win_attrs=hasattr(rst,"st_file_attributes")
-    def walk(s, path, dev, d=0, rel="", in_sensitive=False, check_accounts=None):
+    def walk(s, path, dev, d=0, rel="", in_sensitive=False, check_accounts=None, top_only=False):
         """Single-pass walk returning (alloc_bytes, apparent_bytes, newest_mtime, child_entries, hardlinks, htot, happ)."""
         reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
@@ -90,6 +90,7 @@ class Scanner:
                 if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
                     if check_accounts and other_user_home(e.path, s.home): s.other_users.add(e.path); continue
+                    if top_only: continue  # parallel scan: subdirectories are walked by their own unit (see _walk_parallel)
                     child_rel=f"{rel}/{e.name}" if rel else e.name
                     child_sens=in_sensitive or (dupes_on and _sensitive_part(e.name))
                     stale_idx=len(s.stale)
@@ -188,6 +189,64 @@ def dupes(sc, jobs=4):
         if ex is not None: ex.shutdown(wait=True)
     return sorted(groups,key=lambda g:-g["wasted_gb"])
 
+def _top_units(root, dev, sc):
+    """Top-level subdirectories eligible to be parallel scan units, chosen with the same filters walk() applies."""
+    units = []
+    check_accounts = os.path.basename(os.path.normpath(root)).lower() in ACCOUNT_PARENTS
+    try: it = os.scandir(root)
+    except OSError: return units
+    with it:
+        for e in it:
+            try:
+                if e.is_symlink(): continue
+                st = e.stat(follow_symlinks=False)
+            except OSError: continue
+            if sc.has_win_attrs and (st.st_file_attributes & 0x400): continue
+            if not stat.S_ISDIR(st.st_mode): continue
+            if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
+            if check_accounts and other_user_home(e.path, sc.home): continue
+            units.append((e.path, e.name))
+    return units
+
+def _walk_parallel(root, dev, a, sc):
+    """Single-root parallel walk: root-level files via a top_only walk on sc, each top-level subdirectory via its own
+    Scanner in a thread pool, merged back with serial semantics (hardlink union counted once, per-unit stale-artifact
+    slice deletion, kids/big/sparse/dupes unioned). Returns the walk() tuple shape, or None to fall back to serial."""
+    units = _top_units(root, dev, sc)
+    if len(units) < 2: return None
+    rt, rap, rnw, _rk, rh, rht, rha = sc.walk(root, dev, 0, "", top_only=True)
+    dupes_on = a.dupes
+    def worker(unit):
+        path, name = unit
+        csc = Scanner(a, root); csc.now = sc.now
+        sens = dupes_on and _sensitive_part(name)
+        t, ap, nw, ck, ch, ct, ca = csc.walk(path, dev, 1, name, sens, name.lower() in ACCOUNT_PARENTS)
+        stale = csc.stale
+        if name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(path, nw, a.stale_days, csc.now):
+            stale = [{"path":path,"gb":round(t/1e9,2),"idle_days":int((csc.now-nw)/86400)}]  # serial deletes the child's slice then appends it; a unit holds only its own subtree's entries, so the slice is the whole list
+        return path, csc, (t, ap, nw, ck, ch, ct, ca), stale
+    with ThreadPoolExecutor(min(a.jobs, len(units))) as ex:
+        results = list(ex.map(worker, units))
+    hunion = dict(rh); extra_dupes = sc.hardlink_dupes
+    total_reg, app_reg, newest, kids = rt-rht, rap-rha, rnw, {}
+    for path, csc, (t, ap, nw, ck, ch, ct, ca), stale in results:
+        total_reg += t-ct; app_reg += ap-ca; newest = max(newest, nw)
+        kids[path] = (t, ap, nw, ck if t>=sc.min_expand else None)
+        for k, v in ch.items():
+            if k in hunion: extra_dupes += 1
+            else: hunion[k] = v
+        extra_dupes += csc.hardlink_dupes
+        sc.errors += csc.errors; sc.symlinks += csc.symlinks; sc.other_users |= csc.other_users
+        sc.big.update(csc.big); sc.sparse.update(csc.sparse)
+        for sz, ps in csc.files_for_dupes.items(): sc.files_for_dupes.setdefault(sz, set()).update(ps)
+        sc.stale.extend(stale)
+    sc.hardlink_dupes = extra_dupes
+    htot = sum(v[0] for v in hunion.values()); happ = sum(v[1] for v in hunion.values())
+    if not newest:
+        try: newest = os.stat(root).st_mtime
+        except OSError: pass
+    return total_reg+htot, app_reg+happ, newest, kids
+
 def scan_one(root,a):
     root=os.path.realpath(os.path.expanduser(root))
     if not os.path.isdir(root): return {"root":root,"error":"not a folder or not reachable"}
@@ -195,7 +254,9 @@ def scan_one(root,a):
     sc=Scanner(a, root); dev=os.stat(root).st_dev
     du=shutil.disk_usage(root)
     t0=time.time()
-    total,app,nw,kids,_,_,_=sc.walk(root,dev,0,"")
+    walked = _walk_parallel(root, dev, a, sc) if a.jobs>1 else None
+    if walked is None: total,app,nw,kids,_,_,_=sc.walk(root,dev,0,"")
+    else: total,app,nw,kids = walked
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),
