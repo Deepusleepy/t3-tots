@@ -52,7 +52,7 @@ import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys,
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.7"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "9767c2afdfee1af0821b99041a07e39e7c2aec7b0a1ea60bc5a5c04cdc98b124"],
- "tools/thread-match.js": ["thread-match.js", "2a9895a318cfbd7fd0e6afb532570f4a8c676d6b65a506781e9e5678237d7835"],
+ "tools/thread-match.js": ["thread-match.js", "3826e286a20a01d948c508a1ff99f2b648b70a5c8313b13d19cc4655335fadd8"],
  "tools/t3ctl": ["t3ctl", "7f1b6ffae39ee28966cef5100bbfb5975e0c901054fb7ad60487837df15058e1"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
  "tools/t3listen": ["t3listen", "3376b4bc147b0dca19d4cc0585335ac7858df467a4b0c387d1c7e4beda40380c"],
