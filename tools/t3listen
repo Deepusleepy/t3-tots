@@ -401,8 +401,22 @@ async function post(e, { presence = livePresence, send = fetch, config = C, stat
   try {
     const r = await send(config.url, { method: "POST", headers: { "content-type": "application/json", "user-agent": "t3listen", ...config.headers }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) });
     if (r.ok) return { ok: true, status: r.status };
-    let body = ""; try { body = await r.text(); } catch {}
-    return { ok: false, status: r.status, body: redact(body), retry: RETRYABLE(r.status, body), pauseMs: rateLimitPause(r.status, body, r.headers ? r.headers.get("retry-after") : null), timedOut: r.status === 504 };
+    let body = "", oversized = false;
+    try {
+      if (!r.body) body = await r.text();
+      else {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of r.body) {
+          const take = Math.min(chunk.length, 65536 - bytes);
+          chunks.push(chunk.subarray(0, take));
+          bytes += take;
+          if (take < chunk.length) { oversized = true; break; }
+        }
+        body = Buffer.concat(chunks, bytes).toString("utf8");
+      }
+    } catch {}
+    return { ok: false, status: r.status, body: oversized ? "(large error body omitted)" : redact(body), retry: RETRYABLE(r.status, body), pauseMs: rateLimitPause(r.status, body, r.headers ? r.headers.get("retry-after") : null), timedOut: r.status === 504 };
   } catch (err) { return { ok: false, status: 0, body: (err.cause && err.cause.code) || err.name, retry: true, timedOut: err.name === "TimeoutError" || err.name === "AbortError" }; }
 }
 // A POST that timed out may have been taken: the receiver can start its run and answer too late, and each retry may start

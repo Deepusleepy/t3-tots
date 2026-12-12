@@ -482,6 +482,44 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
     (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
   return { tmp, run, close: () => srv.close() };
 }
+test("attachments: an invalid later image stops the whole batch before any upload", async () => {
+  const fs = require("node:fs"), calls = [];
+  const f = await fakeT3({
+    shell: () => ({ projects: [{ id: "p", title: "Demo", defaultModelSelection: { model: "m" } }], threads: [] }),
+    onRpc: tag => { calls.push(tag); return { rpcFailure: "unexpected request" }; },
+  });
+  try {
+    const a = path.join(f.tmp, "a.png"), b = path.join(f.tmp, "b.jpg");
+    fs.writeFileSync(a, "image");
+    fs.writeFileSync(b, ""); fs.truncateSync(b, 10 * 1024 * 1024 + 1);
+    const run = files => f.run("new", "--project", "p", "--prompt", "look", "--attach", files.join(","));
+    for (const [files, error] of [[[a, b], /image too large/], [[a, b + ".txt"], /unsupported image type/]]) {
+      const r = await run(files);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, error);
+    }
+    fs.truncateSync(b, 10 * 1024 * 1024);
+    assert.match((await run(Array(9).fill(b))).out, /total image size/);
+    assert.match((await run(Array(101).fill(a))).out, /too many attachments/);
+    assert.deepEqual(calls, []);
+  } finally { f.close(); fs.rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+test("files: scan long command text without dropping deeply nested paths", async () => {
+  const root = path.resolve("demo"), name = path.join(root, "a".repeat(80), ...Array(20).fill("sub"), "made.js");
+  const f = await fakeT3({
+    shell: () => ({ projects: [{ id: "p", workspaceRoot: root }], threads: [th({ projectId: "p" })] }),
+    projection: () => ({ runs: [{ id: "r", startedAt: "2026-01-01" }], turnItems: [
+      { type: "assistant_message", runId: "r", text: "/a".repeat(30000) + "\n" + name + " (created)" },
+    ] }),
+  });
+  try {
+    const r = await f.run("files", "--thread", "th1", "--copy", "no");
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(name + "  [mentioned]"), r.out);
+  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
 test("fork and diff read history only to validate a run or count turns", async () => {
   let reads = 0;
   const calls = [];
@@ -765,6 +803,25 @@ test("watchSnap: redacts secrets and home folder and treats background waiting a
   assert.ok(!s.reply.includes("sk-ant-"), s.reply);
   assert.ok(!s.reply.includes(home), s.reply);
   assert.ok(!s.error.includes("ghp_"), s.error);
+});
+
+for (const [label, queuedReads, resume] of [
+  ["two early queued snapshots do not resume a message about to start", 2, false],
+  ["a persistently stuck message resumes once and is verified", 4, true],
+]) test("send: " + label, async () => {
+  const dispatched = [];
+  let reads = 0;
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th()] }),
+    onRpc: (_, payload) => { dispatched.push(payload); return {}; },
+    projection: () => ({ runs: [{ id: "r1", status: ++reads <= queuedReads ? "queued" : "running", userMessageId: dispatched[0].messageId }] }),
+  });
+  try {
+    const r = await f.run("send", "--thread", "th1", "--prompt", "hello");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, resume ? /DELIVERY_FIXED/ : /started/);
+    assert.deepEqual(dispatched.map(x => x.type), resume ? ["message.dispatch", "queue.resume"] : ["message.dispatch"]);
+  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
 });
 
 test("waiting run, live: send queues cleanly behind waiting, stop interrupts it, status ignores internal/userOnly requests", async () => {

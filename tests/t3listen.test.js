@@ -1126,6 +1126,26 @@ test("webhook boundary suppresses all notification kinds while active, sends awa
   assert.equal(sends, 4);
 });
 
+test("post: oversized webhook errors stop reading and never log a cut-off credential", async () => {
+  let cancelled = false, reads = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (++reads === 9) return controller.close();
+      controller.enqueue(Buffer.from("Too many requests secret" + "x".repeat(32768)));
+    },
+    cancel() { cancelled = true; },
+  });
+  const result = await l.post({ event: "test" }, {
+    state: { sent: {} }, config: { url: "https://example.com" },
+    send: async () => new Response(stream, { status: 400 }),
+  });
+  assert.equal(cancelled, true);
+  assert.ok(reads <= 4);
+  assert.equal(result.retry, true);
+  assert.equal(result.pauseMs, l.RATE_LIMIT_PAUSE_MS);
+  assert.doesNotMatch(result.body, /secret/);
+});
+
 test("failed delivery rechecks presence on retry; suppression survives restart and hides unseen resolution", async () => {
   let active = false, sends = 0;
   const state = { sent: { q: { delivered: false } }, finished: { r: { e: { event: "thread.finished" }, parked: {} } } };

@@ -182,9 +182,12 @@ class T3qTest(unittest.TestCase):
         index = os.path.join(root, ".git", "index")
         with open(index, "rb") as f: before = f.read()
         db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
-        db.execute("update projection_projects set workspace_root=?", (root,))
+        db.execute("update orchestration_v2_projection_threads set payload_json=? where thread_id='t-settled'",
+                   (json.dumps({"worktreePath": root, "branch": "test-branch"}),))
         db.commit(); db.close()
-        self.assertIn("uncommitted files 1", run(self.dir, "thread", T3_Q="t-settled"))
+        out = run(self.dir, "thread", T3_Q="t-settled")
+        self.assertIn("uncommitted files 1", out)
+        self.assertIn("branch test-branch", out)
         with open(index, "rb") as f: self.assertTrue(f.read() == before)
 
     def test_thread_picks_clear_match(self):
@@ -201,6 +204,22 @@ class T3qTest(unittest.TestCase):
         out = run(self.dir, "thread", T3_Q="snig review")
         self.assertIn("AMBIGUOUS", out); self.assertIn("Snig review round", out); self.assertIn("Snig review pass", out)
         self.assertNotIn("THREAD ", out)
+
+    def test_thread_ranking_keeps_older_stronger_matches_and_stable_ties(self):
+        make_db(self.dir)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            for i in range(12):
+                title = "Review plan" if i == 11 else "Review plan 1"
+                db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?,null,null,?)",
+                           (f"candidate-{i}", "p1", title, iso(i), iso(i), "{}"))
+            db.commit()
+        finally: db.close()
+        out, code = run(self.dir, "thread", rc=True, T3_Q="review plan")
+        self.assertEqual(code, 1, out)
+        self.assertIn("AMBIGUOUS: 8 threads", out)
+        self.assertEqual([line.split(" id ")[-1] for line in out.splitlines() if line.startswith("- ")],
+                         ["candidate-11"] + [f"candidate-{i}" for i in range(7)])
 
     def test_thread_no_good_match(self):
         make_db(self.dir, extra_threads=True)
@@ -353,6 +372,29 @@ class T3qTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("-1: 1.0M tok", out)
         self.assertIn("$0.00", out)
+
+    def test_size_scan_finishes_when_a_folder_disappears_during_iteration(self):
+        import threading
+        from unittest.mock import patch
+        with open(T3Q, encoding="utf-8") as f: src = f.read()
+        ns = {"os": os, "secret_name": lambda name: False}
+        exec(src[src.index("def _dir_size("):src.index("def _bind_host(")], ns)
+        bad = os.path.join(self.dir, "gone")
+        os.mkdir(bad)
+        good = os.path.join(self.dir, "good")
+        os.mkdir(good)
+        with open(os.path.join(good, "ok"), "wb") as f: f.write(b"OK")
+        scan = os.scandir
+        class Vanished:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def __iter__(self): raise FileNotFoundError()
+        totals = []
+        with patch("os.scandir", lambda p: Vanished() if p == bad else scan(p)):
+            worker = threading.Thread(target=lambda: totals.append(ns["_dir_size"](self.dir)), daemon=True)
+            worker.start()
+            worker.join(3)
+        self.assertEqual(totals, [2])
 
     def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
         with open(T3Q, encoding="utf-8") as f: src = f.read()
