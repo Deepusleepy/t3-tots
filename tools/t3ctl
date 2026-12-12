@@ -69,13 +69,19 @@ async function get(p, signal = AbortSignal.timeout(30000)) {
 const shell = () => get("/api/orchestration/shell");
 
 class RpcRejected extends Error {}
-function rpc(tag, payload) {
+function rpc(tag, payload, onSent) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${BASE.replace("http", "ws")}/ws?orchestrationProtocol=2`, { headers: H });
     let settled = false;
     const done = (f, v) => { if (settled) return; settled = true; clearTimeout(t); try { ws.close(); } catch {} f(v); };
     const t = setTimeout(() => done(reject, new Error("rpc timeout")), 60000);
-    ws.onopen = () => { if (WRITE_TAGS.has(tag)) WROTE = true; ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })); };
+    ws.onopen = () => {
+      if (settled) return;
+      try { ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })); }
+      catch (e) { return done(reject, e); }
+      if (WRITE_TAGS.has(tag)) WROTE = true;
+      onSent?.();
+    };
     ws.onmessage = (ev) => {
       let msgs; try { msgs = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
@@ -570,18 +576,18 @@ async function prLines(ref) {
   else { lines.push(`  checks: ${ch.state}`); for (const c of ch.checks) lines.push(`    ${c.status}  ${clean(c.name)}${c.required ? " (required)" : ""}`); }
   return lines.join("\n");
 }
-async function sendText(t, text, { queue = false, attachments = [], verify = true } = {}) {
+async function sendText(t, text, { queue = false, attachments = [], verify = true, onSent } = {}) {
   const waitingBg = threadWaitingBg(t), busy = !!t.activeRunId || waitingBg, messageId = uuid();
   await rpc("orchestration.dispatchCommand", { type: "message.dispatch", createdBy: "user", creationSource: "web", commandId: uuid(), threadId: t.id, messageId,
-    text, attachments, dispatchMode: !t.activeRunId ? { type: "start_immediately" } : queue ? { type: "queue_after_active" } : { type: "steer_active", targetRunId: t.activeRunId } });
+    text, attachments, dispatchMode: !t.activeRunId ? { type: "start_immediately" } : queue ? { type: "queue_after_active" } : { type: "steer_active", targetRunId: t.activeRunId } }, onSent);
   console.log(`sent to ${t.id}  "${clean(t.title)}"${waitingBg ? " (queued after background work)" : busy ? (queue ? " (queued after current run)" : " (steered into the running run)") : ""}`);
   return verify ? verifyDelivery(t, messageId, queue) : "unverified";
 }
 async function redirect(t, r) {
-  const text = redirectText(r.approval); let d, rejection;
-  try { d = await sendText(await findThread(t.id), text); }
+  const text = redirectText(r.approval); let d, rejection, sent = false;
+  try { d = await sendText(await findThread(t.id), text, { onSent: () => { sent = true; } }); }
   catch (e) {
-    if (!(e instanceof RpcRejected)) throw new Error("SENT_UNCONFIRMED: approval declined. Check the follow-up in T3. Do not send it again. " + e.message);
+    if (sent && !(e instanceof RpcRejected)) throw new Error("SENT_UNCONFIRMED: approval declined. Check the follow-up in T3. Do not send it again. " + e.message);
     rejection = e.message;
   }
   if (d === "started" || d === "steered" || d === "queued") { console.log("REDIRECTED: told the thread to skip it or use a safer way, and to carry on"); return; }

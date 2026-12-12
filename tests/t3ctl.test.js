@@ -307,12 +307,14 @@ test("answer: an approval goes through only with --user-approved; decline --redi
   let requests = [], sent = [], runs = [], dispatchMode = "ok";
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url);
+    if (u === "/api/orchestration/shell" && dispatchMode === "lookup" && sent.length) return res.writeHead(503).end();
     if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads: [thread] }));
     if (u === "/api/orchestration/threads/" + thread.id) return res.end(JSON.stringify({ projection: { thread, runs, runtimeRequests: requests.map(({ prompt, reason, ...r }) => r),
       turnItems: requests.map((r) => ({ type: "approval_request", requestId: r.id, requestKind: "command", prompt: r.prompt, reason: r.reason, options })) } }));
     res.statusCode = 404; res.end("{}");
   });
   srv.on("upgrade", (req, sock) => {
+    if (dispatchMode === "handshake" && sent.length) return sock.destroy();
     const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     let buf = Buffer.alloc(0);
@@ -327,6 +329,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
         if (op !== 1) continue;
         const m = JSON.parse(body.toString("utf8")); sent.push(m.payload); requests = requests.map((r) => (r.id === m.payload.requestId ? { ...r, status: "resolved" } : r));
         const isMessage = m.payload.type === "message.dispatch";
+        if (isMessage && dispatchMode === "dropped") return sock.destroy();
         if (isMessage && dispatchMode === "ok") runs.push({ id: `run-${runs.length + 1}`, userMessageId: m.payload.messageId, status: "running" });
         if (isMessage && dispatchMode === "held") runs.push({ id: `run-${runs.length + 1}`, userMessageId: m.payload.messageId, status: "queued", queueHeld: true });
         const exit = isMessage && dispatchMode === "fail" ? { _tag: "Failure", cause: { message: "thread is busy" } } : { _tag: "Success", value: {} };
@@ -383,12 +386,13 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.match(sent[1].text, /Don't run it again, and don't get around the check/);
     assert.deepEqual(sent[1].dispatchMode, { type: "start_immediately" });
     assert.doesNotMatch(sent[1].text, /git restore|for example/, "the redirect names no command that could discard work");
-    for (const mode of ["fail", "held", "unknown"]) {
+    for (const mode of ["fail", "lookup", "handshake", "dropped", "held", "unknown"]) {
       dispatchMode = mode; reset("Redo merges with PR names; gate the result", why);
       r = await run("answer", "--thread", thread.id, "--decision", "decline", "--redirect");
       assert.equal(r.code, 1, `${mode}: ${r.out}`); assert.doesNotMatch(r.out, /REDIRECTED:/, mode); assert.equal(sent[0].decision, "decline", mode);
-      assert.deepEqual(sent.map(p => p.type), ["runtime-request.respond", "message.dispatch"]);
-      if (mode !== "fail") {
+      const beforeSend = mode === "lookup" || mode === "handshake";
+      assert.deepEqual(sent.map(p => p.type), beforeSend ? ["runtime-request.respond"] : ["runtime-request.respond", "message.dispatch"], mode);
+      if (!beforeSend && mode !== "fail") {
         if (mode === "held") assert.match(r.out, /Ask the user before starting it/);
         assert.match(r.out, mode === "held" ? /QUEUE_HELD/ : /SENT_UNCONFIRMED/);
         assert.doesNotMatch(r.out, /REDIRECT_NOT_DELIVERED|Send it with:|--prompt-file/);
@@ -396,7 +400,9 @@ test("answer: an approval goes through only with --user-approved; decline --redi
         continue;
       }
       const m = r.out.match(/REDIRECT_NOT_DELIVERED: .*Send it with: t3ctl send --thread \S+ --prompt-file (\S+)/);
-      assert.ok(m, `${mode}: ${r.out}`); assert.match(fs.readFileSync(m[1], "utf8"), /Don't run it again/, mode);
+      assert.ok(m, r.out);
+      assert.doesNotMatch(r.out, /SENT_UNCONFIRMED/);
+      assert.match(fs.readFileSync(m[1], "utf8"), /Don't run it again/, mode);
     }
     dispatchMode = "ok";
     reset("rm -rf build");
@@ -828,6 +834,7 @@ test("send: one queued read followed by a stalled read never claims a resume", a
   });
   try {
     const r = await f.run("send", "--thread", "th1", "--prompt", "hello");
+    assert.equal(r.code, 1, r.out);
     assert.equal(reads, 2);
     assert.deepEqual(sent.map(x => x.type), ["message.dispatch"]);
     assert.match(r.out, /queue was not resumed/i);
