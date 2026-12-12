@@ -242,7 +242,8 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         use_sql_started = (not ALL) and len(STARTED) <= 500
         src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(STARTED))})" if STARTED else "") + ")") if use_sql_started else ""
         params = tuple(STARTED) if (use_sql_started and STARTED) else ()
-        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null{src_filter} order by 7 desc", params)
+        activity, joins = (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
+        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {activity}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id {joins} where t.deleted_at is null{src_filter} order by 7 desc", params)
         if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[7], r[0])]
     if not th: print("no threads"); return
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
@@ -271,7 +272,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     print(f"\nTHREAD {title} [{proj}] id {tid}{' (settled)' if settled else ''}\ncreated {loc(c)} | last activity {loc(u)} | last run {last_run[0][0] if last_run else '-'} | runs {dict(runs)} | pending requests {pend}")
     wt = pj.get("worktreePath") or root
     def git(*a):
-        try: return subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
+        try: return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
         except Exception: return ""
     if wt and os.path.isdir(wt):
         st = git("status", "--porcelain")
@@ -284,9 +285,10 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         print(f"\n[{role} {loc(at)}] {flat(text, 900)}")
 
 def projects():  # T3 projects with folder, thread count and last activity; also guesses the common projects folder
+    activity, joins = (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
     rows = q(f"""select title, workspace_root, n, nullif(mx,'') from (
-     select p.title, p.workspace_root, count(t.thread_id) n, max({ACT}) mx from projection_projects p
-     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null where p.deleted_at is null group by p.project_id
+     select p.title, p.workspace_root, count(t.thread_id) n, max({activity}) mx from projection_projects p
+     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null {joins} where p.deleted_at is null group by p.project_id
     ) order by 4 desc""")
     print(f"{len(rows)} T3 project(s)")
     for title, root, n, last in rows: print(f"- {title} | {tilde(root or '-')} | {n} thread(s) | last {loc(last) if last else '-'}")

@@ -54,10 +54,14 @@ class T3qTest(unittest.TestCase):
             db.commit()
         finally:
             db.close()
-        commands = ("overview", "waiting")
-        before = [run(self.dir, cmd, rc=True) for cmd in commands]
+        def reports():
+            return [run(self.dir, cmd, rc=True, T3_Q="notchbot pm") for cmd in ("overview", "waiting", "projects", "thread")]
+        before = reports()
+        self.assertIn("Demo", before[2][0])
+        self.assertIn("THREAD Notchbot PM", before[3][0])
         for out, status in before:
             self.assertEqual(status, 0, out)
+        for out, _ in before[:2]:
             self.assertIn("Asks a question", out)
         self.assertIn("Use the revised plan?", before[1][0])
         self.assertIn("2 pending approval(s)", before[1][0])
@@ -68,7 +72,7 @@ class T3qTest(unittest.TestCase):
             db.commit()
         finally:
             db.close()
-        self.assertEqual(before, [run(self.dir, cmd, rc=True) for cmd in commands])
+        self.assertEqual(before, reports())
 
     def test_waiting_works_without_the_old_approvals_table(self):
         make_db(self.dir)
@@ -166,6 +170,22 @@ class T3qTest(unittest.TestCase):
         make_db(self.dir, extra_threads=True)
         out = run(self.dir, "projects")
         self.assertIn("Demo", out); self.assertNotIn("T3_SCHEMA_CHANGED", out)
+
+    def test_thread_status_does_not_refresh_the_git_index(self):
+        make_db(self.dir, extra_threads=True)
+        root = os.path.join(self.dir, "project")
+        subprocess.run(["git", "init", "-q", root], check=True)
+        path = os.path.join(root, "example.txt")
+        with open(path, "w") as f: f.write("example")
+        subprocess.run(["git", "-C", root, "add", "example.txt"], check=True)
+        os.utime(path, (1000000000, 1000000000))
+        index = os.path.join(root, ".git", "index")
+        with open(index, "rb") as f: before = f.read()
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        db.execute("update projection_projects set workspace_root=?", (root,))
+        db.commit(); db.close()
+        self.assertIn("uncommitted files 1", run(self.dir, "thread", T3_Q="t-settled"))
+        with open(index, "rb") as f: self.assertTrue(f.read() == before)
 
     def test_thread_picks_clear_match(self):
         make_db(self.dir, extra_threads=True)

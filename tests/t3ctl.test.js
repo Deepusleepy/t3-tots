@@ -467,10 +467,11 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
         if (op === 8) return sock.end();
         if (op !== 1) continue;
         const m = JSON.parse(body.toString("utf8"));
-        const value = onRpc(m.tag, m.payload);
-        const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
-        const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
-        sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
+        Promise.resolve(onRpc(m.tag, m.payload)).then((value) => {
+          const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
+          const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
+          sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
+        });
       }
     });
     sock.on("error", () => {});
@@ -481,6 +482,60 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
     (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
   return { tmp, run, close: () => srv.close() };
 }
+test("fork and diff read history only to validate a run or count turns", async () => {
+  let reads = 0;
+  const calls = [];
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th({ projectId: "proj" })] }),
+    projection: () => {
+      reads++;
+      return { runs: [{ id: "r" }], checkpoints: [{ status: "missing" }, { status: "ok" }] };
+    },
+    onRpc: (tag, payload) => { calls.push(payload); return { diff: "example" }; },
+  });
+  try {
+    const run = (cmd, ...args) => f.run(cmd, "--thread", "th1", ...args);
+    assert.equal((await run("fork")).code, 0);
+    assert.equal((await run("diff", "--turn", "3")).code, 0);
+    assert.equal(reads, 0);
+    assert.deepEqual(calls[0].sourcePoint, { type: "latest_stable" });
+    assert.equal(calls[1].toTurnCount, 3);
+    assert.equal((await run("diff")).code, 0);
+    assert.equal(calls[2].toTurnCount, 1);
+    assert.equal((await run("fork", "--run", "unknown")).code, 1);
+    assert.equal(calls.length, 3);
+    assert.equal(reads, 2);
+  } finally { f.close(); }
+});
+
+test("pr: linked PRs overlap, keep link order and isolate failed checks", async () => {
+  const links = [1, 2, 3, 4].map(number => ({ number, repository: "org/demo" }));
+  const batch = Promise.withResolvers();
+  let active = 0, peak = 0;
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th({ projectId: "proj" })] }),
+    projection: () => ({ thread: { pullRequests: links } }),
+    onRpc: async (tag, { number }) => {
+      if (tag === "pullRequests.summary") {
+        active++;
+        peak = Math.max(peak, active);
+        if (active === 3) batch.resolve();
+        await batch.promise;
+        active--;
+        return { title: "review " + number, state: "open" };
+      }
+      return number === 2 ? { rpcFailure: "checks unavailable" } : { checks: [] };
+    },
+  });
+  const limit = setTimeout(batch.resolve, 5000);
+  try {
+    const r = await f.run("pr", "--thread", "th1");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /org\/demo#1.*review 1.*org\/demo#2.*checks unavailable.*org\/demo#3.*org\/demo#4/s);
+    assert.equal(peak, 3);
+  } finally { clearTimeout(limit); f.close(); }
+});
+
 test("files: a file reached through a linked folder that points outside the project is not copied", async () => {
   const fs = require("fs"), os = require("os");
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-files-"));

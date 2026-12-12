@@ -56,7 +56,9 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
   ];
   const srv = http.createServer((req, res) => {
     if (req.url === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads }));
-    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [{ type: "assistant_message", text: "here is the key -----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY----- and myApiKey = \"supersecretvalue123\"", createdAt: now }], runs: [], checkpoints: [] } }));
+    if (req.url === "/api/orchestration/threads/t-ok") return res.end(JSON.stringify({ projection: { turnItems: [{ type: "assistant_message", text: "here is the key -----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY----- and myApiKey = \"supersecretvalue123\"", createdAt: now },
+      { type: "file_change", fileName: "a.js" }, { type: "file_change", fileName: "a.js" }],
+      runs: [], checkpoints: [{ files: ["a.js", { path: "b.js" }] }] } }));
     res.statusCode = 404; res.end("{}");
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -68,6 +70,7 @@ test("export.js: a 404 on one deleted thread records its error without aborting 
     const data = JSON.parse(r.out);
     assert.equal(data.threads.length, 2);
     assert.equal(data.threads[0].title, "Alive");
+    assert.deepEqual(data.threads[0].files, [{ file: "a.js", edits: 2 }, { file: "b.js", edits: 1 }]);
     assert.equal(data.threads[0].error, undefined);
     assert.equal(data.threads[1].title, "Deleted");
     assert.match(data.threads[1].error, /404/);

@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.10` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.11` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
@@ -49,15 +49,15 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.10"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.11"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "51ff46f936958bd5da9929e9401bf44741259b06b26386ef6ae396fbe50a4f7d"],
+ "tools/t3q.py": ["t3q.py", "8527257baa0b6f40b3e867b68d5a78bca84b99265a3159faace0042bdb2262bb"],
  "tools/thread-match.js": ["thread-match.js", "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5"],
- "tools/t3ctl": ["t3ctl", "8fd96c76ca6f5030cc4f7e09c251898819c086805ed391998742e8eb4b16b5d4"],
+ "tools/t3ctl": ["t3ctl", "df8b1d62e2ce552a937c11a32f095d86992c4f1b22e498a2087ddcedce5dce7c"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "68b63179ccb529b468f21348a5c8404e530c3db33c78fa140be349a8c10803ea"],
+ "tools/t3listen": ["t3listen", "8c2964571b7071509357c6d6c042e9081a49b7d5c93e4412d11732a8a965e9c4"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "f452f021e3b369675bdd619be27712a3a71c336d500b27f102aaee269cd9508d"],
+ "tools/export.js": ["export.js", "55c4bd875a4dc371698c8830e312d6d4e86c53a08ba74ded9407d609827b0625"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],
  "tools/t3ui": ["t3ui", "ec034293a33a4127047e96f7dfa9256a0156e986574823db6049c94cce1c5cf6"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
@@ -284,7 +284,7 @@ def rel_skills(tag, src=None, only=None):  # the tag's t3-* skills, each verifie
         if dest != sid + "/SKILL.md": sys.exit(f"BAD_MANIFEST: skill {sid} dest {dest} is not {sid}/SKILL.md - nothing written")
         if sid in seen: sys.exit(f"BAD_MANIFEST: duplicate skill {sid} - nothing written")
         seen.add(sid)
-        if only is None or only == sid: items.append((sid, p, want_sha))
+        if only is None or sid in only: items.append((sid, p, want_sha))
     fetched = fetch_many(tag, [p for _, p, _ in items], reader=rd)
     rel, bad = {}, []
     for sid, p, want_sha in items:
@@ -298,7 +298,7 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     if base is not None: safe_tag(base)
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
-    m, rel = rel_skills(tag, SRC, only=show)
+    m, rel = rel_skills(tag, SRC, only={show} if show else None)
     if show and show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
     if not rel: print(f"skills: {tag} manifest lists no skills (before v1.4.0) - skill sync skipped"); return
     if IT in rel:
@@ -312,13 +312,16 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     # helps while it is older than the release being checked: "the same release" says nothing about a skill that differs.
     boot = base or ((DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else None)
     if boot == tag: boot = None
+    current = {sid: skill_text(live[sid]) for sid in rel if sid in live}
+    pairs = {sid: (norm(text), norm(rel[sid])) for sid, text in current.items()}
+    changed = {sid for sid, (a, b) in pairs.items() if a != b}
     cache = {tag: rel}
     def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline)
         if t not in cache:
             try:
                 safe_tag(t)
                 src = base_src if base_src and (t == boot or (base_src / t).is_dir()) else None
-                cache[t] = rel_skills(t, src, only=show)[1]
+                cache[t] = rel_skills(t, src, only=changed)[1]
             except (SystemExit, OSError, ValueError): cache[t] = {}
         return cache[t].get(sid)
     repin = lambda sid, text: pin_fix(text, m, tag) if sid == IT else text  # its pins must be this release's in whatever is saved
@@ -332,7 +335,7 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     st, both, prepared = {}, {}, {}
     for sid, t in sorted(rel.items()):
         if sid not in live: st[sid] = "new"; prepared[sid] = t; continue
-        lt = skill_text(live[sid]); a, b = norm(lt), norm(t)
+        lt = current[sid]; a, b = pairs[sid]
         if a == b: st[sid] = "unchanged"; state[sid] = {"tag": tag, "sha": digest(sid, b)}; continue
         # the bot template ships short copies that point at the full skill on GitHub and download it on every use
         if a[0] == b[0] and template_copy(sid, a, b): st[sid] = f"placeholder (full copy is {len(b[2])} characters)"; prepared[sid] = t; continue
@@ -370,7 +373,7 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
         if x and x["o"] is not None:
             print(f"--- your edit of {show} (compared with {x['base']}) ---\n" + udiff(x["o"], x["a"], f"{x['base']}/{show}", f"live/{show}"))
             print(f"--- what the release changed in {show} ({x['base']} -> {tag}) ---\n" + udiff(x["o"], x["b"], f"{x['base']}/{show}", f"{tag}/{show}")); return
-        old = skill_text(live[show]).splitlines() if show in live else []
+        old = current.get(show, "").splitlines()
         print("\n".join(difflib.unified_diff(old, rel[show].splitlines(), f"live/{show}", f"{tag}/{show}", lineterm=""))); return
     c = lambda k: sum(v.startswith(k) for v in st.values())
     print(f"skills vs {tag}: {c('new')} new, {c('changed')} changed, {c('placeholder')} placeholders, {c('yours')} yours, {c('both')} both, {c('unchanged')} unchanged, {len(gone)} not in release")
@@ -488,40 +491,91 @@ elif cmd == "emit":
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
         rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
-        dl = (f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
-              if GH else "Invoke-WebRequest -UseBasicParsing ($B+$x[0]) -OutFile $o")
+        gh_download = f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
+        downloads = f"""foreach ($x in $L) {{
+  $o=Join-Path $T $x[1]
+  {gh_download}
+}}""" if GH else """$site=[Net.ServicePointManager]::FindServicePoint([Uri]$B)
+$limit=$site.ConnectionLimit
+try {
+  $site.ConnectionLimit=[Math]::Max(4,$limit)
+  for ($i=0; $i -lt $L.Count; $i+=4) {
+    $clients=@()
+    try {
+      $jobs=foreach ($x in $L[$i..([Math]::Min($i+3,$L.Count-1))]) {
+        $client=New-Object Net.WebClient
+        $clients+=$client
+        $client.DownloadFileTaskAsync([Uri]($B+$x[0]), (Join-Path $T $x[1]))
+      }
+      [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$jobs)
+    } finally { foreach ($client in $clients) { $client.Dispose() } }
+  }
+} finally { $site.ConnectionLimit=$limit }"""
         print(f"""& ([scriptblock]::Create(@'
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$D="{d}"; $B='{base}'; $T=Join-Path $D '.t3tots-staging'
-if (Test-Path $T) {{ Remove-Item -Recurse -Force $T }}
+$D=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("{d}")
+$B='{base}'; $T=Join-Path $D ('.t3tots-staging-'+[guid]::NewGuid())
 $L=@(
 {rows}
 )
-foreach ($x in $L) {{ $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null
-  {dl}
-  if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) {{ Remove-Item -Recurse -Force $T; throw "HASH_MISMATCH $($x[0]) - nothing installed" }} }}
-foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force (Join-Path $T $x[1]) $o }}
-Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
+try {{
+  foreach ($x in $L) {{ New-Item -ItemType Directory -Force (Split-Path (Join-Path $T $x[1])) | Out-Null }}
+  {downloads}
+  foreach ($x in $L) {{
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $T $x[1])).Hash.ToLower() -ne $x[2]) {{ throw "HASH_MISMATCH $($x[0]) - nothing installed" }}
+  }}
+  foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force -LiteralPath (Join-Path $T $x[1]) -Destination $o }}
+}} finally {{ if (Test-Path -LiteralPath $T) {{ Remove-Item -Recurse -Force -LiteralPath $T }} }}
+Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
 try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($sid) {{ icacls "$D" /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null }} }} catch {{}}
 "OK {tag}: $($L.Count) files verified in $D"
 '@))""")
     else:
         d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        rows = "\n".join(f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
+        rows = "\n".join(f"get '{f['path']}' '{f['dest']}'" + ('\nfinish_batch' if i % 4 == 0 or i == len(fl) else '')
+                         for i, f in enumerate(fl, 1))
+        checks = "\n".join(f"verify '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
         ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
         mv = " ".join(f'"{f["dest"]}"' for f in fl)
-        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
-              'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
+        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2" &' if GH else
+              'if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 30 "$B$1" -o "$T/$2" & else wget -T 30 -t 2 -qO "$T/$2" "$B$1" & fi')
         print(f"""sh -s <<'T3TOTS_EOF'
 set -eu
-D={d}; B='{base}'; T="$D/.t3tots-staging"; rm -rf "$T"; mkdir -p "$T"
+D={d}; B='{base}'; mkdir -p "$D"; T=$(mktemp -d "$D/.t3tots-staging-XXXXXXXX")
+trap 'rm -rf "$T"' EXIT
+pids=""
+cancel() {{
+  trap '' INT TERM HUP
+  for p in $pids; do kill "$p" 2>/dev/null || :; done
+  wait
+  exit "$1"
+}}
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+trap 'cancel 129' HUP
 if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
-get() {{ mkdir -p "$T/$(dirname "$2")"
+get() {{
+  mkdir -p "$T/$(dirname "$2")"
   {dl}
-  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; rm -rf "$T"; exit 1; }}; }}
+  pids="$pids $!"
+}}
+finish_batch() {{
+  failed=0
+  set -- $pids
+  while [ "$#" -gt 0 ]; do
+    wait "$1" || failed=1
+    shift
+    pids="$*"
+  done
+  [ "$failed" = 0 ] || exit 1
+}}
+verify() {{
+  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; exit 1; }}
+}}
 {rows}
+{checks}
 for f in {mv}; do mkdir -p "$D/$(dirname "$f")"; mv -f "$T/$f" "$D/$f"; done
-chmod +x {ex}; rm -rf "$T"; echo '{tag}' > "$D/VERSION"
+chmod +x {ex}; echo '{tag}' > "$D/VERSION"
 echo "OK {tag}: {len(fl)} files verified in $D"
 T3TOTS_EOF""")
 else: print(__doc__)

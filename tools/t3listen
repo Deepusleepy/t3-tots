@@ -814,10 +814,10 @@ const staleClosing = (s, now = Date.now(), staleMin = 1440) => !!(s && s.closing
 const lagging = new Map(), LAG_LOOKS = 40;
 const lagDone = (id) => { const lag = lagging.get(id); if (lag) clearTimeout(lag.timer); lagging.delete(id); };
 async function reconcile(ep, threadId, opts = {}) {
-  const t = meta.threads.get(threadId) || {}; let p = null, stale = false;
+  const t = meta.threads.get(threadId) || {}; let p = opts.snap, stale = false;
   // opts.expect: the request the live update named. The thread read can trail it by a moment, or fail once; without another
   // look the question would never be sent, because no further live update comes for it.
-  for (let i = 0; !opts.gone; i++) {
+  for (let i = 0; !opts.gone && !opts.snap; i++) {
     let failed = null; try { p = await threadSnap(ep, threadId); } catch (err) { failed = err; }
     if (!failed && (!opts.expect || !p || (p.runtimeRequests || []).some((r) => r.id === opts.expect))) { lagDone(opts.expect); break; }
     if (i >= 3 || lagging.has(opts.expect)) { stale = true; // looked enough for now: one read per later update, so other threads aren't held up
@@ -902,9 +902,9 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
   const delegated = isSubTask(t);
   if (delegated && event !== "thread.failed") return { skip: "sub-task thread that didn't fail" };
   const items = p.turnItems || [], txt = (x) => x.text ?? x.content ?? (x.message && x.message.text);
-  const said = items.filter((x) => x.type === "assistant_message" && typeof txt(x) === "string" && txt(x).trim());
-  const own = said.filter((x) => x.runId === run.id).at(-1), reply = own || said.at(-1);
-  const filterReply = own || (!items.some((x) => x.runId) && (ended.at(-1) || {}).id === run.id ? said.at(-1) : null); // T3 without run ids on items: the newest run's reply is the newest reply
+  const said = x => x.type === "assistant_message" && typeof txt(x) === "string" && /\S/.test(txt(x));
+  const own = items.findLast(x => x.runId === run.id && said(x)), reply = own || items.findLast(said);
+  const filterReply = own || (!items.some((x) => x.runId) && (ended.at(-1) || {}).id === run.id ? reply : null); // T3 without run ids on items: the newest run's reply is the newest reply
   const replyText = filterReply ? String(txt(filterReply)) : null; // the run's whole own reply, for listen.json filters only (never sent or saved)
   // an old run is counted even when its thread has since started another one; only a fresh finish is dropped for a thread that is going on
   if (opts.since && endedAt(run) < (event === "thread.failed" && opts.failedSince ? opts.failedSince : opts.since)) return { skip: "ended before the listener's last run",
@@ -917,7 +917,7 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
     delegated, runId: run.id, status: run.status, threadStatus: t.status || null, startedAt: run.startedAt, completedAt: done, completedAtLocal: localTime(done),
     durationSec: run.startedAt ? Math.max(0, Math.round((Date.parse(done) - Date.parse(run.startedAt)) / 1000)) : null,
     lastReply: reply ? trim(txt(reply), 600) : null, ...(event === "thread.failed" && errText ? { error: trim(String(errText), 300) } : {}) };
-  return { e, run, replyText };
+  return { e, run, replyText, requests: p.runtimeRequests };
 }
 // ---------- usage-limit auto-resume ----------
 // When a run fails on a usage limit in a watched project (autoresume.json "projects", none by default) or in a thread
@@ -1025,11 +1025,13 @@ async function reportEnd(ep, t, runId, opts = {}) {
       try { p = await threadSnap(ep, t.id); } catch (err) { if (VERBOSE) log(`run end in "${clean(t.title)}" not reported: couldn't read thread: ${err.message}`); return; }
     }
     if (!p) { if (VERBOSE) log(`run end in "${clean(t.title)}" not reported: thread gone`); return; }
-    const ended = (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+    const earliest = opts.failedSince || opts.since;
+    const ended = (p.runs || []).filter(r => r.startedAt && END[r.status] && endedAt(r) >= earliest)
+      .sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
     for (const run of ended) await reportEnd(ep, t, run.id, { ...opts, snap: p });
     return;
   }
-  const { e, skip, run, replyText, late } = await buildEnd(ep, t, runId, opts);
+  const { e, skip, run, replyText, late, requests } = await buildEnd(ep, t, runId, opts);
   if (late) countLate(t, late, !!opts.deferSave);
   if (!e) { if (VERBOSE) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return; }
   if (S.finished[e.runId]) return;
@@ -1039,6 +1041,7 @@ async function reportEnd(ep, t, runId, opts = {}) {
   if (note) log(`${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} is sent: ${note}`);
   if (why) { S.finished[e.runId] = { threadId: t.id, at: Date.now() }; saveState(); log(`not sent: ${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} (${why})`); return; } // marked reported, so catch-up skips it too
   S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveState(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
+  return requests;
   } finally { if (runId) reporting.delete(runId); }
 }
 async function checkFinish(ep, t, prev) {
@@ -1048,7 +1051,7 @@ async function checkFinish(ep, t, prev) {
   if (isActive(t) && (!now || now === prev.activeRunId)) return; // still live (e.g. running -> waiting) on the same run
   if (!prev.activeRunId && isBusy(t)) return; // still starting or waiting
   if (isSubTask(t) && END[t.status] && END[t.status] !== "thread.failed") return;
-  await reportEnd(ep, t, prev.activeRunId, { live: true });
+  return reportEnd(ep, t, prev.activeRunId, { live: true });
 }
 function pruneFinished() {
   const refTime = Number.isFinite(S.lastAlive) && S.lastAlive > 0 ? S.lastAlive : Date.now();
@@ -1103,18 +1106,32 @@ function connect(ep) {
     const gen = ++liveGen;
     let first = true, last = Date.now(), busy = Promise.resolve(), closed = false, settled = false, graceTimer = null;
     const id = String(Date.now());
-    const pending = new Map();
-    const drain = () => Promise.all([busy, ...pending.values()]);
+    const pending = new Map(), waiting = [];
+    let active = 0;
+    const runThread = async (run) => {
+      if (active < 6) active++;
+      else await new Promise(resolve => waiting.push(resolve));
+      try { await run(); }
+      finally { if (waiting.length) waiting.shift()(); else active--; }
+    };
+    const report = (err) => log("error:", err.message);
+    const startup = new Map();
+    const start = (key, run) => {
+      const next = runThread(run).catch(report);
+      startup.set(key, next);
+      next.then(() => startup.delete(key));
+      return next;
+    };
+    const drain = () => Promise.all([busy.then(() => Promise.all(startup.values())), ...pending.values()]);
     const work = (v) => {
       const key = v?.kind === "thread.updated" ? v.thread?.id : v?.kind === "thread.removed" ? v.threadId : null;
-      const run = () => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen });
-      const report = (err) => log("error:", err.message);
-      if (!key || (!pending.has(key) && pending.size >= 6)) {
+      const run = () => onItem(ep, v, first && v.kind === "snapshot" && (first = false, true), { ws, gen, start });
+      if (!key) {
         busy = drain().then(run).catch(report);
         pending.clear();
         return;
       }
-      const next = (pending.get(key) || busy).then(run).catch(report);
+      const next = (pending.get(key) || busy.then(() => startup.get(key))).then(() => runThread(run)).catch(report);
       pending.set(key, next);
       next.then(() => { if (pending.get(key) === next) pending.delete(key); });
     };
@@ -1215,25 +1232,41 @@ async function onItem(ep, v, full, ctx = {}) {
     const live = new Set();
     for (const t of v.snapshot.threads || []) { live.add(t.id); noteThread(t); known.set(t.id, reqId(t)); }
     const check = new Set([...v.snapshot.threads.filter((t) => reqId(t)).map((t) => t.id), ...Object.values(S.sent).map((s) => s.threadId)]);
-    for (const tid of check) await reconcile(ep, tid, { startup: true, ...(live.has(tid) ? (known.get(tid) ? { expect: known.get(tid) } : {}) : { gone: "archived-or-deleted" }) });
+    const initial = [];
+    for (const tid of check) {
+      const opts = live.has(tid) ? { expect: known.get(tid) } : { gone: "archived-or-deleted" };
+      const run = () => reconcile(ep, tid, { startup: true, ...opts });
+      if (DRY || ONCE) await run();
+      else initial.push(ctx.start(tid, run));
+    }
     const liveOrCheck = new Set([...live, ...check]);
     pruneThreadMaps([known, runSeen], liveOrCheck);
     pruneThreadMaps([meta.threads], keepWithLineage(liveOrCheck, meta.threads));
     for (const t of v.snapshot.threads || []) noteRun(t);
     const watching = () => log(`watching ${live.size} threads (${[...runSeen.values()].filter(isActive).length} running); ${Object.values(S.sent).filter((s) => !s.skipped).length} open question(s) sent, ${Object.values(S.sent).filter((s) => s.skipped).length} older one(s) skipped; run ends on`);
     if (DRY) watching();
-    else { pruneFinished(); saveState(); catchUpChain = catchUpChain.then(() => catchUp(ep, v.snapshot.threads, ctx)).then(watching).catch((err) => log("error:", err.message)); }
+    else {
+      pruneFinished();
+      catchUpChain = Promise.all([catchUpChain, ...initial]).then(() => {
+        saveState();
+        return catchUp(ep, v.snapshot.threads, ctx);
+      }).then(watching).catch((err) => log("error:", err.message));
+    }
   } else if (v.kind === "project.updated") meta.projects.set(v.project.id, v.project.title);
   else if (v.kind === "thread.updated") {
     const t = v.thread; noteThread(t);
     if (v.location === "archive") { if (Object.values(S.sent).some((s) => s.threadId === t.id)) await reconcile(ep, t.id, { gone: "archived" }); known.delete(t.id); runSeen.delete(t.id); if (![...meta.threads.values()].some((x) => x.parent === t.id)) meta.threads.delete(t.id); return; }
     const prevRun = noteRun(t);
     if (VERBOSE && prevRun && (prevRun.status !== t.status || prevRun.activeRunId !== (t.activeRunId || null))) log(`thread.updated "${clean(t.title)}" status ${prevRun.status} -> ${t.status}, run ${prevRun.activeRunId ? prevRun.activeRunId.slice(-12) : "-"} -> ${t.activeRunId ? t.activeRunId.slice(-12) : "-"}`);
-    await checkFinish(ep, t, prevRun);
+    const requests = await checkFinish(ep, t, prevRun);
     const now = reqId(t), before = known.has(t.id) ? known.get(t.id) : null; known.set(t.id, now);
-    const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped && !s.closing).length;
-    if (VERBOSE && (tracked || now !== before)) log(`thread.updated "${clean(t.title)}" pending ${before ? before.slice(-12) : "-"} -> ${now ? now.slice(-12) : "-"} (tracked ${tracked})`);
-    if (now !== before || tracked > 1 || (tracked === 1 && !now)) await reconcile(ep, t.id, { expect: now });
+    const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped && !s.closing);
+    if (VERBOSE && (tracked.length || now !== before)) log(`thread.updated "${clean(t.title)}" pending ${before ? before.slice(-12) : "-"} -> ${now ? now.slice(-12) : "-"} (tracked ${tracked.length})`);
+    if (now !== before || tracked.length > 1 || (tracked.length === 1 && !now)) {
+      const resolved = !now && before && tracked.length === 1 && S.sent[before] === tracked[0] &&
+        requests?.some(r => r.id === before && r.status === "resolved") && !requests.some(wanted);
+      await reconcile(ep, t.id, { expect: now, snap: resolved ? { runtimeRequests: requests } : null });
+    }
   } else if (v.kind === "thread.removed") { known.delete(v.threadId); runSeen.delete(v.threadId); if (Object.values(S.sent).some((s) => s.threadId === v.threadId)) await reconcile(ep, v.threadId, { gone: "deleted" }); if (![...meta.threads.values()].some((x) => x.parent === v.threadId)) meta.threads.delete(v.threadId); }
 }
 
