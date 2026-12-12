@@ -691,6 +691,47 @@ test("filters, live: a runaway pattern doesn't stall the listener; the finish is
     assert.match(f.out, /thread\.finished "Thread A" a1 is sent: filters\.finished took longer than 1000 ms on this reply/);
   } finally { await f.close(); }
 });
+test("a finish and resolution share one read only when the answer is visible", async () => {
+  const f = await startFake();
+  try {
+    const req = { id: "req-9", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const run = { id: "q1", startedAt: now(), status: "running" };
+    const projection = { runs: [run], turnItems: [], runtimeRequests: [req] };
+    f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
+    const before = f.reads("Q");
+    f.update(idle("Q", "q1"), { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }],
+      runtimeRequests: [{ ...req, status: "resolved", answers: { choice: "Blue" }, resolvedAt: now() }] });
+    await f.waitFor(() => f.posts.length === 3);
+    assert.deepEqual(f.posts.map(e => e.event), ["request.opened", "thread.finished", "request.resolved"]);
+    assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
+    assert.equal(f.reads("Q") - before, 1);
+  } finally { await f.close(); }
+});
+
+test("a finish with a stale question still refreshes its resolution", async () => {
+  const f = await startFake();
+  try {
+    const req = { id: "r", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const run = { id: "q1", startedAt: now(), status: "running" };
+    const projection = { runs: [run], turnItems: [], runtimeRequests: [req] };
+    f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
+    const before = f.reads("Q");
+    const ended = { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }] };
+    f.setReadDelay(() => {
+      if (f.reads("Q") === before + 2) ended.runtimeRequests = [{ ...req, status: "resolved", answers: { choice: "Blue" } }];
+      return 0;
+    });
+    f.update(idle("Q", "q1"), ended);
+    await f.waitFor(() => f.posts.length === 3);
+    assert.equal(f.posts[2].event, "request.resolved");
+    assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
+  } finally { await f.close(); }
+});
+
 test("filters, live: off by default, every run end and question event is posted as before", async () => {
   const f = await startFake();
   try {
@@ -1640,34 +1681,38 @@ test("timeouts: a finish goes into the summary after 3, a question or failure is
   for (const event of ["thread.finished", "thread.cancelled"]) assert.deepEqual([1, 2, 3, 4].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "combine", "combine"], event);
   for (const event of ["request.opened", "request.resolved", "thread.failed", "thread.failed.batch"]) assert.deepEqual([1, 2, 3, 9].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "slow", "slow"], event);
 });
-test("live: a held question keeps its deletion in order while five other threads proceed", async () => {
+for (const startup of [false, true]) test((startup ? "startup" : "live") + ": a held question keeps its deletion in order while a seventh thread uses the next free slot", async () => {
   const f = await fakeT3.startFake();
-  const held = Promise.withResolvers();
+  const held = Promise.withResolvers(), otherReads = Promise.withResolvers();
   try {
-    f.setThread(askT(false), askProjection(false));
+    f.setThread(askT(startup), askProjection(startup));
     const others = ["B", "C", "D", "E", "F", "G"];
     for (const id of others) f.setThread(busy(id, id), { runs: [{ id, status: "running", startedAt: now() }], turnItems: [] });
-    f.start();
-    await f.waitFor(() => /watching 7 threads/.test(f.out), 8000, "snapshot");
+    f.setReadDelay(id => id === "Q" ? held.promise : otherReads.promise);
     const reads = f.reads("Q");
-    f.setReadDelay(id => id === "Q" ? held.promise : 0);
-    f.update(askT(true), askProjection(true));
+    f.start();
+    if (!startup) {
+      await f.waitFor(() => /watching 7 threads/.test(f.out), 8000, "snapshot");
+      f.update(askT(true), askProjection(true));
+    }
     await f.waitFor(() => f.reads("Q") > reads, 8000, "question read");
-    const lastReads = f.reads("G");
+    const readsBefore = others.map(id => f.reads(id));
     f.push([{ kind: "thread.removed", threadId: "Q" }, ...others.map(id => {
       f.setThread(failedT(id, id), { runs: [failRun(id)], turnItems: [errItem(id, "boom " + id)] });
       return { kind: "thread.updated", thread: f.threads.get(id) };
     })]);
-    await f.waitFor(() => f.posts.length >= 5, 8000, "other threads while question waits");
-    assert.deepEqual(f.posts.map(e => e.threadId).sort(), others.slice(0, 5));
-    assert.equal(f.reads("G"), lastReads);
+    await f.waitFor(() => others.slice(0, 5).every((id, i) => f.reads(id) > readsBefore[i]), 8000, "six active reads");
+    assert.equal(f.reads("G"), readsBefore[5]);
+    otherReads.resolve();
+    await f.waitFor(() => f.posts.length === 6, 8000, "seventh thread uses a free slot");
+    assert.deepEqual(f.posts.map(e => e.threadId).sort(), others);
     held.resolve();
-    await f.waitFor(() => f.posts.length >= 8, 8000, "question, deletion and seventh thread");
-    assert.deepEqual(f.posts.slice(5).map(e => [e.threadId, e.event]), [
-      ["Q", "request.opened"], ["Q", "request.resolved"], ["G", "thread.failed"],
+    await f.waitFor(() => f.posts.length === 8, 8000, "question and deletion");
+    assert.deepEqual(f.posts.slice(6).map(e => [e.threadId, e.event]), [
+      ["Q", "request.opened"], ["Q", "request.resolved"],
     ]);
-    assert.equal(f.posts[6].status, "deleted");
-  } finally { held.resolve(); await f.close(); }
+    assert.equal(f.posts[7].status, "deleted");
+  } finally { held.resolve(); otherReads.resolve(); await f.close(); }
 });
 
 test("Windows listener setup stops on timeouts and uses Startup only on a failed task registration", async () => {

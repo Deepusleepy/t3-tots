@@ -113,10 +113,17 @@ class Fetcher(unittest.TestCase):
         live = self.tmp / "live-diff"; (live / "t3-status").mkdir(parents=True)
         (live / "t3-status" / "SKILL.md").write_text("---\nname: t3-status\ndescription: x\n---\nMy edited copy.\n")
         hits = []
+        class Server(http.server.ThreadingHTTPServer): request_queue_size = 16
         class H(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *a): pass
-            def do_GET(self): hits.append(self.path); return super().do_GET()
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=str(src), **k))
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path == "/manifest.json" and hits.count(self.path) == 2:
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(json.dumps({**MANIFEST, "version": "v1.0.0"}).encode())
+                    return
+                return super().do_GET()
+        srv = Server(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=str(src), **k))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(self.tmp / "sync-diff"),
@@ -126,6 +133,14 @@ class Fetcher(unittest.TestCase):
             self.assertIn("My edited copy.", r.stdout)
             self.assertEqual([h for h in hits if h.endswith("/SKILL.md")], ["/skills/t3-status/SKILL.md"])
             self.assertEqual(hits.count("/manifest.json"), 1)
+            hits.clear()
+            shutil.copytree(src / "skills" / "t3-watch", live / "t3-watch")
+            r = run(self.f, "skills", MANIFEST["version"], "--base", "v1.0.0", dst=self.dst, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("skill both: t3-status", r.stdout)
+            self.assertEqual(hits.count("/manifest.json"), 2)
+            base_hits = hits[hits.index("/manifest.json", 1) + 1:]
+            self.assertEqual(base_hits, ["/skills/t3-status/SKILL.md"])
         finally: srv.shutdown(); srv.server_close()
 
     def test_bad_manifest_skill_path_is_rejected(self):
@@ -204,6 +219,62 @@ class Fetcher(unittest.TestCase):
         self.assertTrue(os.access(mac / "t3ui", os.X_OK))
         self.assertEqual((mac / "manifest.json").read_bytes(), (ROOT / "manifest.json").read_bytes())
         self.assertEqual((mac / "VERSION").read_text().strip(), MANIFEST["version"])
+
+    def test_emitted_installers_overlap_and_verify_before_replacing_files(self):
+        import http.server, threading
+        commands = []
+        if os.name == "nt":
+            commands.append(("windows", ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]))
+        if SH and shutil.which("curl"): commands.append(("linux", [SH, "-c"]))
+        self.assertTrue(commands)
+        run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        lock, overlap = threading.Lock(), threading.Event()
+        active = peak = 0
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                    if active >= 2: overlap.set()
+                try:
+                    overlap.wait(0.5)
+                    if corrupt == "missing" and self.path == "/tools/t3ctl":
+                        self.send_error(404)
+                    elif corrupt and self.path == "/tools/t3ctl":
+                        self.send_response(200); self.end_headers(); self.wfile.write(b"changed")
+                    else: super().do_GET()
+                finally:
+                    with lock: active -= 1
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: Handler(*a, directory=str(ROOT), **k))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for platform, cmd in commands:
+                dest = self.tmp / (platform + " install")
+                dest.mkdir()
+                (dest / "t3ctl").write_bytes(b"old")
+                env = {"T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_port}/"}
+                script = run(self.f, "emit", platform, dest.as_posix(), dst=self.dst, env=env).stdout
+                for corrupt in ("changed", "missing", None):
+                    active = peak = 0
+                    overlap.clear()
+                    child_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+                    r = subprocess.run([*cmd, script], capture_output=True, text=True, timeout=40, env=child_env)
+                    self.assertTrue(2 <= peak <= 4, (platform, peak, r.stderr))
+                    self.assertFalse(list(dest.glob(".t3tots-staging*")))
+                    if corrupt:
+                        self.assertNotEqual(r.returncode, 0)
+                        if corrupt == "changed": self.assertIn("HASH_MISMATCH", r.stdout + r.stderr)
+                        self.assertEqual(list(dest.iterdir()), [dest / "t3ctl"])
+                        self.assertEqual((dest / "t3ctl").read_bytes(), b"old")
+                    else:
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertEqual((dest / "VERSION").read_text().strip(), MANIFEST["version"])
+                        for f in TOOLS:
+                            if platform in f["targets"]:
+                                self.assertEqual(sha((dest / f["dest"]).read_bytes()), f["sha256"])
+        finally: srv.shutdown(); srv.server_close()
 
     def test_linux_install_chmods_only_what_it_installs(self):
         if not shutil.which("curl"):

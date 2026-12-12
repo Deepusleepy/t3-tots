@@ -523,14 +523,16 @@ function parseEvery(v) { const m = String(v).trim().match(/^(\d+)\s*([mhd])$/i);
 async function threadPrs(t) { const th = ((await thread(t.id)).projection || {}).thread || {}; const list = [...(th.pullRequests || []), th.linkedPullRequest, th.branchPullRequest].filter(Boolean);
   const seen = new Set(); return list.filter((x) => { const k = `${x.repository}#${x.number}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); }
 function prRef(o, t, link) { const ref = { projectId: (t && t.projectId) || o.projectId, repository: link ? link.repository : String(o.repo || ""), number: link ? link.number : +o.number }; if (link && link.host) ref.host = link.host; return ref; }
-async function printPr(ref) {
+async function prLines(ref) {
+  const lines = [];
   const [sum, ch] = await Promise.all([
     rpc("pullRequests.summary", ref).catch((e) => ({ error: e.message })),
     rpc("pullRequests.checks", ref).catch((e) => ({ error: e.message })),
   ]);
-  console.log(`${ref.repository}#${ref.number}  ${sum.error ? "summary error: " + redact(sum.error).slice(0, 200) : `${sum.state || "?"}${sum.isDraft ? " (draft)" : ""}  ${clean(sum.title || "")}${sum.reviewDecision ? "  review=" + sum.reviewDecision : ""}${sum.checksState ? "  checks=" + sum.checksState : ""}${sum.mergeability ? "  " + sum.mergeability : ""}  ${sum.headBranch}->${sum.baseBranch}`}`);
-  if (ch && ch.error) console.log(`  checks error: ${redact(ch.error).slice(0, 200)}`); else if (!ch || !ch.checks || !ch.checks.length) console.log("  checks: none reported");
-  else { console.log(`  checks: ${ch.state}`); for (const c of ch.checks) console.log(`    ${c.status}  ${clean(c.name)}${c.required ? " (required)" : ""}`); }
+  lines.push(`${ref.repository}#${ref.number}  ${sum.error ? "summary error: " + redact(sum.error).slice(0, 200) : `${sum.state || "?"}${sum.isDraft ? " (draft)" : ""}  ${clean(sum.title || "")}${sum.reviewDecision ? "  review=" + sum.reviewDecision : ""}${sum.checksState ? "  checks=" + sum.checksState : ""}${sum.mergeability ? "  " + sum.mergeability : ""}  ${sum.headBranch}->${sum.baseBranch}`}`);
+  if (ch && ch.error) lines.push(`  checks error: ${redact(ch.error).slice(0, 200)}`); else if (!ch || !ch.checks || !ch.checks.length) lines.push("  checks: none reported");
+  else { lines.push(`  checks: ${ch.state}`); for (const c of ch.checks) lines.push(`    ${c.status}  ${clean(c.name)}${c.required ? " (required)" : ""}`); }
+  return lines.join("\n");
 }
 async function sendText(t, text, { queue = false, attachments = [], verify = true } = {}) {
   const waitingBg = threadWaitingBg(t), busy = !!t.activeRunId || waitingBg, messageId = uuid();
@@ -887,8 +889,8 @@ const main = async () => {
   else if (cmd === "pending") { const t = await findThread(o.thread); const pend = pendingOf((await thread(t.id)).projection);
     if (o.json) console.log(JSON.stringify(cleanEvent(pend))); else { if (!pend.length) console.log(`no open questions or approvals in "${clean(t.title)}"`); else { console.log(`${t.id}  "${clean(t.title)}"`); pend.forEach(printRequest); } } }
   else if (cmd === "answer") await answer(o);
-  else if (cmd === "diff") { const t = await findThread(o.thread); const p = (await thread(t.id)).projection; const n = p.checkpoints.filter((c) => c.status !== "missing").length;
-    const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: +o.turn || n }); console.log(d.diff ? clean(d.diff) : "(empty diff - project may not be a git repo)"); }
+  else if (cmd === "diff") { const t = await findThread(o.thread); const n = +o.turn || (await thread(t.id)).projection.checkpoints.filter((c) => c.status !== "missing").length;
+    const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: n }); console.log(d.diff ? clean(d.diff) : "(empty diff - project may not be a git repo)"); }
   else if (cmd === "files") { const s = await shell(); const t = await findThread(o.thread, s); const fl = await changedFiles(t, !!o["last-turn"], o.include === undefined ? [] : String(o.include).split(",").map((x) => x.trim()).filter(Boolean), s);
     const outDir = path.join(__dirname, "out"); if (o.copy !== "no") fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
     for (const f of fl) { let note = f.skip ? `  (not copied: ${f.skip})` : ""; if (f.exists && !f.skip && o.copy !== "no") { const dst = outPath(outDir, f.root, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 }); const tmp = `${dst}.${process.pid}.part`; const srcFd = fs.openSync(f.path, "r"); let dstFd; try { dstFd = fs.openSync(tmp, "wx", 0o600); if (process.platform !== "win32") fs.chmodSync(tmp, 0o600); const buf = Buffer.allocUnsafe(262144); for (;;) { const n = fs.readSync(srcFd, buf, 0, buf.length, null); if (!n) break; for (let off = 0; off < n;) off += fs.writeSync(dstFd, buf, off, n - off); } fs.closeSync(dstFd); dstFd = undefined; fs.renameSync(tmp, dst); } catch (e) { if (dstFd !== undefined) { try { fs.closeSync(dstFd); } catch {} dstFd = undefined; } try { fs.rmSync(tmp, { force: true }); } catch {} throw e; } finally { fs.closeSync(srcFd); if (dstFd !== undefined) fs.closeSync(dstFd); } note = ` -> ${dst}`; } console.log(`${f.exists ? "" : "(gone) "}${f.path}  [${f.why}]${note}`); }
@@ -964,11 +966,16 @@ const main = async () => {
   else if (cmd === "pr") {
     if (o.thread) { const t = await findThread(o.thread); const links = await threadPrs(t); if (!links.length) { console.log(`no PRs linked to "${clean(t.title)}"`); return; }
       let ls = links.filter((l) => (!o.number || l.number === +o.number) && (o.all || o.number || !l.snapshot || l.snapshot.state === "open"));
-      if (!ls.length) { console.log(`no open PRs linked to "${clean(t.title)}" (${links.length} linked in all; add --all)`); return; } for (const l of ls) await printPr(prRef(o, t, l)); return; }
+      if (!ls.length) { console.log(`no open PRs linked to "${clean(t.title)}" (${links.length} linked in all; add --all)`); return; }
+      for (let i = 0; i < ls.length; i += 3) {
+        const rows = await Promise.all(ls.slice(i, i + 3).map(link => prLines(prRef(o, t, link))));
+        for (const row of rows) console.log(row);
+      }
+      return; }
     if (!o.project || !o.repo || !o.number) throw new Error("usage: pr --thread t [--number n]  |  pr --project p --repo owner/name --number n");
-    const p = await findProject(o.project); await printPr({ projectId: p.id, repository: String(o.repo), number: +o.number }); }
-  else if (cmd === "fork") { const t = await findThread(o.thread); const runs = ((await thread(t.id)).projection.runs || []);
-    if (o.run && !runs.some((r) => r.id === o.run)) throw new Error(`no run ${o.run} in "${clean(t.title)}" (see: t3ctl raw --thread ${t.id})`);
+    const p = await findProject(o.project); console.log(await prLines({ projectId: p.id, repository: String(o.repo), number: +o.number })); }
+  else if (cmd === "fork") { const t = await findThread(o.thread);
+    if (o.run && !((await thread(t.id)).projection.runs || []).some((r) => r.id === o.run)) throw new Error(`no run ${o.run} in "${clean(t.title)}" (see: t3ctl raw --thread ${t.id})`);
     const target = `thread:project:${t.projectId}:${uuid()}`;
     await dispatch("thread.fork", undefined, { createdBy: "user", creationSource: "web", sourceThreadId: t.id, targetThreadId: target, sourcePoint: o.run ? { type: "run", runId: String(o.run) } : { type: "latest_stable" }, ...(o.title ? { title: String(o.title) } : {}) });
     console.log(`forked "${clean(t.title)}" -> ${target}${o.title ? `  "${clean(o.title)}"` : ""}`); }

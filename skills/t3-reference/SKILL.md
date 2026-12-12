@@ -51,7 +51,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 ## Other scripts and data files
 - `export.js` writes a redacted JSON export for reports. Options work like t3ctl (`--project Foo` or `--project=Foo`; an unknown option is `USAGE`). `--project` is a filter: an exact id, else a folder, else an exact title (case ignored) picks that project, and two exact matches stop with `AMBIGUOUS` listing them; otherwise every project whose title contains the words is exported, and it prints a note naming them. No `--project` means all. `survey.js` lists activity and stale threads.
 - `t3ui` and `ui-*.applescript` are a macOS-only UI fallback. They use the running T3 Code app, or `T3_APP`.
-- Data files the skills create in the tools folder: `templates.md`, `trackers/`, `update-prefs.json`, `sync-prefs.json`, `sync-backups/`, `out/`, `README.md`, `watch-state.json`, `watch-<name>.json`, `autoresume.json`. `t3ctl new` writes `started-here.json`. `t3ctl answer` writes `answered-here.json` (which t3listen reads to set `answeredHere`); t3listen writes `listen.json` (private), `listen-state.json` and `listen.log`.
+- Data files the skills create in the tools folder: `templates.md`, `trackers/`, `update-prefs.json`, `sync-prefs.json`, `sync-backups/`, `out/`, `README.md`, `watch-state.json`, `watch-<name>.json`, `autoresume.json`. `t3ctl new` writes `started-here.json`. `t3ctl answer` writes `answered-here.json` (which t3listen reads to set `answeredHere`); t3listen writes `listen.json` (private), `listen-state.json` and `listen.log`. On Windows, `.listen-private/` stages replacement state files with restricted permissions.
 
 ## More status words
 
