@@ -61,26 +61,37 @@ const VALUE_FLAGS = new Set(["thread", "project", "prompt", "prompt-file", "mode
   "run", "provider", "turn", "reason", "label", "chars", "runtime", "worktree", "include", "enable", "disable", "delete", "copy", "started", "answered", "unanswered"]);
 function missingValue(o, cmd) { // --cancel takes a run id only for queue; elsewhere it is a switch
   return Object.keys(o).find((k) => o[k] === true && (VALUE_FLAGS.has(k) || (k === "cancel" && cmd === "queue"))); }
-async function get(p) {
-  let r; try { r = await fetch(BASE + p, { headers: H, signal: AbortSignal.timeout(30000) }); } catch (e) { throw netErr(e); }
+async function get(p, signal = AbortSignal.timeout(30000)) {
+  let r; try { r = await fetch(BASE + p, { headers: H, signal }); } catch (e) { throw netErr(e); }
   if (r.status === 401 || r.status === 403) throw new Error(`TOKEN_REJECTED (HTTP ${r.status}): the T3 Tots token expired or was revoked. Reissue it (see Token in t3-tots-rules).`);
   if (!r.ok) throw new Error(`${p} -> HTTP ${r.status} ${redact(await r.text()).slice(0, 300)}`); return r.json();
 }
 const shell = () => get("/api/orchestration/shell");
 
-function rpc(tag, payload) {
+class RpcRejected extends Error {}
+function rpc(tag, payload, onSent) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${BASE.replace("http", "ws")}/ws?orchestrationProtocol=2`, { headers: H });
     let settled = false;
     const done = (f, v) => { if (settled) return; settled = true; clearTimeout(t); try { ws.close(); } catch {} f(v); };
     const t = setTimeout(() => done(reject, new Error("rpc timeout")), 60000);
-    ws.onopen = () => { if (WRITE_TAGS.has(tag)) WROTE = true; ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })); };
+    ws.onopen = () => {
+      if (settled) return;
+      try { ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })); }
+      catch (e) { return done(reject, e); }
+      if (WRITE_TAGS.has(tag)) WROTE = true;
+      onSent?.();
+    };
     ws.onmessage = (ev) => {
       let msgs; try { msgs = JSON.parse(ev.data); } catch { return done(reject, new Error("unreadable reply from T3")); } if (!Array.isArray(msgs)) msgs = [msgs];
       for (const m of msgs) {
         if (!m || typeof m !== "object") continue;
         if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
-        if (m._tag === "Exit" && m.requestId === "1") return (m.exit && m.exit._tag === "Success") ? done(resolve, m.exit.value) : done(reject, new Error(JSON.stringify(redactValue((m.exit && m.exit.cause) || m.exit || m)).slice(0, 1500)));
+        if (m._tag === "Exit" && m.requestId === "1") {
+          if (m.exit?._tag === "Success") return done(resolve, m.exit.value);
+          const Failure = m.exit?._tag === "Failure" ? RpcRejected : Error;
+          return done(reject, new Failure(JSON.stringify(redactValue(m.exit?.cause || m.exit || m)).slice(0, 1500)));
+        }
         if (m._tag === "Defect") return done(reject, new Error("defect " + JSON.stringify(redactValue(m)).slice(0, 800)));
       }
     };
@@ -166,13 +177,26 @@ async function listTasks() {
 const dispatch = (type, threadId, extra = {}) => rpc("orchestration.dispatchCommand", { type, commandId: uuid(), threadId, ...extra });
 const MIME = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 async function uploadImages(list) {
+  const files = String(list || "").split(",").filter(Boolean);
+  if (files.length > 100) throw new Error("too many attachments (max 100)");
+  let total = 0;
+  const images = files.map(f => {
+    const fp = path.resolve(f.replace(/^~/, HOME)), mimeType = MIME[path.extname(fp).toLowerCase()];
+    if (!mimeType) throw new Error("unsupported image type: " + fp + " (png/jpg/gif/webp)");
+    const stat = fs.statSync(fp);
+    if (!stat.isFile()) throw new Error("expected an image file: " + fp);
+    if (stat.size > 10 * 1024 * 1024) throw new Error("image too large (max 10 MiB): " + fp);
+    total += stat.size;
+    if (total > 80 * 1024 * 1024) throw new Error("total image size exceeds 80 MiB");
+    return { fp, mimeType, size: stat.size };
+  });
   const out = [];
-  for (const f of String(list || "").split(",").filter(Boolean)) {
-    const fp = path.resolve(f.replace(/^~/, HOME)); const buf = fs.readFileSync(fp); const mimeType = MIME[path.extname(fp).toLowerCase()];
-    if (!mimeType) throw new Error(`unsupported image type: ${fp} (png/jpg/gif/webp)`);
+  for (const { fp, mimeType, size } of images) {
+    const buf = fs.readFileSync(fp);
+    if (buf.length !== size) throw new Error("image size changed: " + fp);
     const name = path.basename(fp);
     const u = await rpc("attachments.createUploadUrl", { type: "image", name, mimeType, sizeBytes: buf.length });
-    const r = await fetch(BASE + u.relativeUrl, { method: "POST", headers: { ...H, "content-type": mimeType }, body: buf });
+    const r = await fetch(BASE + u.relativeUrl, { method: "POST", headers: { ...H, "content-type": mimeType }, body: buf, signal: AbortSignal.timeout(60000) });
     if (r.status !== 204 && !r.ok) throw new Error(`upload failed ${r.status} ${redact(await r.text()).slice(0, 300)}`);
     out.push({ type: "image", id: u.attachmentId, name, mimeType, sizeBytes: buf.length });
   }
@@ -201,9 +225,16 @@ async function changedFiles(t, lastTurn, include = [], s = null) {
   const runIds = new Set(runs.map((r) => r.id)); const found = new Map();
   const add = (f, why) => { if (!f) return; const a = path.isAbsolute(f) ? f : path.join(root || "", f); if (!found.has(a)) found.set(a, why); };
   for (const c of p.checkpoints || []) if (!lastTurn || runIds.has(c.runId) || runs.some((r) => r.checkpointId === c.id)) for (const f of c.files || []) add(f.path || f.filePath || f, "checkpoint");
+  const rootKey = root && normp(root);
   for (const it of p.turnItems) { if (!runIds.has(it.runId)) continue;
     if (it.type === "file_change") add(it.fileName, "file_change");
-    if (it.type === "command_execution" || it.type === "assistant_message") for (const m of String(it.input || it.text || "").matchAll(/((?:[A-Za-z]:[\\/]|\/)[\w .@+~-]+(?:[\\/][\w .@+~-]+)*\.\w{1,6})/g)) if (root && normp(m[1]).startsWith(normp(root))) add(m[1].trim(), it.type === "assistant_message" ? "mentioned" : "command"); }
+    if (!root || (it.type !== "command_execution" && it.type !== "assistant_message")) continue;
+    const text = String(it.input || it.text || "").replace(/ (?=(?:[A-Za-z]:)?[\\/])/g, "\n");
+    for (const [candidate] of text.matchAll(/(?:[A-Za-z]:[\\/]|\/)[\w .@+~-]+(?:[\\/][\w .@+~-]+)*/g)) {
+      const file = candidate.match(/^.*[^\\/]\.\w{1,6}/)?.[0];
+      if (file && normp(file).startsWith(rootKey)) add(file.trim(), it.type === "assistant_message" ? "mentioned" : "command");
+    }
+  }
   if (root && fs.existsSync(root)) { const from = Math.min(...runs.map((r) => Date.parse(r.startedAt))) - 2000, to = Math.max(...runs.map((r) => Date.parse(r.completedAt || new Date().toISOString()))) + 5000;
     const walk = (d, depth) => { if (depth > 6) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (/^(\.git|node_modules|\.next|dist|build|\.venv|__pycache__)$/.test(e.name)) continue; const f = path.join(d, e.name);
       if (e.isDirectory()) walk(f, depth + 1); else { try { const m = fs.statSync(f).mtimeMs; if (m >= from && m <= to) add(f, "modified-during-run"); } catch {} } } };
@@ -223,7 +254,7 @@ function insideProject(f, root, rootReal = null) {
   const rel = path.relative(rootReal || canonical(root), canonical(f));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
-async function thread(id) { return get(`/api/orchestration/threads/${encodeURIComponent(id)}`); }
+async function thread(id, signal) { return get(`/api/orchestration/threads/${encodeURIComponent(id)}`, signal); }
 function messages(snap) {
   const items = (snap.projection && snap.projection.turnItems) || snap.turnItems || [];
   const out = [];
@@ -456,16 +487,27 @@ async function answer(o) {
   await respond(t, r.requestId, { answers });
   return confirm(t, r, Object.entries(answers).map(([k, v]) => `${(qs.find((q) => q.id === k) || {}).header || k} = ${Array.isArray(v) ? v.join(", ") : v}`).join("; "));
 }
+async function* pollThread(id, ms) {
+  const deadline = performance.now() + ms;
+  const signal = AbortSignal.timeout(ms);
+  while (!signal.aborted) {
+    let snapshot;
+    try { snapshot = await thread(id, signal); }
+    catch (e) { if (signal.aborted) return; throw e; }
+    yield snapshot.projection || {};
+    if (performance.now() + 500 >= deadline) return;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+}
 async function confirm(t, r, what) {
-  for (let i = 0; i < 10; i++) {
-    const p = (await thread(t.id)).projection; const now = (p.runtimeRequests || []).find((x) => x.id === r.requestId);
+  for await (const p of pollThread(t.id, 5000)) {
+    const now = (p.runtimeRequests || []).find((x) => x.id === r.requestId);
     if (now && now.status !== "pending") { console.log(`answered "${clean(t.title)}": ${clean(what)}  (request ${now.status})`);
       const left = pendingOf(p).filter((x) => x.requestId !== r.requestId); // leftovers block the thread just as much
       if (left.length) console.log(`still open in "${clean(t.title)}": ${left.map((x) => `${x.requestId} (${x.kind}${x.answerable ? "" : ", can't be answered any more: clear it in T3"})`).join(", ")}  - see: t3ctl pending --thread ${t.id}`);
       return; }
-    await new Promise((res) => setTimeout(res, 500));
   }
-  throw new Error(`SENT_UNCONFIRMED: the answer was sent but the request still shows pending in "${t.title}"; check with: t3ctl pending --thread ${t.id}`);
+  throw new Error(`SENT_UNCONFIRMED: the answer was sent but could not be confirmed in "${t.title}". Do not answer again. Check with: t3ctl pending --thread ${t.id}`);
 }
 
 
@@ -534,20 +576,26 @@ async function prLines(ref) {
   else { lines.push(`  checks: ${ch.state}`); for (const c of ch.checks) lines.push(`    ${c.status}  ${clean(c.name)}${c.required ? " (required)" : ""}`); }
   return lines.join("\n");
 }
-async function sendText(t, text, { queue = false, attachments = [], verify = true } = {}) {
+async function sendText(t, text, { queue = false, attachments = [], verify = true, onSent } = {}) {
   const waitingBg = threadWaitingBg(t), busy = !!t.activeRunId || waitingBg, messageId = uuid();
   await rpc("orchestration.dispatchCommand", { type: "message.dispatch", createdBy: "user", creationSource: "web", commandId: uuid(), threadId: t.id, messageId,
-    text, attachments, dispatchMode: !t.activeRunId ? { type: "start_immediately" } : queue ? { type: "queue_after_active" } : { type: "steer_active", targetRunId: t.activeRunId } });
+    text, attachments, dispatchMode: !t.activeRunId ? { type: "start_immediately" } : queue ? { type: "queue_after_active" } : { type: "steer_active", targetRunId: t.activeRunId } }, onSent);
   console.log(`sent to ${t.id}  "${clean(t.title)}"${waitingBg ? " (queued after background work)" : busy ? (queue ? " (queued after current run)" : " (steered into the running run)") : ""}`);
   return verify ? verifyDelivery(t, messageId, queue) : "unverified";
 }
 async function redirect(t, r) {
-  const text = redirectText(r.approval); let d = null, why = "";
-  try { d = await sendText(await findThread(t.id), text); } catch (e) { why = e.message; }
+  const text = redirectText(r.approval); let d, rejection, sent = false;
+  try { d = await sendText(await findThread(t.id), text, { onSent: () => { sent = true; } }); }
+  catch (e) {
+    if (sent && !(e instanceof RpcRejected)) throw new Error("SENT_UNCONFIRMED: approval declined. Check the follow-up in T3. Do not send it again. " + e.message);
+    rejection = e.message;
+  }
   if (d === "started" || d === "steered" || d === "queued") { console.log("REDIRECTED: told the thread to skip it or use a safer way, and to carry on"); return; }
+  if (d === "held") throw new Error("Approval declined. The follow-up is queued. Do not send it again.");
+  if (d === "unknown") throw new Error("SENT_UNCONFIRMED: approval declined. Check the follow-up in T3. Do not send it again.");
   const f = path.join(__dirname, "out", "prompts", `${new Date().toISOString().slice(0, 10)}-redirect-${hereKey(r.requestId)}.md`);
   fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text, { mode: 0o600 });
-  throw new Error(`REDIRECT_NOT_DELIVERED: the approval was declined, but the follow-up didn't reach the thread (${why || d}). Send it with: t3ctl send --thread ${t.id} --prompt-file ${f}`);
+  throw new Error(`REDIRECT_NOT_DELIVERED: the approval was declined, but the follow-up didn't reach the thread (${rejection}). Send it with: t3ctl send --thread ${t.id} --prompt-file ${f}`);
 }
 function redirectText(approval) {
   return [
@@ -561,25 +609,25 @@ function redirectText(approval) {
 // A steer that lands after the run ends, or a queue that T3 holds, leaves the message sitting unsent. Check, fix once, else say so.
 async function verifyDelivery(t, messageId, wantQueue) {
   let d = "unknown", fixed = false, stuckSeen = 0, activeRun = null, resumeErr = "";
-  for (let i = 0; i < 16; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    const p = (await thread(t.id)).projection || {};
+  let initial = true;
+  for await (const p of pollThread(t.id, 8000)) {
     activeRun = activeRunOf(p);
     const activeRunId = activeRun ? activeRun.id : null;
     d = deliveryOf(p, messageId, activeRunId);
     if (d === "started" || d === "steered" || d === "held" || (d === "queued" && (wantQueue || (activeRun && activeRun.status === "waiting")))) break;
-    if (d !== "stuck") { stuckSeen = 0; continue; }
+    if (initial || d !== "stuck") { initial = false; stuckSeen = 0; continue; }
     if (++stuckSeen >= 2 && !fixed) {
       try { await dispatch("queue.resume", t.id); } catch (e) { resumeErr = String(e.message || e).slice(0, 200); break; }
-      fixed = true; stuckSeen = 0;
+      fixed = true; stuckSeen = 0; d = "unknown";
     } // a run can show "queued" for a moment before it starts
   }
   if (d === "held") { console.log(`QUEUE_HELD: the message is queued but this thread's queue is held (someone stopped it on purpose). Ask the user before starting it: t3ctl queue --thread ${t.id} --resume`); return d; }
   if (d === "queued" && activeRun && activeRun.status === "waiting") { console.log("queued: the thread is waiting on background work; your message starts when that finishes"); DELIVERED = "the message was delivered: queued"; return d; }
   if (d === "queued" && !wantQueue) { console.log(`queued: the steer became a queued message and runs after the current run. To push it in now: list it with t3ctl queue --thread ${t.id}, then add --steer <runId>`); DELIVERED = "the message was delivered: queued"; return d; }
   if (d === "started" || d === "steered" || d === "queued") { console.log(fixed ? `DELIVERY_FIXED: the message was stuck in the queue; resumed the queue and it is now ${d}` : `delivered: ${d}`); DELIVERED = `the message was delivered: ${d}`; return d; }
-  if (d === "unknown") { console.log("delivery not confirmed yet (T3 didn't show the message within 8s); check with: t3ctl queue --thread " + t.id); return d; }
-  throw new Error(`SEND_STUCK: the message is ${d} in "${t.title}" and resuming the queue didn't start it${resumeErr ? ` (${resumeErr})` : ""}. Try: t3ctl queue --thread ${t.id} --resume, then t3ctl status --thread ${t.id}`);
+  if (d === "unknown") { console.log("delivery not confirmed yet. Do not send it again. Check with: t3ctl queue --thread " + t.id); return d; }
+  const reason = resumeErr ? "resume could not be confirmed (" + resumeErr + ")" : fixed ? "still queued after resume" : "queue was not resumed";
+  throw new Error(`SEND_STUCK: the message is queued in "${t.title}" (${reason}). Check with: t3ctl queue --thread ${t.id}`);
 }
 // --- skills: copy the T3 Tots skills into an agent's skills folder (no T3 or token needed) ---
 // Source: --from <repo checkout | release folder | skills folder>, else skills/ next to t3ctl, else ../skills (repo checkout).

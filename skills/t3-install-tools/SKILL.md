@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.11` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.12` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
@@ -49,13 +49,13 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.11"
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.12"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "8527257baa0b6f40b3e867b68d5a78bca84b99265a3159faace0042bdb2262bb"],
+ "tools/t3q.py": ["t3q.py", "d6689962282fe34162ed0b61831d8bdfdc75f8e1d31fc150b4d1291f3792e609"],
  "tools/thread-match.js": ["thread-match.js", "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5"],
- "tools/t3ctl": ["t3ctl", "df8b1d62e2ce552a937c11a32f095d86992c4f1b22e498a2087ddcedce5dce7c"],
+ "tools/t3ctl": ["t3ctl", "e2f6a83e10598ac70aa8462ca13475cb42350c8e920e2dce0abb9453fd16a427"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "8c2964571b7071509357c6d6c042e9081a49b7d5c93e4412d11732a8a965e9c4"],
+ "tools/t3listen": ["t3listen", "e609724bc2c3ae48fafbeb7dc0ff4e9a98d04fb6288bed1e9e0dc20a49c2c3de"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "55c4bd875a4dc371698c8830e312d6d4e86c53a08ba74ded9407d609827b0625"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],

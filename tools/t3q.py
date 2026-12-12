@@ -229,7 +229,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     Q = Q_RAW.lower(); ALL = os.environ.get("T3_ALL") == "1"
     byid = []
     if Q and " " not in Q:
-        cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}"
+        cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, json_extract(t.payload_json,'$.worktreePath'), t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}, json_extract(t.payload_json,'$.branch')"
         byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and t.thread_id=? order by 7 desc", (Q_RAW,))
         if not byid:
             if len(Q) >= 8:
@@ -243,19 +243,30 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(STARTED))})" if STARTED else "") + ")") if use_sql_started else ""
         params = tuple(STARTED) if (use_sql_started and STARTED) else ()
         activity, joins = (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
-        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, t.payload_json, t.created_at, {activity}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED} from {TH} t left join projection_projects p on p.project_id=t.project_id {joins} where t.deleted_at is null{src_filter} order by 7 desc", params)
+        th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, json_extract(t.payload_json,'$.worktreePath'), t.created_at, {activity}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}, json_extract(t.payload_json,'$.branch') from {TH} t left join projection_projects p on p.project_id=t.project_id {joins} where t.deleted_at is null{src_filter} order by 7 desc", params)
         if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[7], r[0])]
     if not th: print("no threads"); return
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
     words = Q.split(); words_al = [al(w) for w in words]; q_al = al(Q)
-    def score(r):
+    def score(r, cutoff):
+        if not Q: return 1.0
         if byid: return 1.0 if r[0].lower() == Q else 0.85
         t = r[1].lower(); proj = al(r[2])
         cov = sum(w in t for w in words) / len(words)
         named = bool(proj) and (q_al == proj or proj in words_al)
         recent = max(0.0, 1 - ago_h(r[6]) / 720)
-        return 0.5 * cov + 0.2 * (Q in t) + 0.15 * difflib.SequenceMatcher(None, Q, t).ratio() + 0.1 * named + 0.05 * recent
-    scored = sorted(((score(r), r) for r in th), key=lambda x: x[0], reverse=True) if Q else [(1.0, r) for r in th]
+        def total(similarity):
+            return 0.5 * cov + 0.2 * (Q in t) + 0.15 * similarity + 0.1 * named + 0.05 * recent
+        if total(1.0) <= cutoff: return None
+        return total(difflib.SequenceMatcher(None, Q, t).ratio())
+    scored = []
+    for row in th:
+        cutoff = scored[-1][0] if len(scored) == 8 else -1
+        sc = score(row, cutoff)
+        if sc is None or sc <= cutoff: continue
+        scored.append((sc, row))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        del scored[8:]
     line = lambda sc, r: f"{r[1]} [{r[2]}] {sc:.2f} | last activity {loc(r[6])} | id {r[0]}"
     if Q:
         print("matches:", " | ".join(f"{r[1]} [{r[2]}] {sc:.2f}" for sc, r in scored[:4]))
@@ -265,18 +276,18 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         if best - second < 0.1:
             close = [(sc, r) for sc, r in scored[:8] if best - sc < 0.1]
             print(f'\nAMBIGUOUS: {len(close)} threads match "{Q}" about equally. Ask which one, or rerun with a fuller name or the id:'); [print("-", line(sc, r)) for sc, r in close]; sys.exit(1)
-    tid, title, proj, root, pj, c, u, _, settled = scored[0][1]; pj = json.loads(pj or "{}")
+    tid, title, proj, root, worktree, c, u, _, settled, branch = scored[0][1]
     runs = q(f"select status, count(*) from {RU} where thread_id=? group by 1", (tid,))
     last_run = q(f"select {RUNST} from {RU} r where thread_id=? order by ordinal desc limit 1", (tid,))
     pend = q(f"select count(*) from {RQ} where thread_id=? and status='pending'", (tid,))[0][0]
     print(f"\nTHREAD {title} [{proj}] id {tid}{' (settled)' if settled else ''}\ncreated {loc(c)} | last activity {loc(u)} | last run {last_run[0][0] if last_run else '-'} | runs {dict(runs)} | pending requests {pend}")
-    wt = pj.get("worktreePath") or root
+    wt = worktree or root
     def git(*a):
         try: return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", wt, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15).stdout.strip()
         except Exception: return ""
     if wt and os.path.isdir(wt):
         st = git("status", "--porcelain")
-        print(f"workdir {flat(wt, 200)}\nbranch {pj.get('branch') or git('rev-parse','--abbrev-ref','HEAD')} | remote {git('remote','get-url','origin') or 'none'} | head {git('log','-1','--format=%h %s')} | uncommitted files {len(st.splitlines()) if st else 0}")
+        print(f"workdir {flat(wt, 200)}\nbranch {branch or git('rev-parse','--abbrev-ref','HEAD')} | remote {git('remote','get-url','origin') or 'none'} | head {git('log','-1','--format=%h %s')} | uncommitted files {len(st.splitlines()) if st else 0}")
         for n in ("AGENTS.md", "CLAUDE.md"):
             f = os.path.join(wt, n); print(f"{n}: {'exists, ' + str(os.path.getsize(f)) + ' bytes' if os.path.exists(f) else 'missing'}")
     first = q(f"select coalesce(json_extract(payload_json,'$.text'),'') from {MS} where thread_id=? and role='user' order by created_at limit 1", (tid,))
@@ -340,21 +351,21 @@ def _dir_size(root, workers=4):
     except OSError: return 0
     def scan_dir(cur):
         local = 0; subdirs = []
-        try: it = os.scandir(cur)
-        except OSError: return 0, subdirs
-        with it:
-            for e in it:
-                if secret_name(e.name): continue
-                try:
-                    if has_win_attrs:
-                        st = e.stat(follow_symlinks=False)
-                        if st.st_file_attributes & 0x400: continue
-                        if stmod.S_ISDIR(st.st_mode): subdirs.append(e.path)
-                        elif stmod.S_ISREG(st.st_mode): local += st.st_size
-                    else:
-                        if e.is_dir(follow_symlinks=False): subdirs.append(e.path)
-                        elif e.is_file(follow_symlinks=False): local += e.stat(follow_symlinks=False).st_size
-                except OSError: pass
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    if secret_name(e.name): continue
+                    try:
+                        if has_win_attrs:
+                            st = e.stat(follow_symlinks=False)
+                            if st.st_file_attributes & 0x400: continue
+                            if stmod.S_ISDIR(st.st_mode): subdirs.append(e.path)
+                            elif stmod.S_ISREG(st.st_mode): local += st.st_size
+                        else:
+                            if e.is_dir(follow_symlinks=False): subdirs.append(e.path)
+                            elif e.is_file(follow_symlinks=False): local += e.stat(follow_symlinks=False).st_size
+                    except OSError: pass
+        except OSError: pass
         return local, subdirs
     tot, subdirs = scan_dir(root)
     if len(subdirs) == 1:
@@ -404,7 +415,7 @@ def health():
         win_ctypes = ctypes
         try: cpu_t0 = _win_sys_times(ctypes); cpu_wall0 = time.monotonic()
         except Exception: cpu_t0 = None
-    size_box = [0]
+    size_box = [None]
     size_t = threading.Thread(target=lambda: size_box.__setitem__(0, _dir_size(D)), daemon=True)
     size_t.start()
     def sh(cmd):  # argument lists only, never a shell string
@@ -455,9 +466,9 @@ def health():
         print(f"{'STUCK? ' if h > 1 and quiet > 0.5 else ''}live run: {title} | {st} for {h:.1f}h, last activity {quiet*60:.0f} min ago")
     for title, kind, at in q(f"select t.title, x.kind, x.created_at from {RQ} x join {TH} t using(thread_id) where {ASKS_USER}"):
         print(f"pending {kind}: {title} since {loc(at)}" + (" (stale >24h)" if ago_h(at) > 24 else ""))
-    size_t.join()
+    size_t.join(timeout=20)
     tot = size_box[0]
-    print(f"T3 data folder: {tot/1e9:.2f} GB (secret and token files skipped)")
+    print("T3 data folder: size unavailable" if tot is None else f"T3 data folder: {tot/1e9:.2f} GB (secret and token files skipped)")
     du = shutil.disk_usage(HOME); print(f"disk: {du.free/1e9:.0f} GB free of {du.total/1e9:.0f} GB ({du.used/du.total*100:.0f}% used{'; on macOS trust Settings/diskutil for total used' if OS == 'Darwin' else ''})")
     if OS == "Darwin":
         mem = int(sh(["sysctl", "-n", "hw.memsize"]).strip() or 0); vm = sh(["vm_stat"]); pg = 16384 if "16384" in (vm.splitlines() or [""])[0] else 4096

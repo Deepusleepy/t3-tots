@@ -62,7 +62,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | `T3_DB_BUSY`, `NO_USAGE_CACHE` | Retry in a few seconds, or ask the user to open T3's Usage view once |
 | `BAD_SETTING`, `USAGE` | Invalid number setting or missing flag value (`--key=value` if starting with `--`). Nothing ran |
 | `TOOLS_INCOMPLETE` | A helper file is missing from the tools folder. Reinstall with t3-install-tools |
-| `RECORDED`, `NOT_LIMITED`, `SENT_UNCONFIRMED` | `t3ctl record` saved; thread not usage-limited; answer sent but T3 still shows open (`t3ctl pending`) |
+| `RECORDED`, `NOT_LIMITED`, `SENT_UNCONFIRMED` | `t3ctl record` saved; thread not usage-limited; answer or follow-up unconfirmed. Check pending requests or the thread before acting. Never resend automatically |
 | `NO_LISTEN_CONFIG`, `BAD_LISTEN_CONFIG`, `BAD_URL`, `BAD_HEADER` | `listen.json` is missing or wrong. Run `t3listen setup` again |
 | `LAST_SUBSCRIPTION`, `ALREADY_SUBSCRIBED` | `t3listen unsubscribe` would leave a bot with no subscription, which means everything, so remove the bot instead; or the bot already gets that. Nothing was changed |
 | `WEBHOOK_REJECTED` | The webhook refused the event. HTTP 401 or 403 means a wrong key, so redo setup. A rate-limit reply clears on its own; the listener keeps retrying |
