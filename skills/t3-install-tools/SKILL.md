@@ -495,20 +495,26 @@ elif cmd == "emit":
         downloads = f"""foreach ($x in $L) {{
   $o=Join-Path $T $x[1]
   {gh_download}
-}}""" if GH else """for ($i=0; $i -lt $L.Count; $i+=4) {
-  $clients=@()
-  try {
-    $jobs=foreach ($x in $L[$i..([Math]::Min($i+3,$L.Count-1))]) {
-      $client=New-Object Net.WebClient
-      $clients+=$client
-      $client.DownloadFileTaskAsync([Uri]($B+$x[0]), (Join-Path $T $x[1]))
-    }
-    [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$jobs)
-  } finally { foreach ($client in $clients) { $client.Dispose() } }
-}"""
+}}""" if GH else """$site=[Net.ServicePointManager]::FindServicePoint([Uri]$B)
+$limit=$site.ConnectionLimit
+try {
+  $site.ConnectionLimit=[Math]::Max(4,$limit)
+  for ($i=0; $i -lt $L.Count; $i+=4) {
+    $clients=@()
+    try {
+      $jobs=foreach ($x in $L[$i..([Math]::Min($i+3,$L.Count-1))]) {
+        $client=New-Object Net.WebClient
+        $clients+=$client
+        $client.DownloadFileTaskAsync([Uri]($B+$x[0]), (Join-Path $T $x[1]))
+      }
+      [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$jobs)
+    } finally { foreach ($client in $clients) { $client.Dispose() } }
+  }
+} finally { $site.ConnectionLimit=$limit }"""
         print(f"""& ([scriptblock]::Create(@'
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$D="{d}"; $B='{base}'; $T=Join-Path $D ('.t3tots-staging-'+[guid]::NewGuid())
+$D=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("{d}")
+$B='{base}'; $T=Join-Path $D ('.t3tots-staging-'+[guid]::NewGuid())
 $L=@(
 {rows}
 )
@@ -537,6 +543,8 @@ try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($
 set -eu
 D={d}; B='{base}'; mkdir -p "$D"; T=$(mktemp -d "$D/.t3tots-staging-XXXXXXXX")
 trap 'rm -rf "$T"' EXIT
+trap 'wait; exit 130' INT
+trap 'wait; exit 143' TERM
 if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
 get() {{ mkdir -p "$T/$(dirname "$2")"
   {dl}

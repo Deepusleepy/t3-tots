@@ -220,6 +220,17 @@ class Fetcher(unittest.TestCase):
         self.assertEqual((mac / "manifest.json").read_bytes(), (ROOT / "manifest.json").read_bytes())
         self.assertEqual((mac / "VERSION").read_text().strip(), MANIFEST["version"])
 
+    def test_interrupted_shell_install_removes_staging_and_stops(self):
+        if not SH or not shutil.which("curl"): self.skipTest("requires sh and curl")
+        run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        dest = self.tmp / "interrupted"
+        script = run(self.f, "emit", "linux", dest.as_posix(), dst=self.dst, env={"T3TOTS_RAW_BASE": ROOT.as_uri() + "/"}).stdout
+        for signal, status in (("TERM", 143), ("INT", 130)):
+            interrupt = 'curl() { if [ "$2" = "${B}tools/t3ctl" ]; then kill -%s "$$"; fi; command curl "$@"; }' % signal
+            r = subprocess.run([SH, "-c", script.replace("set -eu", "set -eu\n" + interrupt)], capture_output=True, text=True, timeout=25)
+            self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+            self.assertEqual(list(dest.iterdir()), [])
+
     def test_emitted_installers_overlap_and_verify_before_replacing_files(self):
         import http.server, threading
         commands = []
@@ -237,9 +248,9 @@ class Fetcher(unittest.TestCase):
                 with lock:
                     active += 1
                     peak = max(peak, active)
-                    if active >= 2: overlap.set()
+                    if active >= 4: overlap.set()
                 try:
-                    overlap.wait(0.5)
+                    overlap.wait(2)
                     if corrupt == "missing" and self.path == "/tools/t3ctl":
                         self.send_error(404)
                     elif corrupt and self.path == "/tools/t3ctl":
@@ -255,13 +266,23 @@ class Fetcher(unittest.TestCase):
                 dest.mkdir()
                 (dest / "t3ctl").write_bytes(b"old")
                 env = {"T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_port}/"}
-                script = run(self.f, "emit", platform, dest.as_posix(), dst=self.dst, env=env).stdout
+                target = dest.name if platform == "windows" else dest.as_posix()
+                script = run(self.f, "emit", platform, target, dst=self.dst, env=env).stdout
+                if platform == "windows":
+                    script = f"""Set-Location -LiteralPath $env:T3_TEST_DIR
+$probe=[Net.ServicePointManager]::FindServicePoint([Uri]'{env['T3TOTS_RAW_BASE']}')
+$probe.ConnectionLimit=2
+try {{
+{script}
+}} finally {{ Write-Output ('limit=' + $probe.ConnectionLimit) }}"""
                 for corrupt in ("changed", "missing", None):
                     active = peak = 0
                     overlap.clear()
                     child_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-                    r = subprocess.run([*cmd, script], capture_output=True, text=True, timeout=40, env=child_env)
-                    self.assertTrue(2 <= peak <= 4, (platform, peak, r.stderr))
+                    child_env["T3_TEST_DIR"] = str(self.tmp)
+                    r = subprocess.run([*cmd, script], capture_output=True, text=True, timeout=40, env=child_env, cwd=self.dst)
+                    self.assertEqual(peak, 4, (platform, peak, r.stderr))
+                    if platform == "windows": self.assertIn("limit=2", r.stdout)
                     self.assertFalse(list(dest.glob(".t3tots-staging*")))
                     if corrupt:
                         self.assertNotEqual(r.returncode, 0)
