@@ -520,7 +520,7 @@ test("pr: linked PRs overlap, keep link order and isolate failed checks", async 
         active++;
         peak = Math.max(peak, active);
         if (active === 3) batch.resolve();
-        if (number < 3) await batch.promise;
+        await batch.promise;
         active--;
         return { title: "review " + number, state: "open" };
       }

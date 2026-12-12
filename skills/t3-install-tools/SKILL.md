@@ -532,31 +532,48 @@ try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($
 '@))""")
     else:
         d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        calls = [f"get '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl]
-        rows = "\n".join(call + ' & pids="$pids $!"' + ('\nfinish_batch' if i % 4 == 0 or i == len(calls) else '')
-                         for i, call in enumerate(calls, 1))
+        rows = "\n".join(f"get '{f['path']}' '{f['dest']}'" + ('\nfinish_batch' if i % 4 == 0 or i == len(fl) else '')
+                         for i, f in enumerate(fl, 1))
+        checks = "\n".join(f"verify '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
         ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
         mv = " ".join(f'"{f["dest"]}"' for f in fl)
-        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
-              'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
+        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2" &' if GH else
+              'if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 30 "$B$1" -o "$T/$2" & else wget -T 30 -t 2 -qO "$T/$2" "$B$1" & fi')
         print(f"""sh -s <<'T3TOTS_EOF'
 set -eu
 D={d}; B='{base}'; mkdir -p "$D"; T=$(mktemp -d "$D/.t3tots-staging-XXXXXXXX")
 trap 'rm -rf "$T"' EXIT
-trap 'wait; exit 130' INT
-trap 'wait; exit 143' TERM
-if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
-get() {{ mkdir -p "$T/$(dirname "$2")"
-  {dl}
-  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; return 1; }}; }}
 pids=""
+cancel() {{
+  trap '' INT TERM HUP
+  for p in $pids; do kill "$p" 2>/dev/null || :; done
+  wait
+  exit "$1"
+}}
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+trap 'cancel 129' HUP
+if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
+get() {{
+  mkdir -p "$T/$(dirname "$2")"
+  {dl}
+  pids="$pids $!"
+}}
 finish_batch() {{
   failed=0
-  for p in $pids; do wait "$p" || failed=1; done
-  pids=""
+  set -- $pids
+  while [ "$#" -gt 0 ]; do
+    wait "$1" || failed=1
+    shift
+    pids="$*"
+  done
   [ "$failed" = 0 ] || exit 1
 }}
+verify() {{
+  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; exit 1; }}
+}}
 {rows}
+{checks}
 for f in {mv}; do mkdir -p "$D/$(dirname "$f")"; mv -f "$T/$f" "$D/$f"; done
 chmod +x {ex}; echo '{tag}' > "$D/VERSION"
 echo "OK {tag}: {len(fl)} files verified in $D"

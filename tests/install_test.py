@@ -223,13 +223,37 @@ class Fetcher(unittest.TestCase):
     def test_interrupted_shell_install_removes_staging_and_stops(self):
         if not SH or not shutil.which("curl"): self.skipTest("requires sh and curl")
         run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        import http.server, queue, signal, socket, threading
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         dest = self.tmp / "interrupted"
-        script = run(self.f, "emit", "linux", dest.as_posix(), dst=self.dst, env={"T3TOTS_RAW_BASE": ROOT.as_uri() + "/"}).stdout
-        for signal, status in (("TERM", 143), ("INT", 130)):
-            interrupt = 'curl() { if [ "$2" = "${B}tools/t3ctl" ]; then kill -%s "$$"; fi; command curl "$@"; }' % signal
-            r = subprocess.run([SH, "-c", script.replace("set -eu", "set -eu\n" + interrupt)], capture_output=True, text=True, timeout=25)
-            self.assertEqual(r.returncode, status, r.stdout + r.stderr)
-            self.assertEqual(list(dest.iterdir()), [])
+        dest.mkdir()
+        (dest / "t3ctl").write_bytes(b"old")
+        ready = self.tmp / "downloading"
+        class Stall(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                batch.wait()
+                self.connection.settimeout(8)
+                try: closed.put(self.connection.recv(1) == b"")
+                except socket.timeout: closed.put(False)
+                except ConnectionResetError: closed.put(True)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stall)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            env = {"T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_port}/"}
+            script = run(self.f, "emit", "linux", dest.as_posix(), dst=self.dst, env=env).stdout
+            for sig, status in (("TERM", 143), ("INT", 130)):
+                batch = threading.Barrier(4, action=ready.touch, timeout=6)
+                closed = queue.Queue()
+                interrupt = f'n=0; while [ ! -f "$D/../downloading" ]; do n=$((n+1)); [ "$n" -lt 100 ] || exit 1; sleep 0.05; done; kill -{sig} "$$"'
+                cmd = script.replace("finish_batch() {", "finish_batch() {\n" + interrupt)
+                r = subprocess.run([SH, "-c", cmd], capture_output=True, text=True, timeout=20)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                for _ in range(4): self.assertTrue(closed.get(timeout=3), "download still waiting after interrupt")
+                self.assertEqual(list(dest.iterdir()), [dest / "t3ctl"])
+                self.assertEqual((dest / "t3ctl").read_bytes(), b"old")
+                ready.unlink()
+        finally: srv.shutdown(); srv.server_close()
 
     def test_emitted_installers_overlap_and_verify_before_replacing_files(self):
         import http.server, threading
