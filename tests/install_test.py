@@ -98,6 +98,93 @@ class Fetcher(unittest.TestCase):
         h = run(self.f, "hashes", "windows", dst=self.dst).stdout
         self.assertIn("  t3ctl.cmd\n", h); self.assertNotIn("tools/", h); self.assertNotIn("t3ui", h)
 
+    def test_bad_manifest_dest_installs_nothing(self):
+        src = self.tmp / "bad"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
+        m = json.loads((src / "manifest.json").read_text())
+        m["files"][0]["dest"] = "../../escape.txt"
+        (src / "manifest.json").write_text(json.dumps(m))
+        r = run(self.f, "box", "--from", str(src), dst=self.dst)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+        self.assertFalse(self.dst.exists()); self.assertFalse((self.tmp / "escape.txt").exists())
+
+    def test_diff_fetches_only_the_one_skill(self):
+        import http.server, threading
+        src = self.tmp / "rel-http"; shutil.copytree(ROOT / "skills", src / "skills"); shutil.copy(ROOT / "manifest.json", src)
+        live = self.tmp / "live-diff"; (live / "t3-status").mkdir(parents=True)
+        (live / "t3-status" / "SKILL.md").write_text("---\nname: t3-status\ndescription: x\n---\nMy edited copy.\n")
+        hits = []
+        class Server(http.server.ThreadingHTTPServer): request_queue_size = 16
+        class H(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path == "/manifest.json" and hits.count(self.path) == 2:
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(json.dumps({**MANIFEST, "version": "v1.0.0"}).encode())
+                    return
+                return super().do_GET()
+        srv = Server(("127.0.0.1", 0), lambda *a, **k: H(*a, directory=str(src), **k))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(self.tmp / "sync-diff"),
+                   "T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_address[1]}/"}
+            r = run(self.f, "skills", MANIFEST["version"], "--diff", "t3-status", dst=self.dst, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("My edited copy.", r.stdout)
+            self.assertEqual([h for h in hits if h.endswith("/SKILL.md")], ["/skills/t3-status/SKILL.md"])
+            self.assertEqual(hits.count("/manifest.json"), 1)
+            hits.clear()
+            shutil.copytree(src / "skills" / "t3-watch", live / "t3-watch")
+            r = run(self.f, "skills", MANIFEST["version"], "--base", "v1.0.0", dst=self.dst, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("skill both: t3-status", r.stdout)
+            self.assertEqual(hits.count("/manifest.json"), 2)
+            base_hits = hits[hits.index("/manifest.json", 1) + 1:]
+            self.assertEqual(base_hits, ["/skills/t3-status/SKILL.md"])
+        finally: srv.shutdown(); srv.server_close()
+
+    def test_bad_manifest_skill_path_is_rejected(self):
+        src = self.tmp / "bad-skill"; src.mkdir(); live = self.tmp / "live-skills"; live.mkdir()
+        (src / "manifest.json").write_text(json.dumps({"version": "v1.5.2", "files": [{"kind": "skill", "path": "../../etc/passwd", "dest": "t3-status/SKILL.md", "sha256": "0" * 64}]}))
+        r = run(self.f, "skills", "v1.5.2", "--from", str(src), dst=self.dst, env={"T3TOTS_LIVE_SKILLS": str(live)})
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+
+    def test_bad_manifest_duplicate_dest_installs_nothing(self):
+        src = self.tmp / "dup"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
+        m = json.loads((src / "manifest.json").read_text())
+        m["files"][0]["dest"] = m["files"][1]["dest"]
+        (src / "manifest.json").write_text(json.dumps(m))
+        r = run(self.f, "box", "--from", str(src), dst=self.dst)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr); self.assertIn("duplicate dest", r.stdout + r.stderr)
+        self.assertFalse(self.dst.exists())
+
+    def test_bad_manifest_skill_dest_shape_is_rejected_loudly(self):
+        src = self.tmp / "bad-shape"; src.mkdir(); live = self.tmp / "live-shape"; live.mkdir()
+        (src / "manifest.json").write_text(json.dumps({"version": "v1.5.2", "files": [{"kind": "skill", "path": "skills/t3-x/extra.md", "dest": "t3-x/extra.md", "sha256": "0" * 64}]}))
+        r = run(self.f, "skills", "v1.5.2", "--from", str(src), dst=self.dst, env={"T3TOTS_LIVE_SKILLS": str(live)})
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+
+    def test_skills_tag_traversal_is_refused_and_touches_nothing(self):
+        live = self.tmp / "live-tag"; live.mkdir(); sync = self.tmp / "sync"
+        victim = self.tmp / "victim"; victim.mkdir(); (victim / "keep.txt").write_text("keep me")
+        src = self.tmp / "src-tag"; src.mkdir()
+        env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(sync)}
+        r = run(self.f, "skills", "../victim", "--write", "--from", str(src), dst=self.dst, env=env)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("BAD_TAG", r.stdout + r.stderr)
+        self.assertEqual((victim / "keep.txt").read_text(), "keep me"); self.assertFalse(sync.exists())
+
+    def test_invalid_update_and_base_tags_stop_before_manifest_access(self):
+        live = self.tmp / "live"
+        live.mkdir()
+        env = {"T3TOTS_LIVE_SKILLS": str(live), "T3TOTS_SKILL_SYNC": str(self.tmp / "sync")}
+        for args in [("update", "bad tag"), ("skills", MANIFEST["version"], "--base", "bad tag", "--write")]:
+            with self.subTest(args=args):
+                r = run(self.f, *args, "--from", str(self.tmp / "missing"), dst=self.dst, env=env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("BAD_TAG", r.stderr)
+                self.assertFalse(self.dst.exists())
+                self.assertFalse((self.tmp / "sync").exists())
+
     def test_bad_hash_installs_nothing(self):
         src = self.tmp / "src"; shutil.copytree(ROOT / "tools", src / "tools"); shutil.copy(ROOT / "manifest.json", src)
         (src / "tools" / "t3q.py").write_text("tampered\n")
@@ -132,6 +219,107 @@ class Fetcher(unittest.TestCase):
         self.assertTrue(os.access(mac / "t3ui", os.X_OK))
         self.assertEqual((mac / "manifest.json").read_bytes(), (ROOT / "manifest.json").read_bytes())
         self.assertEqual((mac / "VERSION").read_text().strip(), MANIFEST["version"])
+
+    def test_interrupted_shell_install_removes_staging_and_stops(self):
+        if not SH or not shutil.which("curl"): self.skipTest("requires sh and curl")
+        run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        import http.server, queue, signal, socket, threading
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        dest = self.tmp / "interrupted"
+        dest.mkdir()
+        (dest / "t3ctl").write_bytes(b"old")
+        ready = self.tmp / "downloading"
+        class Stall(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                batch.wait()
+                self.connection.settimeout(8)
+                try: closed.put(self.connection.recv(1) == b"")
+                except socket.timeout: closed.put(False)
+                except ConnectionResetError: closed.put(True)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stall)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            env = {"T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_port}/"}
+            script = run(self.f, "emit", "linux", dest.as_posix(), dst=self.dst, env=env).stdout
+            for sig, status in (("TERM", 143), ("INT", 130)):
+                batch = threading.Barrier(4, action=ready.touch, timeout=6)
+                closed = queue.Queue()
+                interrupt = f'n=0; while [ ! -f "$D/../downloading" ]; do n=$((n+1)); [ "$n" -lt 100 ] || exit 1; sleep 0.05; done; kill -{sig} "$$"'
+                cmd = script.replace("finish_batch() {", "finish_batch() {\n" + interrupt)
+                r = subprocess.run([SH, "-c", cmd], capture_output=True, text=True, timeout=20)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                for _ in range(4): self.assertTrue(closed.get(timeout=3), "download still waiting after interrupt")
+                self.assertEqual(list(dest.iterdir()), [dest / "t3ctl"])
+                self.assertEqual((dest / "t3ctl").read_bytes(), b"old")
+                ready.unlink()
+        finally: srv.shutdown(); srv.server_close()
+
+    def test_emitted_installers_overlap_and_verify_before_replacing_files(self):
+        import http.server, threading
+        commands = []
+        if os.name == "nt":
+            commands.append(("windows", ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]))
+        if SH and shutil.which("curl"): commands.append(("linux", [SH, "-c"]))
+        self.assertTrue(commands)
+        run(self.f, "box", "--from", str(ROOT), dst=self.dst)
+        lock, overlap = threading.Lock(), threading.Event()
+        active = peak = 0
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                    if active >= 4: overlap.set()
+                try:
+                    overlap.wait(2)
+                    if corrupt == "missing" and self.path == "/tools/t3ctl":
+                        self.send_error(404)
+                    elif corrupt and self.path == "/tools/t3ctl":
+                        self.send_response(200); self.end_headers(); self.wfile.write(b"changed")
+                    else: super().do_GET()
+                finally:
+                    with lock: active -= 1
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: Handler(*a, directory=str(ROOT), **k))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for platform, cmd in commands:
+                dest = self.tmp / (platform + " install")
+                dest.mkdir()
+                (dest / "t3ctl").write_bytes(b"old")
+                env = {"T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_port}/"}
+                target = dest.name if platform == "windows" else dest.as_posix()
+                script = run(self.f, "emit", platform, target, dst=self.dst, env=env).stdout
+                if platform == "windows":
+                    script = f"""Set-Location -LiteralPath $env:T3_TEST_DIR
+$probe=[Net.ServicePointManager]::FindServicePoint([Uri]'{env['T3TOTS_RAW_BASE']}')
+$probe.ConnectionLimit=2
+try {{
+{script}
+}} finally {{ Write-Output ('limit=' + $probe.ConnectionLimit) }}"""
+                for corrupt in ("changed", "missing", None):
+                    active = peak = 0
+                    overlap.clear()
+                    child_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+                    child_env["T3_TEST_DIR"] = str(self.tmp)
+                    r = subprocess.run([*cmd, script], capture_output=True, text=True, timeout=40, env=child_env, cwd=self.dst)
+                    self.assertEqual(peak, 4, (platform, peak, r.stderr))
+                    if platform == "windows": self.assertIn("limit=2", r.stdout)
+                    self.assertFalse(list(dest.glob(".t3tots-staging*")))
+                    if corrupt:
+                        self.assertNotEqual(r.returncode, 0)
+                        if corrupt == "changed": self.assertIn("HASH_MISMATCH", r.stdout + r.stderr)
+                        self.assertEqual(list(dest.iterdir()), [dest / "t3ctl"])
+                        self.assertEqual((dest / "t3ctl").read_bytes(), b"old")
+                    else:
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertEqual((dest / "VERSION").read_text().strip(), MANIFEST["version"])
+                        for f in TOOLS:
+                            if platform in f["targets"]:
+                                self.assertEqual(sha((dest / f["dest"]).read_bytes()), f["sha256"])
+        finally: srv.shutdown(); srv.server_close()
 
     def test_linux_install_chmods_only_what_it_installs(self):
         if not shutil.which("curl"):
@@ -191,6 +379,12 @@ class SyncSkills(unittest.TestCase):
     def test_name_must_match_folder(self):
         self.skill("t3-a", "ok\n"); (self.live / "t3-b").mkdir(); shutil.copy(self.live / "t3-a" / "SKILL.md", self.live / "t3-b")
         r = self.sync(); self.assertEqual(r.returncode, 1); self.assertIn("frontmatter name must be t3-b", r.stdout)
+
+    def test_repo_skills_pass_the_frontmatter_gate(self):
+        env = {k: v for k, v in os.environ.items() if k != "T3TOTS_PRIVATE_WORDS"}
+        env.update(HOME=str(self.tmp), T3TOTS_NO_PRIVATE_WORDS="1")
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "sync-skills"), "--from", str(ROOT / "skills"), "--dry-run"], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_dry_run_and_prune(self):
         self.skill("t3-a", "a\n"); self.skill("t3-b", "b\n"); self.sync()
@@ -254,6 +448,30 @@ class ScanPrivate(unittest.TestCase):
         f = self.tmp / "ok.md"; f.write_text("nothing private\n")
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), *args, str(f)], capture_output=True, text=True, env=env)
 
+    def test_folder_scan_prunes_git_and_pycache(self):
+        from unittest.mock import patch
+        gitobj = self.tmp / ".git" / "objects" / "ab"; gitobj.mkdir(parents=True)
+        (gitobj / "blob").write_text("ghp_" + "a" * 30 + "\n")
+        cache = self.tmp / "__pycache__"; cache.mkdir()
+        (cache / "x.pyc").write_text("ghp_" + "b" * 30 + "\n")
+        clean = self.tmp / "clean.txt"
+        clean.write_text("nothing to see here\n")
+        with patch("os.scandir", wraps=os.scandir) as scanned:
+            self.assertEqual(list(self.m.files([str(self.tmp)])), [clean])
+        visited = {pathlib.Path(call.args[0]) for call in scanned.call_args_list}
+        self.assertNotIn(self.tmp / ".git", visited)
+        self.assertNotIn(cache, visited)
+
+    def test_redact_hits_never_prints_the_secret(self):
+        f = self.tmp / "leak.txt"; f.write_text("key ghp_" + "a" * 30 + " end\n")
+        env = {k: v for k, v in os.environ.items() if k not in ("T3TOTS_PRIVATE_WORDS", "T3TOTS_NO_PRIVATE_WORDS")}
+        env.update(HOME=str(self.tmp), T3TOTS_NO_PRIVATE_WORDS="1")
+        plain = subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), str(f)], capture_output=True, text=True, env=env)
+        self.assertIn("ghp_" + "a" * 30, plain.stdout)
+        red = subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-private.py"), "--redact-hits", str(f)], capture_output=True, text=True, env=env)
+        self.assertEqual(red.returncode, 1)
+        self.assertNotIn("ghp_", red.stdout); self.assertIn("[redacted]", red.stdout); self.assertIn("secret key", red.stdout)
+
     def test_no_private_words_fails_when_required_unless_opted_out(self):
         r = self.run_scan("--require-words"); self.assertEqual(r.returncode, 1); self.assertIn("NO_PRIVATE_WORDS", r.stdout); self.assertIn("warning:", r.stdout)
         r = self.run_scan("--require-words", optout=True); self.assertEqual(r.returncode, 0, r.stdout); self.assertIn("on purpose", r.stdout)
@@ -261,9 +479,13 @@ class ScanPrivate(unittest.TestCase):
         r = self.run_scan(); self.assertEqual(r.returncode, 0); self.assertIn("warning:", r.stdout)  # plain scans only warn
 
     def test_tools_redact_with_the_same_secret_patterns(self):
+        m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / "tools/thread-match.js").read_text(encoding="utf-8"))
+        self.assertTrue(m, "tools/thread-match.js"); self.assertEqual(m.group(1), self.m.SECRET_KEYS, "tools/thread-match.js")
         for f in ("tools/t3listen", "tools/export.js", "tools/survey.js"):
-            m = re.search(r"const SECRET_KEYS = String\.raw`([^`]*)`;", (ROOT / f).read_text())
-            self.assertTrue(m, f); self.assertEqual(m.group(1), self.m.SECRET_KEYS, f)
+            src = (ROOT / f).read_text(encoding="utf-8")
+            self.assertNotIn("const SECRET_KEYS", src, f)
+            self.assertNotRegex(src, r"const RED ?= ?new RegExp", f)
+            self.assertIn('require("./thread-match")', src, f)
         m = re.search(r'^SECRET_KEYS = r"(.*)"$', (ROOT / "tools/t3q.py").read_text(encoding="utf-8"), re.M)
         self.assertTrue(m, "tools/t3q.py"); self.assertEqual(m.group(1), self.m.SECRET_KEYS, "tools/t3q.py")
 
@@ -272,15 +494,34 @@ class ScanPrivate(unittest.TestCase):
         exec(src[src.index("SECRET_KEYS = r"):src.index("def env_int")], ns)
         out = ns["flat"]("key sk-ant-api03-" + "abcdefghijklmnopqrstuvwxyz012345" + " then ghp_" + "abcdefghijklmnopqrstuvwxyz0123" + " then Bearer " + "abcdefghijklmnop1234" + " done", 400)
         self.assertEqual(out, "key [redacted] then [redacted] then [redacted] done")
+        for prefix, size, suffix in json.loads((ROOT / "tests/privacy-values.json").read_text()):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(ns["flat"](prefix + "Z" * size + suffix, 100), "[redacted]")
+        block = "private_key=-----BEGIN RSA PRIVATE " + "KEY-----\nZED_BODY\n-----END RSA PRIVATE KEY-----"
+        self.assertNotIn("ZED_BODY", ns["flat"](block, 200))
+        preview = ns["message_preview"]("start api_key=" + "Z" * 1600 + " end")
+        self.assertEqual(preview, "start [redacted] end")
+        self.assertEqual(ns["flat"]("(tokens: 4096)", 400), "(tokens: 4096)")
+        usage = '{"usage":{"input_tokens":1234,"output_tokens":5678},"done":true}'
+        self.assertEqual(ns["flat"](usage, 400), usage)
         self.assertEqual(ns["flat"]("nothing secret here, just words", 400), "nothing secret here, just words")
         import io, contextlib
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):  # titles, git remotes and commit subjects are printed without flat()
             ns["print"]("THREAD Use ghp_" + "abcdefghijklmnopqrstuvwxyz0123" + " for CI | remote https://deploy:" + "s3cretpass" + "@github.com/a/b.git | head 1a2b3c fix basic auth | Authorization: Basic " + "dXNlcjpwYXNzd29yZDEyMw==")
-        self.assertEqual(buf.getvalue(), "THREAD Use [redacted] for CI | remote https://[redacted]@github.com/a/b.git | head 1a2b3c fix basic auth | Authorization: Basic [redacted]\n")
+        self.assertEqual(buf.getvalue(), "THREAD Use [redacted] for CI | remote https://[redacted]@github.com/a/b.git | head 1a2b3c fix basic auth | [redacted]\n")
+        for secret in ("password: hunter2secret", 'api_key = "supersecretvalue123"', "token: abcdefghij1234567890",
+                       "Bearer abcdefghijklmnopqrstuv", 'myApiKey = "supersecretvalue123"', "secretAccessKey: myOpaqueSecret123",
+                       "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRET\n-----END OPENSSH PRIVATE KEY-----",
+                       "api_key=" + "A" * 300, 'api_key="' + "B" * 600 + '"'):
+            out = ns["flat"](secret, 500)
+            self.assertNotIn("hunter2secret", out); self.assertNotIn("supersecretvalue123", out)
+            self.assertNotIn("abcdefghij1234567890", out); self.assertNotIn("abcdefghijklmnopqrstuv", out)
+            self.assertNotIn("BODYSECRET", out); self.assertNotIn("A" * 50, out); self.assertNotIn("B" * 50, out)
+            self.assertNotIn("myOpaqueSecret123", out)
         for plain in ("Add basic IPv4-and-IPv6-support", "http://localhost:3000?user=a@b.com"):
             self.assertEqual(ns["RED"].sub("[redacted]", plain), plain)
-        for plain in ("Fix task-scheduler-retry-backoff-logic", "C:\\worktrees\\risk-assessment-for-payments-v2", "desk-booking-system-redesign", "Bearer authentication-middleware", "thread:project:20b7dd6b-aecd-42a3-a4dc-85fbcdee5f59"):
+        for plain in ("Fix task-scheduler-retry-backoff-logic", "C:\\worktrees\\risk-assessment-for-payments-v2", "desk-booking-system-redesign", "thread:project:20b7dd6b-aecd-42a3-a4dc-85fbcdee5f59", "max_tokens: 4096.", "tokens: 1234 used"):
             self.assertEqual(ns["flat"](plain, 400), plain, plain)
 
     def test_secret_patterns_catch_base64_webhook_secrets_and_underscored_stripe_keys(self):
@@ -326,12 +567,36 @@ class SmallTools(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("manifest ok", r.stdout)
         copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-"))
         for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d)
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("VERSION", "manifest.json"):
             shutil.copy(ROOT / f, copy)
         (copy / "tools" / "loose.py").write_text("print('not in TOOLS')\n")
         r = check(copy)
         self.assertEqual(r.returncode, 1); self.assertIn("UNLISTED_TOOL", r.stdout + r.stderr); self.assertIn("tools/loose.py", r.stdout + r.stderr)
+        shutil.rmtree(copy, ignore_errors=True)
+
+    def test_make_manifest_rejects_an_unsafe_dest(self):
+        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-bad-"))
+        for d in ("scripts", "tools", "skills"):
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
+        for f in ("VERSION", "manifest.json"):
+            shutil.copy(ROOT / f, copy)
+        p = copy / "scripts/make-manifest.py"
+        p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "../t3q.py"'))
+        r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
+        shutil.rmtree(copy, ignore_errors=True)
+
+    def test_make_manifest_rejects_a_duplicate_dest(self):
+        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-dup-"))
+        for d in ("scripts", "tools", "skills"):
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
+        for f in ("VERSION", "manifest.json"):
+            shutil.copy(ROOT / f, copy)
+        p = copy / "scripts/make-manifest.py"
+        p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "thread-match.js"'))
+        r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr); self.assertIn("duplicate dest", r.stdout + r.stderr)
         shutil.rmtree(copy, ignore_errors=True)
 
 
@@ -422,9 +687,31 @@ class SkillSync(unittest.TestCase):
         first = lines[i][len("description:"):].strip()
         return " ".join(([] if first in (">-", ">", "|", "|-") else [first.strip("'\"")]) + [l.strip() for l in lines[i + 1:] if l.startswith(" ")])
 
+    def run_fetcher(self, *args, data=b""):
+        import io
+        from unittest.mock import patch
+        if not hasattr(self, "program"):
+            self.program = compile(self.f.read_bytes(), str(self.f), "exec")
+        env = {"T3TOTS_LIVE_SKILLS": str(self.live), "T3TOTS_SKILL_SYNC": str(self.sync), "T3TOTS_DST": str(self.tmp / "box")}
+        argv = [str(self.f), *args]
+        stdin = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
+        stderr = io.StringIO()
+        code = 0
+        with patch.dict(os.environ, env), patch.multiple(sys, argv=argv, stdin=stdin, stdout=stdout, stderr=stderr):
+            try:
+                exec(self.program, {"__name__": "__main__", "__file__": str(self.f)})
+            except SystemExit as e:
+                if isinstance(e.code, int): code = e.code
+                elif e.code is not None:
+                    code = 1
+                    print(e.code, file=stderr)
+        return subprocess.CompletedProcess(argv, code, stdout.buffer.getvalue().decode("utf-8").replace("\r\n", "\n"), stderr.getvalue())
+
     def sign(self, sid, body, *how):  # what a template build does: seal a short copy with the real command
-        r = subprocess.run([sys.executable, str(self.f), "sign", sid, *(how or ("--description", self.desc(sid)))], input=body.encode("utf-8"), capture_output=True)
-        self.assertEqual(r.returncode, 0, r.stderr.decode()); return r.stdout.decode("utf-8").replace("\r\n", "\n")
+        r = self.run_fetcher("sign", sid, *(how or ("--description", self.desc(sid))), data=body.encode("utf-8"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
 
     def header(self, sid, body, desc=None):
         return f"---\nname: {sid}\ndescription: {desc or self.desc(sid)}\n---\n{body}"
@@ -438,8 +725,7 @@ class SkillSync(unittest.TestCase):
         (self.live / n / "SKILL.md").write_bytes(t.encode("utf-8"))
 
     def fetch(self, *a):
-        env = {"T3TOTS_LIVE_SKILLS": str(self.live), "T3TOTS_SKILL_SYNC": str(self.sync)}
-        return run(self.f, *a, dst=self.tmp / "box", env=env)
+        return self.run_fetcher(*a)
 
     def skills(self, *a, tag=None, src=None):
         return self.fetch("skills", tag or self.ver, "--from", str(src or ROOT), "--base", self.OLD, "--base-from", str(self.rels), *a)
@@ -778,6 +1064,27 @@ class SkillSync(unittest.TestCase):
         lines = self.now["t3-templates"].split("\n"); i = max(k for k, l in enumerate(lines) if l.startswith("- "))
         lines[i] = "  " + lines[i]; self.put("t3-templates", "\n".join(lines))
         self.assertRegex(self.skills().stdout, r"skill both: t3-templates", "it is not taken for an untouched copy")
+
+    def test_fetcher_missing_args_print_usage_and_parallel_http_install_works(self):
+        for bad in (["--from"], ["update"], ["emit", "macos"], ["hashes"], ["recheck"], ["rebase", "t3-status"], ["keep", "t3-status"], ["sign"]):
+            r = run(self.f, *bad, dst=self.tmp / "dst")
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("USAGE:", r.stdout + r.stderr, bad)
+            self.assertNotIn("Traceback", r.stdout + r.stderr, bad)
+        import http.server, threading
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k): super().__init__(*a, directory=str(ROOT), **k)
+            def log_message(self, *a): pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+        try:
+            dst = self.tmp / "http-dst"
+            env = {**os.environ, "T3TOTS_DST": str(dst), "T3TOTS_RAW_BASE": f"http://127.0.0.1:{srv.server_address[1]}/"}
+            r = subprocess.run([sys.executable, str(self.f), "box"], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"OK {self.ver}: {len(TOOLS)} files verified", r.stdout)
+        finally:
+            srv.shutdown(); srv.server_close()
 
 
 if __name__ == "__main__":

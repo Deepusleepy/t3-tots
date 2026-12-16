@@ -14,9 +14,9 @@ Tools folder: `~/t3-tots` (Windows `%USERPROFILE%\t3-tots`) unless the user pick
 
 | Target | Installed files |
 |---|---|
-| macOS | `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `t3ui`, `ui-dump.applescript`, `ui-menuitem.applescript`, `ui-model.applescript`, `ui-press.applescript`, `ui-type.applescript` |
-| Linux | `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py` |
-| Windows | `t3q.py`, `t3ctl`, `t3ctl.cmd`, `t3listen`, `t3listen.cmd`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py` |
+| macOS | `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py`, `t3ui`, `ui-dump.applescript`, `ui-menuitem.applescript`, `ui-model.applescript`, `ui-press.applescript`, `ui-type.applescript` |
+| Linux | `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py` |
+| Windows | `t3q.py`, `t3ctl`, `t3ctl.cmd`, `t3listen`, `t3listen.cmd`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py` |
 
 Then run `chmod +x t3ctl t3listen` on macOS and Linux (on macOS also `chmod +x t3ui`), and put the release's `manifest.json` and the tag (in `VERSION`) in the tools folder. Never touch the `token`, `listen.json` or other data files already there.
 
@@ -44,4 +44,4 @@ An OpenBot agent runs on the OpenBot host. Install there.
 OpenBot has no cloud agent, so t3-handoff stays a Grok Bot step. `t3listen` cannot feed an OpenBot webhook routine; phone answers in OpenBot are a scheduled poll, see skills/t3-phone-answers/SKILL.md, "OpenBot phone routine".
 
 ## Updating
-Check the latest release (`gh release view -R Deepusleepy/t3-tots`). If its tag is newer than the installed `VERSION`, show the user the release notes and which files changed (compare the two `manifest.json` files), and update only after their yes: tools as above, then `t3ctl skills install` again. If `t3listen` runs on that computer (`node t3listen status`), run `node t3listen install` again so it restarts on the new version. Add `--approvals` only if `node t3listen status` said "installed with --approvals" before the update; `listen.json` is kept. The listener also sends approvals when `listen.json` has `"approvals": true`, and reinstalling doesn't change that.
+Check the latest release with `gh release view -R Deepusleepy/t3-tots`. Follow "Checking a computer" in t3-install-tools on every accessible T3 computer even when VERSION already matches. From the verified release root run `node tools/t3ctl computer check --tools "<tools folder>"`. Show the release notes, differences, local edits and offline computers. Only after approval run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then check again. Keep edits and report exceptions. Record running listener settings before changing tools, reinstall any running listener with its previous `--approvals` and `--allow-remote` settings and confirm it restarted. Keep unfinished computers pending for the next check.

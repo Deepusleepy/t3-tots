@@ -1,5 +1,7 @@
 // Unit tests for t3listen's pure helpers. Run: node --test tests/*.test.js
-const test = require("node:test");
+const { describe, test: rawTest } = require("node:test");
+const suite = [];
+const test = (...a) => suite.push(a);
 const assert = require("node:assert/strict");
 const path = require("path");
 const l = require(path.join(__dirname, "..", "tools", "t3listen"));
@@ -30,6 +32,7 @@ test("cleanEvent: questions, option labels, approval prompt, titles and answers 
     options: [{ label: "ghp_" + "a".repeat(30), description: `in ${home}/proj`, value: "whsec_" + "b".repeat(24) }] }], answers: { q1: ["sk-ant-" + "c".repeat(24)] },
     approval: { requestKind: "command", prompt: `cat ${home}/.ssh/id && echo glpat-${"d".repeat(20)}`, options: [{ decision: "accept", label: "xo" + "xb-1234567890-abc" }] } };
   l.cleanEvent(e); const s = JSON.stringify(e);
+  assert.equal(l.cleanEvent({ value: "sample-value" }, "password"), "[redacted]");
   for (const bad of [home + "/", "sk_live_", "ghp_", "whsec_", "sk-ant-", "glpat-", "xoxb-", "abcdefghijkl"]) assert.ok(!s.includes(bad), `${bad} leaked: ${s}`);
   assert.equal(e.threadId, "t-1"); assert.equal(e.requestId, "r-1"); assert.equal(e.questions[0].id, "q1");
   assert.match(e.approval.prompt, /~\/\.ssh\/id/);
@@ -76,7 +79,7 @@ test("restart catch-up: any thread in the window (busy too), not only END[t.stat
   const end = src.indexOf("afterSnapshotListen(", start);
   const block = src.slice(start, end);
   assert.ok(block.includes("catchUpThreads("), block);
-  assert.ok(block.includes("reportEnd(ep, t, null, { since, failedSince })"), block);
+  assert.match(block, /reportEnd\(ep, [^,]+, null, \{ since, failedSince/, block);
   assert.ok(!block.includes("END[t.status]"), block);
   assert.ok(!block.includes("!isBusy(t)"), block); // failed ends must still report when the thread is busy
   assert.ok(!/\b36e5\b/.test(block) && !block.includes("3600000"), block); // no hour cap; buildEnd skips completedAt < since
@@ -97,11 +100,12 @@ test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   assert.ok(l.endedAt({}, now) > 1e12); // a real "now", not epoch / year-2000 Date.parse(0)
 });
 
-test("tickLastAlive: freeze lastAlive while the socket is down", () => {
-  const last = Date.parse("2026-10-25T10:00:00Z"), now = Date.parse("2026-10-25T12:00:00Z");
-  assert.equal(l.tickLastAlive(true, last, now), now);
-  assert.equal(l.tickLastAlive(false, last, now), last);
-  assert.equal(l.tickLastAlive(false, undefined, now), undefined);
+test("tickLastAlive: follows the last message from T3; frozen while the socket is down or silent", () => {
+  const last = Date.parse("2026-10-25T10:00:00Z"), heard = Date.parse("2026-10-25T12:00:00Z");
+  assert.equal(l.tickLastAlive(true, last, heard), heard);
+  assert.equal(l.tickLastAlive(false, last, heard), last);
+  assert.equal(l.tickLastAlive(false, undefined, heard), undefined);
+  assert.equal(l.tickLastAlive(true, heard, last), heard, "an open socket T3 stopped answering on doesn't move it");
 });
 
 test("afterSnapshotListen: a close wins over an in-flight snapshot completion", async () => {
@@ -379,17 +383,29 @@ test("redaction: quoted passwords with spaces and Bearer/Basic credentials are h
     assert.match(out, /\[redacted\]/, s);
     assert.doesNotMatch(out, /horse|efghijkl|two words|hunter2|abcDEF1234567890xyz|abcdefghijkl|dXNlcjpwYXNz|QRST|supersecret|def ghi/, s);
   }
-  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "a token: short", "Authorization: required for this endpoint", "the Authorization header is missing",
-    "topsecret: value12345", "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["we use basic authentication here", "Bearer tokens are fine to mention", "the Authorization header is missing",
+    "basic 0123456789abcdef is the sample", "the bearer 123456789012345 is late"]) assert.equal(l.clean(s), s);
+  for (const s of ["a token: short", "Authorization: required for this endpoint", "topsecret: value12345"]) assert.match(l.clean(s), /\[redacted\]/, s);
 });
-test("redaction: export.js, survey.js and t3listen use the same pattern", () => {
+test("redaction: PEM bodies, camelCase keys and over-cap secrets never survive clean()", () => {
+  const pem = "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nBODYSECRETLINE\n-----END OPENSSH PRIVATE KEY-----";
+  assert.equal(l.clean(pem), "[redacted]");
+  assert.equal(l.clean('myApiKey = "supersecretvalue123"'), "[redacted]");
+  assert.equal(l.clean("accessToken: ysecret12345"), "[redacted]");
+  assert.equal(l.clean("api_key=" + "A".repeat(300)), "[redacted]");
+  assert.equal(l.clean('api_key="' + "B".repeat(600) + '"'), "[redacted]");
+  assert.equal(l.clean("Bearer " + "B".repeat(600)), "[redacted]");
+});
+test("redaction: export.js, survey.js and t3listen share thread-match's redactor (no local copies)", () => {
   const fs = require("fs");
-  const red = (f) => fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8").match(/const RED ?= ?new RegExp\((.*)\);/)[1];
-  assert.equal(red("export.js"), red("t3listen"));
-  assert.equal(red("survey.js"), red("t3listen"));
+  for (const f of ["export.js", "survey.js", "t3listen"]) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8");
+    assert.ok(!/const SECRET_KEYS|const RED ?= ?new RegExp/.test(src), `${f} must not define its own redactor`);
+    assert.match(src, /require\("\.\/thread-match"\)/, `${f} must import from thread-match.js`);
+  }
 });
 
-test("preview-finish: a thread only in T3's archived list is found by its title", async () => {
+test("preview-finish: a null frame before an archived thread reply does not hide the result", async () => {
   const fs = require("fs"), os = require("os"), http = require("http"), crypto = require("crypto"), { execFile } = require("child_process");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-archived-"));
   fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
@@ -413,7 +429,7 @@ test("preview-finish: a thread only in T3's archived list is found by its title"
       const mask = d.subarray(off, off + 4), m = JSON.parse(Buffer.from(d.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]).toString("utf8"));
       asked.push(m.tag);
       const value = m.tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 1, snapshotSequence: 1, projects: [], threads: [archived] } : {};
-      const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value } }));
+      const out = Buffer.from(JSON.stringify([null, { _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value } }]));
       sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
     });
     sock.on("error", () => {});
@@ -484,8 +500,8 @@ const EXAMPLE_FILTERS = {
   "\\bWAITING\\b[^\\n]*\\b([Ww]atch|[Ww]akes?\\b|[Ww]ake-?up|[Mm]onitor|[Pp]oll)"
  ] }
 };
-test("filters: the README example is the one these tests check", () => {
-  const md = require("fs").readFileSync(path.join(__dirname, "..", "README.md"), "utf8"), sec = md.slice(md.indexOf("### Filters"));
+test("filters: the listener doc example is the one these tests check", () => {
+  const md = require("fs").readFileSync(path.join(__dirname, "..", "docs", "listener.md"), "utf8"), sec = md.slice(md.indexOf("## Filters"));
   assert.deepEqual(JSON.parse(`{${sec.match(/```json\n([\s\S]*?)```/)[1]}}`).filters, EXAMPLE_FILTERS);
 });
 test("filters: none set means every event is sent as before", () => {
@@ -527,7 +543,7 @@ test("filters: the README example stays fast on a 64 KB reply full of dashes, ma
 });
 test("docs: resolved false says the phone's question card stays open and t3ctl answer says NOT_PENDING", () => {
   const read = (...p) => require("fs").readFileSync(path.join(__dirname, "..", ...p), "utf8");
-  assert.match(read("README.md").match(/^\| `resolved` \| `false` \|.*$/m)[0], /card stays[\s\S]*NOT_PENDING/);
+  assert.match(read("docs", "listener.md").match(/^\| `resolved` \| `false` \|.*$/m)[0], /card stays[\s\S]*NOT_PENDING/);
   assert.match(read("skills", "t3-phone-answers", "SKILL.md"), /With `resolved` off,[^\n]*card can outlive its question[^\n]*NOT_PENDING/);
 });
 test("filters: false turns an event off; bad settings are named", () => {
@@ -670,11 +686,52 @@ test("filters, live: a runaway pattern doesn't stall the listener; the finish is
     f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
     f.update(idle("A", "a1"), { runs: [{ ...run("a1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "a1", text: "a".repeat(60) }] });
     f.update(idle("B", "b1"), { runs: [{ ...run("b1"), status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "b1", text: "All done." }] });
-    await f.waitFor(() => /not sent: thread\.finished "Thread B"/.test(f.out), 8000, "the second finish to be judged");
+    await f.waitFor(() => f.posts.length && /not sent: thread\.finished "Thread B"/.test(f.out), 8000, "A delivered and B filtered");
     assert.deepEqual(f.posts.map((e) => [e.event, e.runId]), [["thread.finished", "a1"]]);
     assert.match(f.out, /thread\.finished "Thread A" a1 is sent: filters\.finished took longer than 1000 ms on this reply/);
   } finally { await f.close(); }
 });
+test("a finish and resolution share one read only when the answer is visible", async () => {
+  const f = await startFake();
+  try {
+    const req = { id: "req-9", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const run = { id: "q1", startedAt: now(), status: "running" };
+    const projection = { runs: [run], turnItems: [], runtimeRequests: [req] };
+    f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
+    const before = f.reads("Q");
+    f.update(idle("Q", "q1"), { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }],
+      runtimeRequests: [{ ...req, status: "resolved", answers: { choice: "Blue" }, resolvedAt: now() }] });
+    await f.waitFor(() => f.posts.length === 3);
+    assert.deepEqual(f.posts.map(e => e.event), ["request.opened", "thread.finished", "request.resolved"]);
+    assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
+    assert.equal(f.reads("Q") - before, 1);
+  } finally { await f.close(); }
+});
+
+test("a finish with a stale question still refreshes its resolution", async () => {
+  const f = await startFake();
+  try {
+    const req = { id: "r", kind: "user_input", status: "pending", createdAt: now(), responseCapability: { type: "resumable" } };
+    const run = { id: "q1", startedAt: now(), status: "running" };
+    const projection = { runs: [run], turnItems: [], runtimeRequests: [req] };
+    f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
+    const before = f.reads("Q");
+    const ended = { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }] };
+    f.setReadDelay(() => {
+      if (f.reads("Q") === before + 2) ended.runtimeRequests = [{ ...req, status: "resolved", answers: { choice: "Blue" } }];
+      return 0;
+    });
+    f.update(idle("Q", "q1"), ended);
+    await f.waitFor(() => f.posts.length === 3);
+    assert.equal(f.posts[2].event, "request.resolved");
+    assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
+  } finally { await f.close(); }
+});
+
 test("filters, live: off by default, every run end and question event is posted as before", async () => {
   const f = await startFake();
   try {
@@ -1069,6 +1126,26 @@ test("webhook boundary suppresses all notification kinds while active, sends awa
   assert.equal(sends, 4);
 });
 
+test("post: oversized webhook errors stop reading and never log a cut-off credential", async () => {
+  let cancelled = false, reads = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (++reads === 9) return controller.close();
+      controller.enqueue(Buffer.from("Too many requests secret" + "x".repeat(32768)));
+    },
+    cancel() { cancelled = true; },
+  });
+  const result = await l.post({ event: "test" }, {
+    state: { sent: {} }, config: { url: "https://example.com" },
+    send: async () => new Response(stream, { status: 400 }),
+  });
+  assert.equal(cancelled, true);
+  assert.ok(reads <= 4);
+  assert.equal(result.retry, true);
+  assert.equal(result.pauseMs, l.RATE_LIMIT_PAUSE_MS);
+  assert.doesNotMatch(result.body, /secret/);
+});
+
 test("failed delivery rechecks presence on retry; suppression survives restart and hides unseen resolution", async () => {
   let active = false, sends = 0;
   const state = { sent: { q: { delivered: false } }, finished: { r: { e: { event: "thread.finished" }, parked: {} } } };
@@ -1136,9 +1213,14 @@ function mockNativePresence(f, value) {
   fs.writeFileSync(file, JSON.stringify(value));
   const preload = `\n(() => {
     Object.defineProperty(process, "platform", { value: "darwin" });
-    const cp = require("child_process"), exec = cp.execFileSync;
+    const cp = require("child_process"), exec = cp.execFileSync, execAsync = cp.execFile;
     cp.execFileSync = (file, ...args) => file === "/usr/bin/osascript"
       ? require("fs").readFileSync(require("path").join(__dirname, "presence-fixture.json"), "utf8") : exec(file, ...args);
+    cp.execFile = (file, args, opts, cb) => {
+      if (typeof opts === "function") { cb = opts; opts = {}; }
+      if (file === "/usr/bin/osascript") { const out = require("fs").readFileSync(require("path").join(__dirname, "presence-fixture.json"), "utf8"); setImmediate(() => cb(null, out, "")); return; }
+      return execAsync(file, args, opts, cb);
+    };
   })();\n`;
   fs.writeFileSync(script, fs.readFileSync(script, "utf8").replace(/^(#![^\n]*\n)/, "$1" + preload));
   return (next) => fs.writeFileSync(file, JSON.stringify(next));
@@ -1169,13 +1251,13 @@ test("presence, live: suppression survives restart, unseen question closes quiet
 });
 
 test("presence, live: failure wave batch is suppressed and never replayed after restart", async () => {
-  const f = await startFake({ suppressWhileActive: true, failureWaveSeconds: 0.1 });
+  const f = await startFake({ suppressWhileActive: true, failureWaveSeconds: 0.5 });
   const setPresence = mockNativePresence(f, { t3: true, idleSeconds: 1 });
   try {
     for (const id of ["A", "B"]) f.setThread(busy(id, id + "1"), { runs: [presenceRun(id + "1")], turnItems: [] });
     f.start(); await f.waitFor(() => /watching /.test(f.out));
     for (const id of ["A", "B"]) f.update({ ...idle(id, id + "1"), status: "failed" }, { runs: [presenceRun(id + "1", "failed", { completedAt: now() })], turnItems: [] });
-    await f.waitFor(() => f.state()?.finished.A1?.suppressed && f.state()?.finished.B1?.suppressed);
+    await f.waitFor(() => f.state()?.finished.A1?.suppressed && f.state()?.finished.B1?.suppressed && /suppressed thread\.failed\.batch/.test(f.out));
     assert.match(f.out, /suppressed thread.failed.batch/);
     assert.equal(f.posts.length, 0);
     await f.stop(); setPresence({ t3: false, idleSeconds: 1 });
@@ -1399,7 +1481,7 @@ test("run-end budget: 10 a minute go out on their own; the next one must be comb
 test("issue 40, live: a burst of finishes sends 10 on their own and the rest as one summary; a failure in the burst is still sent", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_FLUSH_MS: "300" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     const ids = Array.from({ length: 14 }, (_, i) => `T${i}`);
     for (const id of ids) f.update(busyT(id, `${id}r`), { runs: [{ id: `${id}r`, status: "running", startedAt: isoNow() }], turnItems: [] });
     f.update(busyT("F", "f1"), { runs: [{ id: "f1", status: "running", startedAt: isoNow() }], turnItems: [] });
@@ -1472,8 +1554,8 @@ test("catch-up, live: a failure that happens while catch-up is still reading old
     f.start(); await f.waitFor(() => /watching 1 threads/.test(f.out), 8000, "first snapshot");
     await f.stop();
     for (const id of ["A", "B", "C", "D"]) f.setThread(doneT(id, `${id}1`), doneRun(`${id}1`));
-    f.setReadDelay((id) => (id === "L" ? 0 : 700)); await fakeT3.sleep(50);
-    f.start(); await f.waitFor(() => f.count(/connected to T3/) === 2, 8000, "restart"); await fakeT3.sleep(300);
+    f.setReadDelay((id) => (id === "L" ? 0 : 1200)); await fakeT3.sleep(50);
+    f.start(); await f.waitFor(() => f.count(/connected to T3/) === 2, 8000, "restart"); await fakeT3.sleep(150);
     f.update(failedT("L", "l1"), { runs: [failRun("l1")], turnItems: [errItem("l1", "boom")] });
     await f.waitFor(() => f.posts.length === 2, 12000, "failure and summary");
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.failed", undefined], ["thread.missed.summary", 4]]);
@@ -1484,7 +1566,7 @@ test("unreachable webhook, live: the first event finds it down, the next ones do
   try {
     f.setHookStatus(() => 503);
     for (const id of ["A", "B", "C"]) f.setThread(busyT(id, `${id}1`), { runs: [{ id: `${id}1`, status: "running", startedAt: isoNow() }], turnItems: [] });
-    f.start(); await f.waitFor(() => /watching 3 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_DOWN_FIRST_MS: "600", T3LISTEN_DOWN_RETRY_MS: "600" }); await f.waitFor(() => /watching 3 threads/.test(f.out), 8000, "first snapshot");
     for (const id of ["A", "B", "C"]) f.update(failedT(id, `${id}1`), { runs: [failRun(`${id}1`)], turnItems: [errItem(`${id}1`, `boom ${id}`)] });
     await f.waitFor(() => Object.values((f.state() || {}).finished || {}).filter((x) => x.e).length === 3, 8000, "three failures kept");
     await fakeT3.sleep(300);
@@ -1503,21 +1585,21 @@ test("questions, live: T3 reconnecting while the webhook is down doesn't queue t
   const f = await fakeT3.startFake();
   try {
     f.setHookStatus(() => 503);
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_DOWN_FIRST_MS: "500", T3LISTEN_DOWN_RETRY_MS: "600", T3LISTEN_RETRY_MS: "1200", T3LISTEN_RECONNECT_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(true));
     await f.waitFor(() => f.hits >= 1, 8000, "the first try");
-    for (let i = 0; i < 3; i++) { f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === i + 2, 15000, `reconnect ${i + 1}`); await fakeT3.sleep(300); }
+    for (let i = 0; i < 3; i++) { f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === i + 2, 15000, `reconnect ${i + 1}`); await fakeT3.sleep(150); }
     f.setHookStatus(() => 200);
-    await f.waitFor(() => f.posts.length >= 1, 70000, "the question once the webhook is back"); await fakeT3.sleep(1500);
+    await f.waitFor(() => f.posts.length >= 1, 15000, "the question once the webhook is back"); await fakeT3.sleep(400);
     assert.deepEqual(f.posts.map((e) => e.event), ["request.opened"], "one question, not one per reconnect");
   } finally { await f.close(); }
 });
 test("questions, live: a question T3 announces before its thread data shows it is still sent", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
-    f.update(askT(true), askProjection(false)); // the live update is ahead of the thread read
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 1200); // the read catches up, with no new live update
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.update(askT(true), askProjection(false));
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 250);
     await f.waitFor(() => f.posts.length >= 1, 9000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
@@ -1525,13 +1607,13 @@ test("questions, live: a question T3 announces before its thread data shows it i
 test("summary, live: run ends combined while a summary is being sent are counted in the next one, not lost", async () => {
   const f = await fakeT3.startFake({ runEndsPerMinute: 0 });
   try {
-    f.setHookStatus(() => ({ status: 200, delayMs: 2500 }));
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.setHookStatus(() => ({ status: 200, delayMs: 800 }));
+    f.start([], { T3LISTEN_FLUSH_MS: "300" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     const finish = async (id) => { f.update(busyT(id, `${id}1`), { runs: [{ id: `${id}1`, status: "running", startedAt: isoNow() }], turnItems: [] }); await fakeT3.sleep(150); f.update(doneT(id, `${id}1`), doneRun(`${id}1`)); };
     await finish("A");
     await f.waitFor(() => f.hits === 1, 9000, "the first summary is on its way");
     await finish("B");
-    await f.waitFor(() => f.posts.length === 2, 20000, "the second summary");
+    await f.waitFor(() => f.posts.length === 2, 10000, "the second summary");
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.missed.summary", 1], ["thread.missed.summary", 1]]);
     await f.waitFor(() => f.state().missed.count === 0 && !f.state().sending, 9000, "the second summary to be accepted");
   } finally { await f.close(); }
@@ -1550,6 +1632,58 @@ test("summary counts merge: nothing is lost when a count taken for sending is pu
   assert.deepEqual(l.mergeMissed(a, b), { count: 5, titles: ["A", "B", "C"], firstAt: "2026-11-13T07:00:00Z", lastAt: "2026-11-13T09:00:00Z" });
   assert.deepEqual(l.mergeMissed(a, l.newMissed()), a);
 });
+test("listen.pid: a second start cannot enter while the first is writing its pid", async () => {
+  const fs = require("node:fs"), f = await startFake();
+  const hook = path.join(f.dir, "pause.js"), pid = path.join(f.dir, "listen.pid");
+  try {
+    fs.writeFileSync(hook, `
+      const fs = require("fs"), write = fs.writeFileSync;
+      fs.writeFileSync = (file, ...args) => {
+        if (String(file).endsWith("listen.pid")) {
+          write(file + ".paused", "");
+          const end = Date.now() + 15000;
+          while (!fs.existsSync(file + ".go") && Date.now() < end)
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+        return write(file, ...args);
+      };
+    `);
+    const first = f.start([], { NODE_OPTIONS: `--require="${hook.replaceAll("\\", "/")}"` });
+    await f.waitFor(() => fs.existsSync(pid + ".paused"));
+    const second = await f.cli(["run", "--once", "--timeout", "1"]);
+    fs.writeFileSync(pid + ".go", "");
+    await f.waitFor(() => fs.existsSync(pid) && +fs.readFileSync(pid) === first.pid);
+    assert.equal(second.status, 1, second.stdout + second.stderr);
+    assert.match(second.stderr, /ALREADY_RUNNING/);
+  } finally { await f.close(); }
+});
+
+test("Windows startup restricts listener files and the folder used for replacement state", async () => {
+  const fs = require("node:fs"), f = await startFake(), hook = path.join(f.dir, "permissions.js");
+  try {
+    const names = ["listen-state.json", "listen-alive", "listen.log", "answered-here.json", "started-here.json"];
+    for (const name of names) fs.writeFileSync(path.join(f.dir, name), "{}");
+    fs.writeFileSync(hook, `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const fs = require("fs"), path = require("path"), rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to.endsWith("listen-state.json")) console.log("state from", path.basename(path.dirname(from)));
+        return rename(from, to);
+      };
+      require("child_process").execFileSync = (file, args) => {
+        if (file === "whoami") return "S-1-5-21-1234";
+        if (file === "icacls") console.log("restricted", path.basename(args[0]), ...args.slice(1));
+        return "";
+      };
+    `);
+    f.start([], { NODE_OPTIONS: `--require="${hook.replaceAll("\\", "/")}"` });
+    await f.waitFor(() => f.out.includes("state from"));
+    for (const name of ["listen.json", ...names]) assert.ok(f.out.includes("restricted " + name + " /inheritance:r /grant:r *S-1-5-21-1234:F"), f.out);
+    const folder = f.out.match(/state from (.+)/)[1];
+    assert.ok(f.out.includes("restricted " + folder + " /inheritance:r /grant:r *S-1-5-21-1234:(OI)(CI)F"), f.out);
+  } finally { await f.close(); }
+});
+
 test("listen.pid: a leftover pid that now belongs to another program doesn't count as a running listener", () => {
   const os_ = (out, ok = true) => () => ({ ok, out }), dead = () => false, alive = () => true;
   assert.equal(l.pidIsListener(4242, "linux", os_("/usr/bin/node /home/u/t3-tots/t3listen run --log\n")), true);
@@ -1567,28 +1701,132 @@ test("timeouts: a finish goes into the summary after 3, a question or failure is
   for (const event of ["thread.finished", "thread.cancelled"]) assert.deepEqual([1, 2, 3, 4].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "combine", "combine"], event);
   for (const event of ["request.opened", "request.resolved", "thread.failed", "thread.failed.batch"]) assert.deepEqual([1, 2, 3, 9].map((n) => l.afterTimeouts({ event }, n)), ["retry", "retry", "slow", "slow"], event);
 });
+for (const startup of [false, true]) test((startup ? "startup" : "live") + ": a held question keeps its deletion in order while a seventh thread uses the next free slot", async () => {
+  const f = await fakeT3.startFake();
+  const held = Promise.withResolvers(), otherReads = Promise.withResolvers();
+  try {
+    f.setThread(askT(startup), askProjection(startup));
+    const others = ["B", "C", "D", "E", "F", "G"];
+    for (const id of others) f.setThread(busy(id, id), { runs: [{ id, status: "running", startedAt: now() }], turnItems: [] });
+    f.setReadDelay(id => id === "Q" ? held.promise : otherReads.promise);
+    const reads = f.reads("Q");
+    f.start();
+    if (!startup) {
+      await f.waitFor(() => /watching 7 threads/.test(f.out), 8000, "snapshot");
+      f.update(askT(true), askProjection(true));
+    }
+    await f.waitFor(() => f.reads("Q") > reads, 8000, "question read");
+    const readsBefore = others.map(id => f.reads(id));
+    f.push([{ kind: "thread.removed", threadId: "Q" }, ...others.map(id => {
+      f.setThread(failedT(id, id), { runs: [failRun(id)], turnItems: [errItem(id, "boom " + id)] });
+      return { kind: "thread.updated", thread: f.threads.get(id) };
+    })]);
+    await f.waitFor(() => others.slice(0, 5).every((id, i) => f.reads(id) > readsBefore[i]), 8000, "six active reads");
+    assert.equal(f.reads("G"), readsBefore[5]);
+    otherReads.resolve();
+    await f.waitFor(() => f.posts.length === 6, 8000, "seventh thread uses a free slot");
+    assert.deepEqual(f.posts.map(e => e.threadId).sort(), others);
+    held.resolve();
+    await f.waitFor(() => f.posts.length === 8, 8000, "question and deletion");
+    assert.deepEqual(f.posts.slice(6).map(e => [e.threadId, e.event]), [
+      ["Q", "request.opened"], ["Q", "request.resolved"],
+    ]);
+    assert.equal(f.posts[7].status, "deleted");
+  } finally { held.resolve(); otherReads.resolve(); await f.close(); }
+});
+
+test("Windows listener setup stops on timeouts and uses Startup only on a failed task registration", async () => {
+  const fs = require("node:fs"), { execFile } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3listen-windows-"));
+  try {
+    copyTools(dir);
+    fs.writeFileSync(path.join(dir, "listen.json"), "{}");
+    const stub = path.join(dir, "windows.cjs");
+    fs.writeFileSync(stub, `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      process.kill = () => { throw new Error("Cannot stop listener"); };
+      require("node:child_process").execFileSync = (file, args, options) => {
+        if (file !== "powershell.exe") throw new Error("unexpected executable " + file);
+        const script = args.at(-1);
+        const step = script.includes("Register-ScheduledTask") ? "register" :
+          script.includes("ConvertTo-Json") ? "status" : script.includes("Get-CimInstance") ? "lookup" : "shortcut";
+        console.log("called", step);
+        if (step === process.env.FAIL_AT || options.timeout < 16000) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+        if (step === "lookup" && process.env.FAIL_AT === "inspect") throw new Error("Lookup failed");
+        if (step === "lookup" && process.env.FAIL_AT === "stop") return "1234";
+        if (step === "register" && process.env.FAIL_AT === "denied") throw new Error("Access denied");
+        return "";
+      };
+    `);
+    const run = (step) => new Promise(resolve => execFile(process.execPath,
+      ["--require", stub, path.join(dir, "t3listen"), step === "status" ? "status" : "install"],
+      { timeout: 10000, windowsHide: true, env: { ...process.env, FAIL_AT: step, APPDATA: dir, T3_HOME: dir } },
+      (err, stdout, stderr) => resolve({ status: err ? err.code : 0, stdout, stderr })));
+    for (const step of ["lookup", "register", "status"]) {
+      const r = await run(step);
+      assert.match(r.stdout, new RegExp("called " + step), r.stderr);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(r.stderr, /TIMEOUT/);
+      assert.doesNotMatch(r.stdout, /called shortcut|installed:|not installed/);
+      if (step === "lookup") assert.doesNotMatch(r.stdout, /called register/);
+    }
+    for (const step of ["inspect", "stop"]) {
+      const r = await run(step);
+      assert.equal(r.status, 1, r.stdout);
+      assert.match(r.stderr, /Lookup failed|Cannot stop listener/);
+      assert.doesNotMatch(r.stdout, /called register|called shortcut/);
+    }
+    const fallback = await run("denied");
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.match(fallback.stdout, /installed: Startup shortcut/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("install with an invalid T3LISTEN_LABEL fails BAD_LABEL before writing anything", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-label-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  try {
+    const r = await new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), "install"],
+      { env: { ...process.env, T3LISTEN_LABEL: "invalid label", HOME: tmp, APPDATA: tmp } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /BAD_LABEL/, r.out);
+    assert.equal(fs.readdirSync(tmp).sort().join(","), "t3listen,thread-match.js", "nothing was created outside the tools copy");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("request context masks credentials without hiding the question on the next line", () => {
+  for (const header of ["Authorization: Bot sample-value", 'password="sample-value']) {
+    const p = askProjection(true);
+    p.turnItems.unshift({ type: "assistant_message", text: header + "\nShould we continue?" });
+    assert.equal(l.requestInfo(p, askReq).context, "[redacted] Should we continue?");
+  }
+});
+
 test("questions, live: a question the webhook refused is sent once after a reconnect, by the copy already kept for retry", async () => {
   const f = await fakeT3.startFake();
   try {
     f.setHookStatus(() => 400);
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_RETRY_MS: "1600", T3LISTEN_RECONNECT_MS: "200" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(true));
-    await f.waitFor(() => f.hits >= 1, 8000, "the refused try");
+    await f.waitFor(() => /webhook answered HTTP 400 for request\.opened/.test(f.out), 8000, "the refused try");
     f.setHookStatus(() => 200);
-    f.dropSockets(); await f.waitFor(() => f.count(/connected to T3/) === 2, 15000, "reconnect"); await fakeT3.sleep(2500);
-    assert.equal(f.posts.length, 0, "the reconnect doesn't send it beside the kept copy");
-    await f.waitFor(() => f.posts.length >= 1, 70000, "the kept copy at the next retry round"); await fakeT3.sleep(1500);
-    assert.deepEqual(f.posts.map((e) => e.event), ["request.opened"], "one question");
-    assert.match(f.out, /sent request\.opened .*\(retry 1\)/);
+    f.dropSockets();
+    await f.waitFor(() => /watching 1 threads/.test(f.out), 15000, "the reconnected snapshot");
+    await f.waitFor(() => /sent request\.opened .*\(retry 1\)/.test(f.out), 10000, "the kept copy at the next retry round");
+    await fakeT3.sleep(1600);
+    assert.equal(f.hits, 2, "one refusal and one retry, with no extra delivery on reconnect");
+    assert.deepEqual(f.posts.map(e => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
 });
 test("questions, live: thread data that trails by longer than the first looks is looked at again without a new update", async () => {
   const f = await fakeT3.startFake();
   try {
-    f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
     f.update(askT(true), askProjection(false));
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 8000); // after the four quick looks gave up
-    await f.waitFor(() => f.posts.length >= 1, 30000, "the question");
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 700);
+    await f.waitFor(() => f.posts.length >= 1, 10000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
 });
@@ -1596,8 +1834,8 @@ test("questions, live: a question the first snapshot names before its thread dat
   const f = await fakeT3.startFake();
   try {
     f.setThread(askT(true), askProjection(false));
-    f.start(); await f.waitFor(() => /connected to T3/.test(f.out), 8000, "connected");
-    setTimeout(() => f.projections.set("Q", askProjection(true)), 1200);
+    f.start([], { T3LISTEN_LAG_STEP_MS: "150", T3LISTEN_LAG_MS: "500" }); await f.waitFor(() => /connected to T3/.test(f.out), 8000, "connected");
+    setTimeout(() => f.projections.set("Q", askProjection(true)), 250);
     await f.waitFor(() => f.posts.length >= 1, 9000, "the question");
     assert.deepEqual(f.posts.map((e) => [e.event, e.requestId]), [["request.opened", "q1"]]);
   } finally { await f.close(); }
@@ -1662,3 +1900,177 @@ test("install: its output tells an agent on older skills that skills and tools m
   const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
   assert.equal((src.match(/installedLine\(`installed: /g) || []).length, 4, "every way install can succeed prints it");
 });
+
+test("mutating commands with --dry-run fail closed and write nothing", async () => {
+  const fs = require("fs"), os = require("os"), { execFile } = require("child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-dry-run-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  const run = (args) => new Promise((done) => execFile(process.execPath, [path.join(tmp, "t3listen"), ...args],
+    { env: { ...process.env, T3LISTEN_LABEL: "com.t3tots.test-dry-run" } }, (err, out, errOut) => done({ code: err ? err.code : 0, out: out + errOut })));
+  try {
+    for (const args of [
+      ["setup", "--dry-run"],
+      ["install", "--dry-run"],
+      ["uninstall", "--dry-run"],
+      ["bot", "add", "site", "--everything", "--dry-run"],
+      ["bot", "remove", "site", "--dry-run"],
+      ["subscribe", "main", "--events", "failed", "--dry-run"],
+      ["unsubscribe", "main", "--events", "failed", "--dry-run"],
+    ]) {
+      const r = await run(args);
+      assert.equal(r.code, 1, `${args.join(" ")}: ${r.out}`);
+      assert.match(r.out, /DRY_RUN_UNSUPPORTED/, `${args.join(" ")}: ${r.out}`);
+      assert.ok(!r.out.includes("T3 Tots listener setup"), `${args.join(" ")} must refuse before reading stdin`);
+    }
+    assert.equal(fs.existsSync(path.join(tmp, "listen.json")), false, "no listen.json was written");
+    assert.equal(fs.existsSync(path.join(tmp, "listen.pid")), false, "no pid file was written");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("pruneThreadMaps and keepWithLineage: drop gone threads while preserving ancestors of live subagents", () => {
+  const meta = new Map([["live", { parent: "archived-parent" }], ["archived-parent", { parent: "root" }], ["root", { parent: null }], ["sent", { parent: null }], ["gone", { parent: null }]]);
+  const known = new Map([["live", "r"], ["gone", null]]), runSeen = new Map([["gone", {}], ["sent", {}]]);
+  l.pruneThreadMaps([known, runSeen], new Set(["live", "sent"]));
+  l.pruneThreadMaps([meta], l.keepWithLineage(["live", "sent"], meta));
+  assert.deepEqual([...known.keys()], ["live"]);
+  assert.deepEqual([...runSeen.keys()], ["sent"]);
+  assert.deepEqual([...meta.keys()].sort(), ["archived-parent", "live", "root", "sent"]);
+  l.pruneThreadMaps([meta], new Set());
+  assert.equal(meta.size, 0);
+});
+
+test("loadStarted: caches by mtime+size, picks up rewrites, keeps last good content on corrupt reads", () => {
+  const fs = require("fs"), os = require("os");
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-started-")), "started.json");
+  try {
+    assert.deepEqual(l.loadStarted(f), {});
+    fs.writeFileSync(f, JSON.stringify({ a: 1 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1 });
+    assert.equal(l.loadStarted(f), l.loadStarted(f));
+    fs.writeFileSync(f, JSON.stringify({ a: 1, b: 2 }));
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 });
+    fs.writeFileSync(f, "{not json");
+    assert.deepEqual(l.loadStarted(f), { a: 1, b: 2 });
+    fs.rmSync(f);
+    assert.deepEqual(l.loadStarted(f), {});
+  } finally { fs.rmSync(path.dirname(f), { recursive: true, force: true }); }
+});
+
+test("staleClosing: drops old closing request.resolved at startup and keeps fresh or unstamped ones", () => {
+  const now = Date.parse("2026-12-03T17:30:00Z"), day = 24 * 3600e3;
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 2 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day }, now, 1440), true);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, at: now - 20 * day, closedAt: now - 3600e3 }, now, 1440), false);
+  assert.equal(l.staleClosing({ threadId: "t", delivered: false, at: now - 20 * day }, now, 1440), false);
+  assert.equal(l.staleClosing({ closing: true, closedAt: now - 20 * day }, now, 0), false);
+  assert.equal(l.staleClosing({ closing: true }, now, 1440), false);
+  assert.equal(l.staleClosing(undefined, now, 1440), false);
+});
+
+test("staleClosing, live: drops stale closing close at startup and resends fresh closing close with preserved closedAt", async () => {
+  const fs = require("fs");
+  const f = await fakeT3.startFake();
+  try {
+    const now = Date.now(), day = 24 * 3600e3, freshClosedAt = now - 3600e3;
+    fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({
+      sent: {
+        "req-old": { threadId: "T-old", at: now - 5 * day, closing: true, closedAt: now - 3 * day },
+        "req-fresh": { threadId: "T-fresh", at: now - 2 * day, closing: true, closedAt: freshClosedAt },
+      },
+      finished: {}, failRepeat: {},
+    }));
+    f.start();
+    await f.waitFor(() => f.posts.length === 1 && /req-old was undelivered for more than 1440 minutes; dropped/.test(f.out) && f.state() && !f.state().sent["req-fresh"], 8000, "stale dropped and fresh resent");
+    assert.equal(f.posts[0].event, "request.resolved");
+    assert.equal(f.posts[0].requestId, "req-fresh");
+    assert.equal(f.posts[0].resolvedAt, new Date(freshClosedAt).toISOString());
+    assert.equal(f.state().sent["req-old"], undefined);
+    assert.equal(f.state().sent["req-fresh"], undefined);
+  } finally { await f.close(); }
+});
+
+test("silent T3, live: healthy reconnects reset the silent streak; consecutive unrecovered silence exits 1", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    const c = f.start([], { T3LISTEN_HEARTBEAT_MS: "500", T3LISTEN_RECONNECT_MS: "800", T3LISTEN_MAX_SILENT_RECONNECTS: "2", T3LISTEN_ALLOW_WIN_EXIT: "1" });
+    await f.waitFor(() => /watching 0 threads/.test(f.out), 8000, "first snapshot");
+    await fakeT3.sleep(900);
+    assert.doesNotMatch(f.out, /stopped answering/, "a T3 that answers each Ping is not silent");
+    f.silence(true);
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 1 && f.posts.some((p) => p.event === "listener.unhealthy"), 10000, "first silent socket detected");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 2, 10000, "in-process reconnect after T3 answers again");
+    f.silence(true);
+    await f.waitFor(() => f.count(/T3_SILENT: nothing from T3 since/) === 2, 10000, "second silent socket after healthy reconnect");
+    f.silence(false);
+    await f.waitFor(() => f.count(/watching 0 threads/) >= 3, 10000, "healthy reconnect reset the streak so second silence still recovered in-process");
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].reason, "t3-silent");
+    assert.equal(sent[0].machine, "m");
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: T3 stopped answering at /);
+    f.silence(true);
+    let timer;
+    const code = await Promise.race([c.exited, new Promise((r) => { timer = setTimeout(() => r("timeout"), 15000); })]);
+    clearTimeout(timer);
+    assert.equal(code, 1, "consecutive silent connections without recovery eventually exit 1");
+  } finally { await f.close(); }
+});
+
+test("restarts, live: more than 3 starts in an hour post listener.unhealthy once; status shows last alive and starts", async () => {
+  const f = await fakeT3.startFake();
+  try {
+    for (let i = 1; i <= 5; i++) {
+      f.start(); await f.waitFor(() => f.count(/watching 0 threads/) === i, 8000, `start ${i}`);
+      if (i === 4) await f.waitFor(() => f.posts.some((p) => p.event === "listener.unhealthy"), 8000, "the unhealthy event");
+      await f.stop();
+    }
+    const sent = f.posts.filter((p) => p.event === "listener.unhealthy");
+    assert.equal(sent.length, 1, "at most one an hour");
+    assert.equal(sent[0].reason, "restarts"); assert.equal(sent[0].startsLastHour, 4);
+    assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: it started 4 times in the last hour/);
+    const r = await f.cli(["status"]);
+    assert.match(r.stdout, /\nlast alive: .+ \(under a minute ago; the last message from T3\)\nstarts in the last hour: 5\n/);
+  } finally { await f.close(); }
+});
+
+test("waiting phase, live: running -> waiting -> failed/completed reports the end without stalling during waiting", async () => {
+  const f = await startFake();
+  try {
+    const r1 = { id: "w-r1", ordinal: 1, status: "running", startedAt: now() };
+    const r2 = { id: "w-r2", ordinal: 1, status: "running", startedAt: now() };
+    f.setThread(busy("WaitFail", "w-r1"), { runs: [r1], turnItems: [] });
+    f.setThread(busy("WaitDone", "w-r2"), { runs: [r2], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
+    f.update({ id: "WaitFail", title: "Thread WaitFail", status: "waiting", activeRunId: null, activityRunStatus: "waiting" }, { runs: [{ ...r1, status: "waiting" }], turnItems: [] });
+    f.update({ id: "WaitDone", title: "Thread WaitDone", status: "waiting", activeRunId: null, activityRunStatus: "waiting" }, { runs: [{ ...r2, status: "waiting" }], turnItems: [] });
+    await sleep(200);
+    assert.equal(f.reads("WaitFail"), 0, "entering waiting triggers zero thread reads");
+    assert.equal(f.reads("WaitDone"), 0, "entering waiting triggers zero thread reads");
+    assert.equal(f.posts.length, 0);
+    f.update(idle("WaitFail", "w-r1", "failed"), { runs: [{ ...r1, status: "failed", completedAt: now(), lastErrorClass: "server_error" }], turnItems: [{ type: "error", runId: "w-r1", text: "bg task crashed" }] });
+    f.update(idle("WaitDone", "w-r2", "completed"), { runs: [{ ...r2, status: "completed", completedAt: now() }], turnItems: [{ type: "assistant_message", runId: "w-r2", text: "all finished" }] });
+    await f.waitFor(() => f.posts.length >= 2, 8000, "both post-waiting ends");
+    assert.deepEqual(f.posts.map((e) => [e.event, e.threadId, e.runId]).sort(), [["thread.failed", "WaitFail", "w-r1"], ["thread.finished", "WaitDone", "w-r2"]]);
+  } finally { await f.close(); }
+});
+
+test("userOnly cards and delegated finishes, live: userOnly pending card and successful delegated sub-task trigger zero thread reads", async () => {
+  const f = await startFake();
+  try {
+    const subId = "thread:delegated-task:sub-0001";
+    const subRun = { id: "sr1", ordinal: 1, status: "running", startedAt: now() };
+    f.setThread({ id: "secret-card-1", title: "Sign in", status: "running", activeRunId: "sc-r1", pendingRuntimeRequest: { id: "turn-item-99", userOnly: true } }, { runs: [{ id: "sc-r1", status: "running", startedAt: now() }], runtimeRequests: [], turnItems: [] });
+    f.setThread({ id: subId, title: "Sub work", status: "running", activeRunId: "sr1" }, { runs: [subRun], turnItems: [] });
+    f.start(); await f.waitFor(() => /watching 2 threads/.test(f.out), 8000, "first snapshot");
+    f.update({ id: subId, title: "Sub work", status: "completed", activeRunId: null }, { runs: [{ ...subRun, status: "completed", completedAt: now() }], turnItems: [] });
+    await sleep(250);
+    assert.equal(f.reads("secret-card-1"), 0, "userOnly card must not trigger thread reads or lag retries");
+    assert.equal(f.reads(subId), 0, "delegated sub-task completion skips thread read");
+    assert.equal(f.posts.length, 0);
+  } finally { await f.close(); }
+});
+
+describe("t3listen", { concurrency: 6 }, () => { for (const a of suite) rawTest(...a); });

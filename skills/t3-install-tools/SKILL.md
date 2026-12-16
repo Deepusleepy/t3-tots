@@ -8,9 +8,9 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.1` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.12` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
-The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. Skill sync only reads and writes on the box (`/workspace/t3-tots-skill-sync/`) and changes only skills whose id starts with `t3-`; every other skill is left alone.
+The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
 ## Box copy
 An OpenBot agent needs no box copy: it runs `cleanup/scan.py` from its own tools folder and writes to `<tools folder>/out/` (t3-reference "Host table"). The HTML report helpers stay on the box.
@@ -50,36 +50,44 @@ GitHub CLI, which works for a private repo on a computer where `gh auth status` 
 Installs tools only. Live Grok Bot skills are applied by the main agent with UpdateSkill from `skills --write`;
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
-import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.1"
+import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
+REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.12"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023"],
- "tools/thread-match.js": ["thread-match.js", "4127b89c1a4235c970e02bf450d227402ed4bf6d98b927e148463c1352918113"],
- "tools/t3ctl": ["t3ctl", "a72400871c4ed86aece4712db083d9d01406248d87d48fd9785cf9047fc0028d"],
+ "tools/t3q.py": ["t3q.py", "d6689962282fe34162ed0b61831d8bdfdc75f8e1d31fc150b4d1291f3792e609"],
+ "tools/thread-match.js": ["thread-match.js", "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5"],
+ "tools/t3ctl": ["t3ctl", "e2f6a83e10598ac70aa8462ca13475cb42350c8e920e2dce0abb9453fd16a427"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "0f1ca1c6f0266b950a451b5bf8120a1e1d969375584c8c804e70c203c5aef2e8"],
+ "tools/t3listen": ["t3listen", "e609724bc2c3ae48fafbeb7dc0ff4e9a98d04fb6288bed1e9e0dc20a49c2c3de"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/export.js": ["export.js", "666093930cf3f2cafa270e7859635d243e81e490d4d8fee4f89da8e1c522773b"],
- "tools/survey.js": ["survey.js", "2b7626993882eb6fccfef6bca90d366c8c3a3bc54542013e99882f36890047a1"],
- "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
+ "tools/export.js": ["export.js", "55c4bd875a4dc371698c8830e312d6d4e86c53a08ba74ded9407d609827b0625"],
+ "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],
+ "tools/t3ui": ["t3ui", "ec034293a33a4127047e96f7dfa9256a0156e986574823db6049c94cce1c5cf6"],
  "tools/macos/ui-dump.applescript": ["ui-dump.applescript", "c27003dd85b3ff3a67163b598d4afad1c1d09629f8f6ff5370bd1d69f5f16db1"],
  "tools/macos/ui-menuitem.applescript": ["ui-menuitem.applescript", "58280f8b42140398d98481549abb1a99cd5d83457e41cd53553813687732b111"],
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "d2d4328dc9914c04f4d1ed83c746da2d82db0b4b5edbc703d04091f51e2ebc2c"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "a43ec1beb22c61460df490da170403c755b11431d48dc81ad65d190def9f00ca"],
- "tools/report/report.py": ["report/report.py", "f36cce5f7a06c95a3c2e7ac66ecf06c9b8627c5c0ee803e12845308a2cada84a"]
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "700de7c70d5a7f3f97fcfe7f3d3c36c8c281b933f0ac1d3a1a2f0ab0f52619cc"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673"],
+ "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))
 LIVE = pathlib.Path(os.environ.get("T3TOTS_LIVE_SKILLS", "/home" + "/box/agent-data/workflows"))
 SYNC = pathlib.Path(os.environ.get("T3TOTS_SKILL_SYNC", "/workspace/t3-tots-skill-sync"))
 raw = lambda tag, p: os.environ.get("T3TOTS_RAW_BASE", f"https://raw.githubusercontent.com/{REPO}/{tag}/") + p
 sha = lambda b: hashlib.sha256(b).hexdigest()
+def pop_flag(argv, flag):
+    if flag not in argv: return None
+    i = argv.index(flag)
+    if i + 1 >= len(argv): sys.exit(f"USAGE: {flag} requires a value")
+    val = argv[i + 1]; del argv[i:i + 2]
+    return val
+def need_args(argv, n, usage):
+    if len(argv) < n: sys.exit(f"USAGE: {usage}")
 args = [a for a in sys.argv[1:]]
 SRC = None
-if "--from" in args:
-    i = args.index("--from"); SRC = pathlib.Path(args[i + 1]).expanduser(); del args[i:i + 2]
+_src = pop_flag(args, "--from")
+if _src is not None: SRC = pathlib.Path(_src).expanduser()
 GH = "--gh" in args
 if GH: args.remove("--gh")
 def get(url):
@@ -95,16 +103,54 @@ def fetch(tag, p):
     f = SRC / p
     if not f.is_file(): sys.exit(f"MISSING_IN_FROM {f} - nothing installed")
     return f.read_bytes()
-def tools(m):  # tool entries with dest; manifests before v1.4.0 have no kind or dest (path is the installed path)
-    return [{**f, "dest": f.get("dest", f["path"])} for f in m["files"] if f.get("kind", "tool") == "tool"]
-def install_box(tag, mb):
+SAFE_REL = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+SAFE_SHA = re.compile(r"^[0-9a-f]{64}$")
+def safe_rel(value, what):
+    if (not isinstance(value, str) or not value or len(value) > 240 or "\\" in value or value.startswith("/")
+            or any(part in ("", ".", "..") for part in value.split("/")) or not SAFE_REL.fullmatch(value)):
+        sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
+    return value
+def safe_sha(value, what):
+    if not isinstance(value, str) or not SAFE_SHA.fullmatch(value):
+        sys.exit(f"BAD_MANIFEST: unsafe {what} {value!r} - nothing installed")
+    return value
+def safe_tag(tag):
+    if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tag or ""):
+        sys.exit(f"BAD_TAG: unsafe release tag {tag!r} - nothing written")
+    return tag
+def safe_id(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid or ""):
+        sys.exit(f"BAD_ID: unsafe skill id {sid!r} - nothing written")
+    return sid
+def tools(m):
+    out = []
+    for f in m["files"]:
+        if f.get("kind", "tool") != "tool": continue
+        p = safe_rel(f.get("path"), "path")
+        out.append({**f, "path": p, "dest": safe_rel(f.get("dest", p), "dest"), "sha256": safe_sha(f.get("sha256"), "sha256")})
+    seen_paths, seen_dests = set(), set()
+    for f in out:
+        if f["path"] in seen_paths: sys.exit(f"BAD_MANIFEST: duplicate path {f['path']} - nothing installed")
+        if f["dest"] in seen_dests: sys.exit(f"BAD_MANIFEST: duplicate dest {f['dest']} - nothing installed")
+        seen_paths.add(f["path"]); seen_dests.add(f["dest"])
+    return out
+def fetch_many(tag, paths, reader=None):
+    rd = reader or (lambda p: fetch(tag, p))
+    if reader is not None or SRC is not None or len(paths) < 2:
+        return {p: rd(p) for p in paths}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(paths))) as ex:
+        return dict(zip(paths, ex.map(rd, paths)))
+def install_box(tag):
+    tag = safe_tag(tag)
+    mb = fetch(tag, "manifest.json")
     m = json.loads(mb)
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing installed")
     want = {f["path"]: [f["dest"], f["sha256"]] for f in tools(m)}
     if tag == PIN and want != PINNED: sys.exit(f"HASH_MISMATCH manifest.json differs from the pinned {PIN} tools - nothing installed")
+    fetched = fetch_many(tag, list(want))
     got, bad = {}, []
     for p, (d, h) in want.items():
-        got[d] = fetch(tag, p)
+        got[d] = fetched[p]
         if sha(got[d]) != h: bad.append(p)
     if bad: sys.exit("HASH_MISMATCH " + " ".join(bad) + " - nothing installed")
     for d, b in list(got.items()) + [("manifest.json", mb)]:
@@ -216,6 +262,7 @@ def merge3(base, yours, theirs):  # your edit and the release's change in one te
     return out + base[pos:]
 pick = lambda o, a, b: (b, True) if a == o else (a, True) if b == o or a == b else (None, False)  # one field, three ways
 def backup(tag, files):  # copies of live skills in a folder of their own -> that folder, or None when there was nothing to copy
+    safe_tag(tag)
     if not files: return None
     root = SYNC / "backups"; root.mkdir(parents=True, exist_ok=True); stamp = f"{tag}-{time.strftime('%Y%m%d-%H%M%S')}"
     for n in range(1000):
@@ -224,24 +271,37 @@ def backup(tag, files):  # copies of live skills in a folder of their own -> tha
         except FileExistsError: continue
     for f in files: shutil.copy(f, d / f"{f.parent.name}.SKILL.md")
     return d
-def rel_skills(tag, src=None):  # the tag's t3-* skills, each verified against that tag's manifest.json
+def rel_skills(tag, src=None, only=None):  # the tag's t3-* skills, each verified against that tag's manifest.json
     if src and (src / tag).is_dir(): src = src / tag  # a folder that holds several releases, one per tag
-    rd = (lambda p: (src / p).read_bytes()) if src else (lambda p: fetch(tag, p))
-    m = json.loads(rd("manifest.json"))
+    rd = (lambda p: (src / p).read_bytes()) if src else None
+    m = json.loads((rd or (lambda p: fetch(tag, p)))("manifest.json"))
     if m.get("version") != tag: sys.exit(f"MANIFEST_MISMATCH: {tag} manifest says {m.get('version')} - nothing written")
-    rel, bad = {}, []
+    items, seen = [], set()
     for f in [f for f in m["files"] if f.get("kind") == "skill"]:
-        sid = f["dest"].split("/")[0]
-        if not sid.startswith("t3-") or f["dest"] != sid + "/SKILL.md": continue
-        b = rd(f["path"])
-        if sha(b) != f["sha256"]: bad.append(f["path"])
+        dest = safe_rel(f.get("dest"), "dest")
+        p = safe_rel(f.get("path"), "path")
+        want_sha = safe_sha(f.get("sha256"), "sha256")
+        sid = dest.split("/")[0]
+        if not sid.startswith("t3-"): continue
+        if dest != sid + "/SKILL.md": sys.exit(f"BAD_MANIFEST: skill {sid} dest {dest} is not {sid}/SKILL.md - nothing written")
+        if sid in seen: sys.exit(f"BAD_MANIFEST: duplicate skill {sid} - nothing written")
+        seen.add(sid)
+        if only is None or sid in only: items.append((sid, p, want_sha))
+    fetched = fetch_many(tag, [p for _, p, _ in items], reader=rd)
+    rel, bad = {}, []
+    for sid, p, want_sha in items:
+        b = fetched[p]
+        if sha(b) != want_sha: bad.append(p)
         rel[sid] = b.decode("utf-8")
     if bad: sys.exit("HASH_MISMATCH " + " ".join(bad) + " - nothing written")
     return m, rel
 def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=None):
+    tag = safe_tag(tag)
+    if base is not None: safe_tag(base)
     if not LIVE.is_dir():
         print(f"skills: no live skills folder at {LIVE} (not Grok Bot). Other agents: node t3ctl skills install --to <dir>"); return
-    m, rel = rel_skills(tag, SRC)
+    m, rel = rel_skills(tag, SRC, only={show} if show else None)
+    if show and show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
     if not rel: print(f"skills: {tag} manifest lists no skills (before v1.4.0) - skill sync skipped"); return
     if IT in rel:
         t = rel[IT]; lv = LIVE / IT / "SKILL.md"
@@ -254,10 +314,16 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     # helps while it is older than the release being checked: "the same release" says nothing about a skill that differs.
     boot = base or ((DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else None)
     if boot == tag: boot = None
+    current = {sid: skill_text(live[sid]) for sid in rel if sid in live}
+    pairs = {sid: (norm(text), norm(rel[sid])) for sid, text in current.items()}
+    changed = {sid for sid, (a, b) in pairs.items() if a != b}
     cache = {tag: rel}
     def copy_at(t, sid):  # this skill as release t shipped it, or None when that release can't be read (too old, private, offline)
         if t not in cache:
-            try: cache[t] = rel_skills(t, base_src if base_src and (t == boot or (base_src / t).is_dir()) else None)[1]
+            try:
+                safe_tag(t)
+                src = base_src if base_src and (t == boot or (base_src / t).is_dir()) else None
+                cache[t] = rel_skills(t, src, only=changed)[1]
             except (SystemExit, OSError, ValueError): cache[t] = {}
         return cache[t].get(sid)
     repin = lambda sid, text: pin_fix(text, m, tag) if sid == IT else text  # its pins must be this release's in whatever is saved
@@ -271,7 +337,7 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     st, both, prepared = {}, {}, {}
     for sid, t in sorted(rel.items()):
         if sid not in live: st[sid] = "new"; prepared[sid] = t; continue
-        lt = skill_text(live[sid]); a, b = norm(lt), norm(t)
+        lt = current[sid]; a, b = pairs[sid]
         if a == b: st[sid] = "unchanged"; state[sid] = {"tag": tag, "sha": digest(sid, b)}; continue
         # the bot template ships short copies that point at the full skill on GitHub and download it on every use
         if a[0] == b[0] and template_copy(sid, a, b): st[sid] = f"placeholder (full copy is {len(b[2])} characters)"; prepared[sid] = t; continue
@@ -305,12 +371,11 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
         both[sid] = {"base": bt, "o": o2, "a": a2, "b": b, "merged": mg}
     gone = sorted(set(live) - set(rel))
     if show:
-        if show not in rel: sys.exit(f"NO_SUCH_SKILL {show} in {tag}")
         x = both.get(show)
         if x and x["o"] is not None:
             print(f"--- your edit of {show} (compared with {x['base']}) ---\n" + udiff(x["o"], x["a"], f"{x['base']}/{show}", f"live/{show}"))
             print(f"--- what the release changed in {show} ({x['base']} -> {tag}) ---\n" + udiff(x["o"], x["b"], f"{x['base']}/{show}", f"{tag}/{show}")); return
-        old = skill_text(live[show]).splitlines() if show in live else []
+        old = current.get(show, "").splitlines()
         print("\n".join(difflib.unified_diff(old, rel[show].splitlines(), f"live/{show}", f"{tag}/{show}", lineterm=""))); return
     c = lambda k: sum(v.startswith(k) for v in st.values())
     print(f"skills vs {tag}: {c('new')} new, {c('changed')} changed, {c('placeholder')} placeholders, {c('yours')} yours, {c('both')} both, {c('unchanged')} unchanged, {len(gone)} not in release")
@@ -364,9 +429,9 @@ if cmd == "box":
     # An update installs the new tools first and this script last. Until it is replaced (for example while the owner still
     # has to answer about their edit of t3-install-tools), it must not put its own older release back.
     if cur and vt(cur) > vt(PIN): print(f"OK box tools are {cur}, newer than this script's pin {PIN}: left as they are. This script is replaced when t3-install-tools is updated.")
-    else: install_box(PIN, fetch(PIN, "manifest.json"))
+    else: install_box(PIN)
 elif cmd == "check":
-    rel = latest(); tag = rel["tag_name"]
+    rel = latest(); tag = safe_tag(rel["tag_name"])
     cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else "none"
     print(f"installed {cur} | latest {tag} ({rel.get('published_at', '')[:10]})")
     if tag != cur:
@@ -377,28 +442,28 @@ elif cmd == "check":
         print("release notes:\n" + (rel.get("body") or "(none)"))
     skills(tag)
 elif cmd == "update":
-    tag = args[1]; install_box(tag, fetch(tag, "manifest.json"))
+    need_args(args, 2, "update <tag>"); install_box(args[1])
 elif cmd == "skills":
-    show = None
-    if "--diff" in args: i = args.index("--diff"); show = args[i + 1]; del args[i:i + 2]
+    show = pop_flag(args, "--diff")
     w = "--write" in args
     if w: args.remove("--write")
     ph = "--placeholders" in args
     if ph: args.remove("--placeholders")
-    base = bsrc = None
-    if "--base" in args: i = args.index("--base"); base = args[i + 1]; del args[i:i + 2]
-    if "--base-from" in args: i = args.index("--base-from"); bsrc = pathlib.Path(args[i + 1]).expanduser(); del args[i:i + 2]
+    base = pop_flag(args, "--base")
+    _bsrc = pop_flag(args, "--base-from"); bsrc = pathlib.Path(_bsrc).expanduser() if _bsrc is not None else None
     skills(args[1] if len(args) > 1 else latest()["tag_name"], w, show, ph, base, bsrc)
 elif cmd == "sign":  # for whoever builds a bot template: seal the short copy of skill ID read from stdin, print the sealed body
-    text = sys.stdin.buffer.read().decode("utf-8"); desc = None
-    if "--description" in args: i = args.index("--description"); desc = args[i + 1]; del args[i:i + 2]
+    desc = pop_flag(args, "--description")
+    need_args(args, 2, "sign ID [--description TEXT] < body")
+    text = sys.stdin.buffer.read().decode("utf-8")
     n, d, body = front(text) if text.startswith("---") else ("", "", text)
     if desc is None and not text.startswith("---"): sys.exit("USAGE: sign ID --description TEXT < body, or sign ID < a whole SKILL.md with its header")
     sys.stdout.buffer.write((seal(args[1], d if desc is None else desc, body) + "\n").encode("utf-8"))
 elif cmd == "recheck":  # right before applying a plan: was any live skill changed since the plan was made?
+    need_args(args, 2, "recheck DIR [ID...]")
     out = pathlib.Path(args[1]); plan = json.loads((out / "PLAN.json").read_text("utf-8")); only = set(args[2:]); moved = []
     for e in plan["apply_in_order"] + plan["ask_the_owner"]:
-        f = LIVE / e["id"] / "SKILL.md"
+        f = LIVE / safe_id(e["id"]) / "SKILL.md"
         if (only and e["id"] not in only) or "live" not in e: continue
         if not f.is_file() or digest(e["id"], norm(skill_text(f))) != e["live"]: moved.append(f)
     if not moved: print(f"OK nothing changed since this plan was made ({out})"); sys.exit(0)
@@ -406,7 +471,8 @@ elif cmd == "recheck":  # right before applying a plan: was any live skill chang
     print("CHANGED " + " ".join(f.parent.name for f in moved) + ": edited since this plan was made. Don't apply " + ("it" if len(moved) == 1 else "them") + f" from this plan; run skills {plan['tag']} --write again." + (f" Current copies backed up in {back}" if back else ""))
     sys.exit(1)
 elif cmd in ("rebase", "keep"):
-    sid, t = args[1], args[2]; f = SYNC / t / f"{sid}.new.json"  # the release's copy of this skill, as --write prepared it
+    need_args(args, 3, f"{cmd} ID TAG")
+    sid, t = safe_id(args[1]), safe_tag(args[2]); f = SYNC / t / f"{sid}.new.json"
     try: e = json.loads(f.read_text("utf-8")); new = digest(sid, (e["name"], e["description"], e["body"].strip("\n")))
     except Exception: new = None
     st = load_state()
@@ -416,48 +482,102 @@ elif cmd in ("rebase", "keep"):
         if sid == IT: sys.exit("CANNOT_KEEP t3-install-tools: it holds the update script and its pins. Take the new one, or update and keep the edit")
         st.setdefault(sid, {})["kept"] = {"tag": t, "sha": new}; save_state(st); print(f"OK {sid} stays as the owner has it; asked again only when a release after {t} changes it")
 elif cmd == "hashes":
+    need_args(args, 2, "hashes <macos|linux|windows>")
     for f in files(args[1])[1]: print(f"{f['sha256']}  {f['dest']}")
 elif cmd == "emit":
+    need_args(args, 3, "emit <macos|linux|windows> <tools dir>")
     os_, d = args[1], args[2]
     if any(c in d for c in "'\"`$;\n"): sys.exit("tools dir must not contain quotes, $, ` or ;")
-    tag, fl = files(os_); base = raw(tag, "")
+    tag, fl = files(os_); tag = safe_tag(tag); base = raw(tag, "")
     api = f"repos/{REPO}/contents/"
     if os_ == "windows":
         d = d.replace("%USERPROFILE%", "$env:USERPROFILE"); d = "$env:USERPROFILE" + d[1:] if d.startswith("~") else d
         rows = "\n".join(f"@('{f['path']}','{f['dest']}','{f['sha256']}')," for f in fl).rstrip(",")
-        dl = (f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
-              if GH else "Invoke-WebRequest -UseBasicParsing ($B+$x[0]) -OutFile $o")
+        gh_download = f"cmd /c \"gh api `\"{api}$($x[0])?ref={tag}`\" -H `\"Accept: application/vnd.github.raw`\" > `\"$o`\"\"; if ($LASTEXITCODE) {{ throw \"DOWNLOAD_FAILED $($x[0])\" }}"
+        downloads = f"""foreach ($x in $L) {{
+  $o=Join-Path $T $x[1]
+  {gh_download}
+}}""" if GH else """$site=[Net.ServicePointManager]::FindServicePoint([Uri]$B)
+$limit=$site.ConnectionLimit
+try {
+  $site.ConnectionLimit=[Math]::Max(4,$limit)
+  for ($i=0; $i -lt $L.Count; $i+=4) {
+    $clients=@()
+    try {
+      $jobs=foreach ($x in $L[$i..([Math]::Min($i+3,$L.Count-1))]) {
+        $client=New-Object Net.WebClient
+        $clients+=$client
+        $client.DownloadFileTaskAsync([Uri]($B+$x[0]), (Join-Path $T $x[1]))
+      }
+      [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$jobs)
+    } finally { foreach ($client in $clients) { $client.Dispose() } }
+  }
+} finally { $site.ConnectionLimit=$limit }"""
         print(f"""& ([scriptblock]::Create(@'
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$D="{d}"; $B='{base}'; $T=Join-Path $D '.t3tots-staging'
-if (Test-Path $T) {{ Remove-Item -Recurse -Force $T }}
+$D=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("{d}")
+$B='{base}'; $T=Join-Path $D ('.t3tots-staging-'+[guid]::NewGuid())
 $L=@(
 {rows}
 )
-foreach ($x in $L) {{ $o=Join-Path $T $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null
-  {dl}
-  if ((Get-FileHash -Algorithm SHA256 $o).Hash.ToLower() -ne $x[2]) {{ Remove-Item -Recurse -Force $T; throw "HASH_MISMATCH $($x[0]) - nothing installed" }} }}
-foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force (Join-Path $T $x[1]) $o }}
-Remove-Item -Recurse -Force $T; Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
+try {{
+  foreach ($x in $L) {{ New-Item -ItemType Directory -Force (Split-Path (Join-Path $T $x[1])) | Out-Null }}
+  {downloads}
+  foreach ($x in $L) {{
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $T $x[1])).Hash.ToLower() -ne $x[2]) {{ throw "HASH_MISMATCH $($x[0]) - nothing installed" }}
+  }}
+  foreach ($x in $L) {{ $o=Join-Path $D $x[1]; New-Item -ItemType Directory -Force (Split-Path $o) | Out-Null; Move-Item -Force -LiteralPath (Join-Path $T $x[1]) -Destination $o }}
+}} finally {{ if (Test-Path -LiteralPath $T) {{ Remove-Item -Recurse -Force -LiteralPath $T }} }}
+Set-Content -Encoding ascii (Join-Path $D 'VERSION') '{tag}'
+try {{ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($sid) {{ icacls "$D" /inheritance:r /grant:r "*${{sid}}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null }} }} catch {{}}
 "OK {tag}: $($L.Count) files verified in $D"
 '@))""")
     else:
         d = f"\"$HOME\"'{d[1:]}'" if d.startswith("~") else f"'{d}'"
-        rows = "\n".join(f"get {f['path']} {f['dest']} {f['sha256']}" for f in fl)
+        rows = "\n".join(f"get '{f['path']}' '{f['dest']}'" + ('\nfinish_batch' if i % 4 == 0 or i == len(fl) else '')
+                         for i, f in enumerate(fl, 1))
+        checks = "\n".join(f"verify '{f['path']}' '{f['dest']}' '{f['sha256']}'" for f in fl)
         ex = " ".join(f'"$D/{p}"' for p in ("t3ctl", "t3listen", "t3ui") if any(f["dest"] == p for f in fl))
-        mv = " ".join(f["dest"] for f in fl)
-        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2"' if GH else
-              'if command -v curl >/dev/null 2>&1; then curl -fsSL "$B$1" -o "$T/$2"; else wget -qO "$T/$2" "$B$1"; fi')
+        mv = " ".join(f'"{f["dest"]}"' for f in fl)
+        dl = (f'gh api "{api}$1?ref={tag}" -H "Accept: application/vnd.github.raw" > "$T/$2" &' if GH else
+              'if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 30 "$B$1" -o "$T/$2" & else wget -T 30 -t 2 -qO "$T/$2" "$B$1" & fi')
         print(f"""sh -s <<'T3TOTS_EOF'
 set -eu
-D={d}; B='{base}'; T="$D/.t3tots-staging"; rm -rf "$T"; mkdir -p "$T"
+D={d}; B='{base}'; mkdir -p "$D"; T=$(mktemp -d "$D/.t3tots-staging-XXXXXXXX")
+trap 'rm -rf "$T"' EXIT
+pids=""
+cancel() {{
+  trap '' INT TERM HUP
+  for p in $pids; do kill "$p" 2>/dev/null || :; done
+  wait
+  exit "$1"
+}}
+trap 'cancel 130' INT
+trap 'cancel 143' TERM
+trap 'cancel 129' HUP
 if command -v sha256sum >/dev/null 2>&1; then H='sha256sum'; else H='shasum -a 256'; fi
-get() {{ mkdir -p "$T/$(dirname "$2")"
+get() {{
+  mkdir -p "$T/$(dirname "$2")"
   {dl}
-  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; rm -rf "$T"; exit 1; }}; }}
+  pids="$pids $!"
+}}
+finish_batch() {{
+  failed=0
+  set -- $pids
+  while [ "$#" -gt 0 ]; do
+    wait "$1" || failed=1
+    shift
+    pids="$*"
+  done
+  [ "$failed" = 0 ] || exit 1
+}}
+verify() {{
+  [ "$($H "$T/$2" | cut -d' ' -f1)" = "$3" ] || {{ echo "HASH_MISMATCH $1 - nothing installed"; exit 1; }}
+}}
 {rows}
+{checks}
 for f in {mv}; do mkdir -p "$D/$(dirname "$f")"; mv -f "$T/$f" "$D/$f"; done
-chmod +x {ex}; rm -rf "$T"; echo '{tag}' > "$D/VERSION"
+chmod +x {ex}; echo '{tag}' > "$D/VERSION"
 echo "OK {tag}: {len(fl)} files verified in $D"
 T3TOTS_EOF""")
 else: print(__doc__)
@@ -472,7 +592,7 @@ The box can't download from a private repo. Pick the first option that works:
 `check` can't see a private repo's releases from the box. Run `gh release view -R Deepusleepy/t3-tots --json tagName,publishedAt,body` on a computer with `gh` instead.
 
 ## Install on a computer
-Files per OS come from `manifest.json` (`targets`; names below are installed names): every computer gets `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`; Windows also `t3ctl.cmd` and `t3listen.cmd`; macOS also `t3ui` + `ui-*.applescript`. `make_report.py` and `report.py` stay on the box.
+Files per OS come from `manifest.json` (`targets`; names below are installed names): every computer gets `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py`; Windows also `t3ctl.cmd` and `t3listen.cmd`; macOS also `t3ui` + `ui-*.applescript`.
 1. On the box: `python3 /workspace/t3tots_fetch.py emit <macos|linux|windows> '<tools folder>'` (e.g. `~/t3-tots`, Windows `~\t3-tots`). It prints one command.
 2. Run that command unchanged on the computer (zsh/bash on macOS/Linux, PowerShell on Windows). It downloads from the pinned tag, checks every sha256 there, and only then moves the files into the tools folder (flat, as on the box), including `manifest.json`, and writes `VERSION`. Expect `OK <tag>: <n> files verified in <folder>`.
 3. No internet on the computer or no curl/wget: CopyFromBox each file listed by `python3 /workspace/t3tots_fetch.py hashes <os>` (`manifest.json` included) from `/workspace/t3-tots-tools/<file>` to `<tools folder>/<file>` (CopyFromBox is byte-exact), compare hashes on the computer (macOS `shasum -a 256`, Linux `sha256sum`, Windows `Get-FileHash -Algorithm SHA256`), run `chmod +x t3ctl t3listen` on macOS and Linux (on macOS also `chmod +x t3ui`), and write the tag to `VERSION`.
@@ -487,21 +607,24 @@ Create `README.md` in the tools folder if it's missing (keep the user's edits ot
 - Windows: commands as `node t3ctl` and `py -3 t3q.py` (the `.cmd` wrappers drop double quotes); revoke with `%USERPROFILE%\.t3\bin\t3.cmd auth session list`, then `... revoke <id>`; remove by deleting the folder to the Recycle Bin in Explorer. No `chmod`, no `t3ui`, no Mac test threads.
 
 ## Checking a computer
-Hash its files (step 3 commands) and compare with `python3 /workspace/t3tots_fetch.py hashes <os>`; any difference or missing file = offer to reinstall (steps 1 and 2) after the user's yes. Never "fix" a script by hand on a user's computer.
+Use ListMachines plus saved and pending T3 computers on every check, even at the same tag. Use each computer's dedicated tools folder.
+- On each online computer unpack the target tag in temp (gh release archive or transfer from box). Match manifest.json to the trusted tag manifest and verify tools/t3ctl and tools/thread-match.js against it before running them. Clean up even on failure.
+- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This checks OS tools and existing Tots skill installs. Full installs get new skills. Partial installs keep their selection. `UPDATE_REQUIRED` (exit 2) lists repairs. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
+- Require final `VERIFIED` for the target tag or `VERIFIED_WITH_EDITS` (report kept exceptions). Anything else is unverified. In the update note track offline, failed, skipped and restart-pending by machine ID and tag. Recheck next run, even at the same tag. No automatic repair of deliberate skips. Clear pending only after verification and any restart. Never report all current while any are pending.
 
 ## Update T3 Tots (scripts and skills)
-Use only when the user asks ("update T3 Tots", "update T3 Tots tools", "update my T3 Tots skills", "what's new in T3 Tots") or when a script prints `T3_SCHEMA_CHANGED`. The T3 Tots weekly update routine runs it without asking ("Weekly update run"). "Update T3" or "update gh" means T3 Code or dev tools: that's t3-update. One check and one yes cover the box, every T3 computer and the live skills.
-1. **Check** (read-only, no approval). Save the fetcher from "Box copy" if `/workspace/t3tots_fetch.py` is missing or differs, then run `python3 /workspace/t3tots_fetch.py check`. It prints installed vs latest tag, the changed tool files, the release notes, then one skills line (`new`, `changed (+a/-b lines)`, `placeholder`, `yours`, `both`, `unchanged`, `not in release`) and one line per skill that isn't unchanged. Only `t3-*` skills are compared; frontmatter is compared by name and description text, so reflowed YAML doesn't count as a change. If the user asks what changed in one skill, run `skills <tag> --diff <id>` and summarize it.
-2. **Show and ask once.** One short message: installed and latest tag, 2 to 4 lines of the notes, changed scripts, new and changed skills, and any live t3-* skill the release no longer has. Nothing changed in scripts or skills: say it's up to date and stop. A skill listed as `yours` was edited by the user and the release didn't change it: name it as "your edit, kept" and never offer to replace it; they can say "reset <skill>" to take the release copy. A skill listed as `both` was edited by the user and also changed by the release: name it and say it is handled one by one ("Skills you edited"). Scripts current but skills differ: still offer the skills. Skills the check calls `placeholder` are the short copies a bot template ships: don't ask about those, save the full copies ("After an update") and say "saved the full copies of N skills". Ask "Update to <tag>?". The user can answer "yes, but skip <skill>": leave that skill out, and after step 3c run `python3 /workspace/t3tots_fetch.py keep <skill> <tag>` so later checks leave it alone until another release changes it.
+Use on request, on `T3_SCHEMA_CHANGED` or during "Weekly update run". "Update T3" or "update gh" is t3-update. One yes covers box, computers and live skills.
+1. **Check** (read-only, no approval). Save the fetcher from "Box copy" if `/workspace/t3tots_fetch.py` is missing or differs, then run `python3 /workspace/t3tots_fetch.py check`. For one skill use `skills <tag> --diff <id>`. Also run "Checking a computer" for every T3 computer against the target tag before deciding whether anything changed.
+2. **Show and ask once.** One short message: installed and latest tag, 2 to 4 lines of the notes, changed scripts, new and changed skills, and any live t3-* skill the release no longer has. Include each computer's result and kept edits. Stop as current only if the box and live skills are current and every computer verified. Offer repairs even if only a computer differs. Keep `yours` ("your edit, kept") unless the owner asks to reset it. Name `both` edits for individual choices ("Skills you edited"). Offer skill updates even if scripts match. Skills the check calls `placeholder` are the short copies a bot template ships: don't ask about those, save the full copies ("After an update") and say "saved the full copies of N skills". Ask "Update to <tag>?". The user can answer "yes, but skip <skill>": leave that skill out, and after step 3c run `python3 /workspace/t3tots_fetch.py keep <skill> <tag>` so later checks leave it alone until another release changes it.
 3. **On yes**, in this order:
    a. Box: `python3 /workspace/t3tots_fetch.py update <tag>` (skip if `VERSION` already says that tag). It verifies against that tag's `manifest.json` and replaces the box manifest.
-   b. Computers: for each T3 computer in memory (ListMachines; offline ones are listed and offered later), run "Install on a computer" steps 1 and 2 with its OS and tools folder. Update the version line in its `README.md`. If `node t3listen status` there shows it running, run `node t3listen install` again so it restarts on the new version; add `--approvals` only if status showed "installed with --approvals" before the update (tools before v1.4.1 don't print that line, so use memory or ask). `listen.json` is kept.
-   c. Skills: `python3 /workspace/t3tots_fetch.py skills <tag> --write --base <the tag that was installed before step a>`. It downloads each `skills/<id>/SKILL.md` of the tag (or reads it with `--from`), checks its sha256 against the tag's `manifest.json` (any mismatch writes nothing), and fills `/workspace/t3-tots-skill-sync/<tag>/` with `PLAN.json` (apply order, t3-tots-rules first and t3-install-tools last), one `<id>.json` per new or changed skill (`id`, `new` true|false, `name`, `description`, `body` without frontmatter), the full verified `<id>.SKILL.md`, and `t3tots_fetch.py` when t3-install-tools changed.
+   b. Computers: follow "Checking a computer" for each online computer needing repairs. Before changing tools record `node t3listen status` and its flags. After verification update only the version line in the computer README. Restart a previously running listener with `node t3listen install`, preserving `--approvals` and `--allow-remote` exactly. Confirm running status and flags afterward. If status or flags are unknown, record a pending restart. Keep `listen.json`. Finish any pending restart even if a retry finds current files.
+   c. Skills: `python3 /workspace/t3tots_fetch.py skills <tag> --write --base <the tag that was installed before step a>`. It checks release hashes before writing PLAN.json and skill files.
    d. Apply: skills under `ask_the_owner` in `PLAN.json` are handled as "Skills you edited" says, after the rest, and skills under `yours_kept` stay as they are. First run `python3 /workspace/t3tots_fetch.py recheck /workspace/t3-tots-skill-sync/<tag>`: it must print `OK`. If it prints `CHANGED <ids>`, those skills were edited after the plan was made: apply none of them and run step c again. Then for each entry of `apply_in_order`, in order, the main Grok Bot agent calls UpdateSkill once with that json's name, description and body (action write; pass id to rewrite an existing skill, omit id to create a new one). Skip skills the user excluded. A subagent can't call UpdateSkill: it stops after step c and hands the main agent the folder path and the plan.
    e. t3-install-tools goes last. If it is under `ask_the_owner` (the user edited it and hasn't answered yet), skip this step for now: the box tools from step a stay as they are, and this step is done right after their answer. Its prepared body already pins `<tag>` and that tag's tool hashes (the fetcher rewrites `PIN` and `PINNED` from the manifest, and keeps the live body if that release's copy has no skill sync). After its UpdateSkill, copy the folder's `t3tots_fetch.py` over `/workspace/t3tots_fetch.py` (or save the fetcher from the updated skill), then run `python3 /workspace/t3tots_fetch.py box`. It must print `OK <tag>`; a `HASH_MISMATCH` means the pin and the box disagree, so stop and report.
    f. Skills listed under `not_in_release_ask_default_keep`: list them and ask "Delete <ids>?". Default keep; delete only after a separate yes.
    g. Do every check under "After an update" below, reading that section from the skill as it is after step e, not from what you read before the update.
-   h. Update the T3 Tots version in memory. Finish in one line: tag, where the scripts were installed, skills updated and created, skills kept or skipped, and where t3listen restarted.
+   h. Record the box tag separately from computer results in memory. Finish in one line: tag, where the scripts were installed, skills updated and created (live and any computer skill folders), skills kept or skipped, and where t3listen restarted.
 4. **Rollback**: the same steps with the previous tag (`update <previous tag>`, then `skills <previous tag> --write` and apply). Older tags stay on GitHub.
 5. **Private repo**: `check` can't see releases, so get the tag with `gh release view` (see "Private repo"), unpack that release on the box, and pass `--from <folder>` to `update` and `skills <tag>`. Unpack the release that was installed before too and pass `--base-from <that folder>` to `skills`; without it a skill that differs can't be told from an edit, so it is asked about, never replaced.
 
@@ -535,10 +658,11 @@ Some changes live on the bot side, not in the scripts or skills: a routine's pro
 
 | Check | If so |
 |---|---|
+| This update began with an older skill and lacks per-computer results for the installed tag | Run "Checking a computer" against that tag now. Ask before repairing unless already covered by approval or auto mode |
 | `/workspace/t3-tots-tools/VERSION` names an older release than this skill pins | `python3 /workspace/t3tots_fetch.py box`, so the box tools match the skills |
 | The **T3 Tots weekly update** routine's prompt doesn't start with the text under "Weekly update run" | Replace the prompt with that text (UpdateRoutine). Keep its schedule and whether it is on or paused |
 | First save the fetcher from "Box copy" to `/workspace/t3tots_fetch.py` if that file is missing or differs (an older one can't see placeholders). Then: `python3 /workspace/t3tots_fetch.py skills <installed tag>` lists a skill as `placeholder` (the bot template ships short copies that download the full skill from GitHub on every use) | `python3 /workspace/t3tots_fetch.py skills <installed tag> --write --placeholders`, then UpdateSkill for each entry of the `PLAN.json` in the folder it prints (`<tag>-placeholders`), in order, t3-install-tools last ("Update T3 Tots" step 3d and 3e). Then run the check again: it must list no placeholder. It needs no yes, since these are the user's own T3 Tots skills in their skill library, and a skill edited by hand is never touched. A `both` line in this pass is not handled here: it waits for the next full update check ("Skills you edited"). One line to the user: "Saved the full copies of N skills." |
-| Phone answers are on (memory, or a routine named **T3 questions to chat** exists) and that routine's prompt doesn't start with "T3 Tots event routine v2." | Replace the prompt with the text under t3-phone-answers "Routine prompt" (UpdateRoutine; the webhook URL and key stay, nothing is pasted again). Do the same for any other bot's event routine you can change. Tell the user in one line: each notification now reads far less |
+| Phone answers are on (memory, or a routine named **T3 questions to chat** exists) and that routine's prompt doesn't start with "T3 Tots event routine v3." | Replace the prompt with the text under t3-phone-answers "Routine prompt" (UpdateRoutine; the webhook URL and key stay, nothing is pasted again). Do the same for any other bot's event routine you can change. Tell the user in one line: the phone answers routine is updated, and it now says when a computer's listener stops hearing from T3 |
 | A watch routine's prompt starts with "Watch " and not with "T3 Tots watch routine v2." | Replace it with the text under t3-watch "Routine prompt", keeping its target, computer, mode and check (UpdateRoutine). A run where nothing changed then reads no skill |
 | Grok Bot, with no "T3 routes" note and no "T3 Tots MCP offered" note in memory. Not during first setup: t3-getting-started makes this offer itself in section 5b, after its questions | Offer T3's own MCP once, as t3-getting-started "5b. Optional: T3's own MCP" says, and save that note. In a routine run, hand the offer to the main chat |
 | Memory has a "T3 routes" note that doesn't start with "T3 routes v2" | Rewrite it as t3-routes "The note" says, keeping its computers, levels, dates, any saved refusal choice ("use the local tools") and any thread ids still to record |
@@ -548,11 +672,11 @@ A check you can't carry out (no access to that routine, the user said no): say s
 ## Weekly update run
 The **T3 Tots weekly update** routine (t3-getting-started section 6) runs this, in the mode the "T3 Tots updates" memory note names ("Update mode"). In auto mode, choosing it was the user's yes for each later run, so don't ask before installing.
 
-**Notify mode changes nothing but placeholders.** Run "Update T3 Tots" step 1 (the check) and stop there: no step 3, no UpdateSkill for a `changed`, `yours` or `both` skill, whatever the steps below say. Hand off to the main chat what the check found (a newer release with 2 to 4 lines of its notes, `changed` skills an earlier update left behind, `both` skills waiting for a choice), once per release, so it can ask "Update to <tag>?". The one thing it still does is the placeholder row of "After an update", which needs no yes. The steps below are for auto mode.
-1. Run "Update T3 Tots" step 1. If the latest tag is the installed tag, do the "After an update" checks when the check printed `NEXT:` or the memory note "T3 Tots bot-side checks done for <tag>" is missing or names an older tag, and say what they changed in one line. If the check still lists `changed` or `both` skills, name them once per release in a hand-off (note it in memory): the main chat finishes it. A routine run never applies leftovers at the installed tag, since the user may have skipped one on purpose. Otherwise send nothing and stop. A skill the check calls `yours` is the user's edit and stays.
-2. If a newer tag exists (auto mode), run step 3 a to e, g and h for it. Skills under `ask_the_owner` are never replaced in this run: name them in the message with the three choices ("Skills you edited"). Skip step f: a routine run never deletes a skill. List offline computers instead of retrying them. If neither `t3listen status` nor memory says whether a listener used `--approvals`, don't restart it; it runs the new version from its next login.
+**Notify mode changes nothing but placeholders.** Run "Update T3 Tots" step 1 (the check) and stop there: no step 3, no UpdateSkill for a `changed`, `yours` or `both` skill, whatever the steps below say. Hand off to the main chat what the check found (a newer release with 2 to 4 lines of its notes, `changed` skills an earlier update left behind, `both` skills waiting for a choice), including offline computers and computer repairs, once per changed result, so it can ask "Update to <tag>?". The one thing it still does is the placeholder row of "After an update", which needs no yes. The steps below are for auto mode.
+1. Run "Update T3 Tots" step 1. If the latest tag is the installed tag, run step 3b for any pending or newly detected computer repairs (except deliberate skips), report changes or new failures, then do the "After an update" checks when the check printed `NEXT:` or the memory note "T3 Tots bot-side checks done for <tag>" is missing or names an older tag, and say what they changed in one line. If the check still lists `changed` or `both` skills, name them once per release in a hand-off (note it in memory): the main chat finishes it. A routine run never applies leftover live bot skills at the installed tag, since the user may have skipped one on purpose. Otherwise send nothing and stop. A skill the check calls `yours` is the user's edit and stays.
+2. If a newer tag exists (auto mode), run step 3 a to e, g and h for it. Skills under `ask_the_owner` are never replaced in this run: name them in the message with the three choices ("Skills you edited"). Skip step f: a routine run never deletes a skill. Keep offline computers pending until the next check. If neither `t3listen status` nor memory says whether a listener used `--approvals`, don't restart it; it runs the new version from its next login.
 3. Send one short message: the old and new tag, 2 to 4 lines of the notes, what was updated where, and anything left for the user (offline computers, listeners not restarted yet, skills the release no longer has, skills they edited that are waiting for their choice).
-4. `HASH_MISMATCH`, `REPO_PRIVATE_OR_MISSING` or a failed step installs nothing more. Say what was and wasn't updated, once per tag and error, and note it in memory so later runs stay quiet until the tag or the error changes.
+4. `HASH_MISMATCH`, `REPO_PRIVATE_OR_MISSING` or a failed step installs nothing more. Say what was and wasn't updated, once per tag and error, and note it in memory so later runs stay quiet until the tag or the error changes. Keep checking pending computers even when suppressing duplicate notices.
 
 It updates only T3 Tots scripts and t3-* skills. Never update T3 Code, Node, gh or other tools (t3-update), and never change this bot's picture, description or publish settings.
 

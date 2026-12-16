@@ -10,10 +10,18 @@ Tools also have targets (which computers get them) and purpose. A tool's dest is
 tools folder, which stays flat: tools/windows/ and tools/macos/ files sit next to t3ctl when installed.
 A skill's dest is relative to the agent's skills folder (see `t3ctl skills`).
 """
-import hashlib, json, pathlib, subprocess, sys
+import hashlib, json, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "Deepusleepy/t3-tots"
+SAFE_REL = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
+
+def safe_rel(value, what):
+    if (not isinstance(value, str) or not value or len(value) > 240 or "\\" in value or value.startswith("/")
+            or any(part in ("", ".", "..") for part in value.split("/")) or not SAFE_REL.fullmatch(value)):
+        raise SystemExit(f"BAD_MANIFEST: unsafe {what} {value!r}")
+    return value
 ALL = ["macos", "linux", "windows", "box"]
 TOOLS = [  # repo path, installed path, targets, purpose
     ("tools/t3q.py", "t3q.py", ALL, "read-only T3 database queries"),
@@ -28,8 +36,8 @@ TOOLS = [  # repo path, installed path, targets, purpose
     *[(f"tools/macos/ui-{n}.applescript", f"ui-{n}.applescript", ["macos", "box"], "macOS UI fallback helper")
       for n in ("dump", "menuitem", "model", "press", "type")],
     ("tools/cleanup/scan.py", "cleanup/scan.py", ALL, "read-only disk scan"),
-    ("tools/cleanup/make_report.py", "cleanup/make_report.py", ["box"], "cleanup report builder"),
-    ("tools/report/report.py", "report/report.py", ["box"], "project report builder"),
+    ("tools/cleanup/make_report.py", "cleanup/make_report.py", ALL, "cleanup report builder"),
+    ("tools/report/report.py", "report/report.py", ALL, "project report builder"),
 ]
 
 
@@ -46,6 +54,7 @@ def repo_files(folder):
 
 
 def entry(path, dest, kind, **extra):
+    path, dest = safe_rel(path, "path"), safe_rel(dest, "dest")
     data = (ROOT / path).read_bytes()
     return {"path": path, "dest": dest, "kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), **extra}
 
@@ -55,10 +64,18 @@ def build(version):
     shipped = {p for p, *_ in TOOLS}
     loose = sorted(set(repo_files("tools")) - shipped)
     if loose: raise SystemExit("UNLISTED_TOOL: add these to TOOLS in scripts/make-manifest.py: " + ", ".join(loose))
-    for d in sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir()) if (ROOT / "skills").is_dir() else []:
-        for f in sorted(x for x in d.rglob("*") if x.is_file() and not x.name.startswith(".") and "__pycache__" not in x.parts):
-            rel = f.relative_to(ROOT).as_posix()
-            files.append(entry(rel, f.relative_to(ROOT / "skills").as_posix(), "skill"))
+    for rel in sorted(repo_files("skills")):
+        parts = pathlib.PurePosixPath(rel).parts
+        if len(parts) < 3 or parts[1].startswith(".") or parts[-1].startswith(".") or "__pycache__" in parts:
+            continue
+        files.append(entry(rel, "/".join(parts[1:]), "skill"))
+    seen_paths, seen_dests = set(), set()
+    for f in files:
+        if f["path"] in seen_paths: raise SystemExit(f"BAD_MANIFEST: duplicate path {f['path']}")
+        if f["dest"] in seen_dests: raise SystemExit(f"BAD_MANIFEST: duplicate dest {f['dest']}")
+        seen_paths.add(f["path"]); seen_dests.add(f["dest"])
+    for p, d, targets, _why in TOOLS:
+        if not targets or not set(targets) <= set(ALL): raise SystemExit(f"BAD_MANIFEST: tool {p} has no/unknown targets {targets}")
     return {"name": "t3-tots", "version": version, "repo": f"https://github.com/{REPO}",
             "raw_base": f"https://raw.githubusercontent.com/{REPO}/{version}/",
             "requires": {"python": ">=3.8", "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"},
@@ -66,7 +83,7 @@ def build(version):
 
 
 def main() -> int:
-    version = (ROOT / "VERSION").read_text().strip()
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     m = build(version)
     new = json.dumps(m, indent=1, ensure_ascii=False) + "\n"
     path = ROOT / "manifest.json"

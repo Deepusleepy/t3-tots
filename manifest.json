@@ -1,8 +1,8 @@
 {
  "name": "t3-tots",
- "version": "v1.5.1",
+ "version": "v1.5.12",
  "repo": "https://github.com/Deepusleepy/t3-tots",
- "raw_base": "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.1/",
+ "raw_base": "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/",
  "requires": {
   "python": ">=3.8",
   "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"
@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 27675,
-   "sha256": "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023",
+   "bytes": 42228,
+   "sha256": "d6689962282fe34162ed0b61831d8bdfdc75f8e1d31fc150b4d1291f3792e609",
    "targets": [
     "macos",
     "linux",
@@ -26,8 +26,8 @@
    "path": "tools/thread-match.js",
    "dest": "thread-match.js",
    "kind": "tool",
-   "bytes": 3083,
-   "sha256": "4127b89c1a4235c970e02bf450d227402ed4bf6d98b927e148463c1352918113",
+   "bytes": 12203,
+   "sha256": "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 83119,
-   "sha256": "a72400871c4ed86aece4712db083d9d01406248d87d48fd9785cf9047fc0028d",
+   "bytes": 103276,
+   "sha256": "e2f6a83e10598ac70aa8462ca13475cb42350c8e920e2dce0abb9453fd16a427",
    "targets": [
     "macos",
     "linux",
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 117981,
-   "sha256": "0f1ca1c6f0266b950a451b5bf8120a1e1d969375584c8c804e70c203c5aef2e8",
+   "bytes": 138341,
+   "sha256": "e609724bc2c3ae48fafbeb7dc0ff4e9a98d04fb6288bed1e9e0dc20a49c2c3de",
    "targets": [
     "macos",
     "linux",
@@ -92,8 +92,8 @@
    "path": "tools/export.js",
    "dest": "export.js",
    "kind": "tool",
-   "bytes": 7574,
-   "sha256": "666093930cf3f2cafa270e7859635d243e81e490d4d8fee4f89da8e1c522773b",
+   "bytes": 7429,
+   "sha256": "55c4bd875a4dc371698c8830e312d6d4e86c53a08ba74ded9407d609827b0625",
    "targets": [
     "macos",
     "linux",
@@ -106,8 +106,8 @@
    "path": "tools/survey.js",
    "dest": "survey.js",
    "kind": "tool",
-   "bytes": 5393,
-   "sha256": "2b7626993882eb6fccfef6bca90d366c8c3a3bc54542013e99882f36890047a1",
+   "bytes": 4534,
+   "sha256": "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea",
    "targets": [
     "macos",
     "linux",
@@ -120,8 +120,8 @@
    "path": "tools/t3ui",
    "dest": "t3ui",
    "kind": "tool",
-   "bytes": 1948,
-   "sha256": "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f",
+   "bytes": 2047,
+   "sha256": "ec034293a33a4127047e96f7dfa9256a0156e986574823db6049c94cce1c5cf6",
    "targets": [
     "macos",
     "box"
@@ -192,8 +192,8 @@
    "path": "tools/cleanup/scan.py",
    "dest": "cleanup/scan.py",
    "kind": "tool",
-   "bytes": 12081,
-   "sha256": "d2d4328dc9914c04f4d1ed83c746da2d82db0b4b5edbc703d04091f51e2ebc2c",
+   "bytes": 14644,
+   "sha256": "700de7c70d5a7f3f97fcfe7f3d3c36c8c281b933f0ac1d3a1a2f0ab0f52619cc",
    "targets": [
     "macos",
     "linux",
@@ -206,9 +206,12 @@
    "path": "tools/cleanup/make_report.py",
    "dest": "cleanup/make_report.py",
    "kind": "tool",
-   "bytes": 15071,
-   "sha256": "a43ec1beb22c61460df490da170403c755b11431d48dc81ad65d190def9f00ca",
+   "bytes": 16065,
+   "sha256": "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673",
    "targets": [
+    "macos",
+    "linux",
+    "windows",
     "box"
    ],
    "purpose": "cleanup report builder"
@@ -217,9 +220,12 @@
    "path": "tools/report/report.py",
    "dest": "report/report.py",
    "kind": "tool",
-   "bytes": 8057,
-   "sha256": "f36cce5f7a06c95a3c2e7ac66ecf06c9b8627c5c0ee803e12845308a2cada84a",
+   "bytes": 8736,
+   "sha256": "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f",
    "targets": [
+    "macos",
+    "linux",
+    "windows",
     "box"
    ],
    "purpose": "project report builder"
@@ -228,15 +234,15 @@
    "path": "skills/t3-checkup/SKILL.md",
    "dest": "t3-checkup/SKILL.md",
    "kind": "skill",
-   "bytes": 1538,
-   "sha256": "202b58438b119c540fd44c83b244f108598a7dc0a26760e5be44cd256221a75a"
+   "bytes": 2792,
+   "sha256": "24a6bc4b9e7f6cc67d63e9aec08447f8fbe697a3166425ba6980c822ad741576"
   },
   {
    "path": "skills/t3-cleanup/SKILL.md",
    "dest": "t3-cleanup/SKILL.md",
    "kind": "skill",
-   "bytes": 19970,
-   "sha256": "8ea8b27880aac981330a40b8976a1a9db963ed37ab828bbb69382e9cb87afa39"
+   "bytes": 18055,
+   "sha256": "f3463a983c9e34d009b0b4fd1e03423523c942165814699e2d201b5e36f7a040"
   },
   {
    "path": "skills/t3-digest/SKILL.md",
@@ -249,8 +255,8 @@
    "path": "skills/t3-event/SKILL.md",
    "dest": "t3-event/SKILL.md",
    "kind": "skill",
-   "bytes": 5985,
-   "sha256": "984b9ca3e66f7f9a0e6b04fc3624aa88bfb09b69ff324d8d863190edcf423d5f"
+   "bytes": 5380,
+   "sha256": "58ab480dee9a6d8ab1829975956e194ead71bcaea4736209071af876d28b0ba3"
   },
   {
    "path": "skills/t3-get-output/SKILL.md",
@@ -263,8 +269,8 @@
    "path": "skills/t3-getting-started/SKILL.md",
    "dest": "t3-getting-started/SKILL.md",
    "kind": "skill",
-   "bytes": 16106,
-   "sha256": "69f4057743f278f1aceb6dc3e8fb20a919d75d3b84b1d0c555d30c97afff5e72"
+   "bytes": 16150,
+   "sha256": "4a22307a37617733dba114e8c910725f72679bcbe1d31b54e406fa71eb8c55cd"
   },
   {
    "path": "skills/t3-handoff/SKILL.md",
@@ -277,8 +283,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 62589,
-   "sha256": "9ee762ac6b9aea1014026f50d642888d113b3732fe78707458bc2ee72436198b"
+   "bytes": 67901,
+   "sha256": "d13122e58f0bf1ccab7d441c1367d78e67215e7b40cc264a7423bf769d13c47a"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -291,8 +297,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 25431,
-   "sha256": "dca5e5cee5e2e379706bc2bfded361caeeb82df1d3dfdde3806dac4affdd86ff"
+   "bytes": 17175,
+   "sha256": "530e2fe2fad31ac485c1fbd2d1c56ed6b7271ac6ea5301203266bc2dc4b5983f"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",
@@ -305,8 +311,8 @@
    "path": "skills/t3-project-report/SKILL.md",
    "dest": "t3-project-report/SKILL.md",
    "kind": "skill",
-   "bytes": 1534,
-   "sha256": "3aab9ac6170d23789b084736f30a034f81993b767859f1376f3a22ae2f859601"
+   "bytes": 2927,
+   "sha256": "b5ee1b34f9d970f3bc9691c209a3680387aa057584a67419fef3c8178a3eb70b"
   },
   {
    "path": "skills/t3-project-tracker/SKILL.md",
@@ -319,8 +325,8 @@
    "path": "skills/t3-reference/SKILL.md",
    "dest": "t3-reference/SKILL.md",
    "kind": "skill",
-   "bytes": 11860,
-   "sha256": "5719563801730b1e9f0e488764a686498d46145935b490656bfa2b9fbd7ec248"
+   "bytes": 14511,
+   "sha256": "0b406c39fc77293982aeea30fa4f6893e6d33cd7ce8f476dcd50abd2799329e2"
   },
   {
    "path": "skills/t3-routes/SKILL.md",
@@ -368,8 +374,8 @@
    "path": "skills/t3-tots-rules/SKILL.md",
    "dest": "t3-tots-rules/SKILL.md",
    "kind": "skill",
-   "bytes": 21899,
-   "sha256": "0315a9a7682959eeaf90623afc0e837e72d5b2dd2b01f316a6b711fe8683631f"
+   "bytes": 19146,
+   "sha256": "c27da4c31ca3229d9b8033aef1a6e2f715cef8d596cac9b51417f60a83c5e226"
   },
   {
    "path": "skills/t3-update/SKILL.md",

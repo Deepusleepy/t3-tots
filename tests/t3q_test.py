@@ -43,6 +43,37 @@ class T3qTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.dir = tmp.name
 
+    def test_indexed_and_unindexed_reports_agree(self):
+        make_db(self.dir, legacy_approvals=True, extra_threads=True)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("insert into orchestration_v2_projection_runs values ('later', 't-queued', 2, 'completed', ?, ?, '{}')", (iso(1), iso(0.5)))
+            db.execute("insert into orchestration_v2_projection_messages values ('t-queued', 'assistant', ?, ?)",
+                       (iso(0.5), json.dumps({"text": "Use the revised plan?"})))
+            db.executemany("insert into projection_pending_approvals values ('t-ask', ?)", [("pending",), ("pending",), ("closed",)])
+            db.commit()
+        finally:
+            db.close()
+        def reports():
+            return [run(self.dir, cmd, rc=True, T3_Q="notchbot pm") for cmd in ("overview", "waiting", "projects", "thread")]
+        before = reports()
+        self.assertIn("Demo", before[2][0])
+        self.assertIn("THREAD Notchbot PM", before[3][0])
+        for out, status in before:
+            self.assertEqual(status, 0, out)
+        for out, _ in before[:2]:
+            self.assertIn("Asks a question", out)
+        self.assertIn("Use the revised plan?", before[1][0])
+        self.assertIn("2 pending approval(s)", before[1][0])
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            for table in ("messages", "runs", "runtime_requests"):
+                db.execute(f"create index by_thread_{table} on orchestration_v2_projection_{table}(thread_id)")
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual(before, reports())
+
     def test_waiting_works_without_the_old_approvals_table(self):
         make_db(self.dir)
         out = run(self.dir, "waiting")
@@ -51,9 +82,36 @@ class T3qTest(unittest.TestCase):
         self.assertIn("Asks a question", out)
         self.assertIn("3 thread(s) waiting on you", out)
 
+    def test_waiting_keeps_the_question_after_a_private_header(self):
+        make_db(self.dir)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("update orchestration_v2_projection_messages set payload_json=? where thread_id='t-done'",
+                       (json.dumps({"text": "Authorization: Bot sample-value\nShould we continue?"}),))
+            db.commit()
+        finally:
+            db.close()
+        out = run(self.dir, "waiting")
+        self.assertIn("[redacted] Should we continue?", out)
+        self.assertNotIn("sample-value", out)
+
     def test_waiting_still_reads_the_old_approvals_table(self):
         make_db(self.dir, legacy_approvals=True)
-        self.assertNotIn("T3_SCHEMA_CHANGED", run(self.dir, "waiting"))
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("insert into projection_pending_approvals values ('t-ask', 'pending')")
+            db.execute("insert into orchestration_v2_projection_threads values ('t-spawn-ask', 'p1', 'Spawned helper asking', ?, ?, null, null, ?)",
+                       (iso(1), iso(1), json.dumps({"creationSource": "mcp"})))
+            db.execute("insert into orchestration_v2_projection_messages values ('t-spawn-ask', 'assistant', ?, ?)",
+                       (iso(0.5), json.dumps({"text": "Want me to continue?"})))
+            db.commit()
+        finally:
+            db.close()
+        out = run(self.dir, "waiting")
+        self.assertNotIn("T3_SCHEMA_CHANGED", out)
+        self.assertIn("1 pending approval(s)", out)
+        self.assertNotIn("Spawned helper asking", out)
+        self.assertIn("3 thread(s) waiting on you", out)
 
     def test_held_queue_is_waiting_not_running(self):
         make_db(self.dir)
@@ -113,6 +171,25 @@ class T3qTest(unittest.TestCase):
         out = run(self.dir, "projects")
         self.assertIn("Demo", out); self.assertNotIn("T3_SCHEMA_CHANGED", out)
 
+    def test_thread_status_does_not_refresh_the_git_index(self):
+        make_db(self.dir, extra_threads=True)
+        root = os.path.join(self.dir, "project")
+        subprocess.run(["git", "init", "-q", root], check=True)
+        path = os.path.join(root, "example.txt")
+        with open(path, "w") as f: f.write("example")
+        subprocess.run(["git", "-C", root, "add", "example.txt"], check=True)
+        os.utime(path, (1000000000, 1000000000))
+        index = os.path.join(root, ".git", "index")
+        with open(index, "rb") as f: before = f.read()
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        db.execute("update orchestration_v2_projection_threads set payload_json=? where thread_id='t-settled'",
+                   (json.dumps({"worktreePath": root, "branch": "test-branch"}),))
+        db.commit(); db.close()
+        out = run(self.dir, "thread", T3_Q="t-settled")
+        self.assertIn("uncommitted files 1", out)
+        self.assertIn("branch test-branch", out)
+        with open(index, "rb") as f: self.assertTrue(f.read() == before)
+
     def test_thread_picks_clear_match(self):
         make_db(self.dir, extra_threads=True)
         out = run(self.dir, "thread", T3_Q="notchbot pm")
@@ -127,6 +204,22 @@ class T3qTest(unittest.TestCase):
         out = run(self.dir, "thread", T3_Q="snig review")
         self.assertIn("AMBIGUOUS", out); self.assertIn("Snig review round", out); self.assertIn("Snig review pass", out)
         self.assertNotIn("THREAD ", out)
+
+    def test_thread_ranking_keeps_older_stronger_matches_and_stable_ties(self):
+        make_db(self.dir)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            for i in range(12):
+                title = "Review plan" if i == 11 else "Review plan 1"
+                db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?,null,null,?)",
+                           (f"candidate-{i}", "p1", title, iso(i), iso(i), "{}"))
+            db.commit()
+        finally: db.close()
+        out, code = run(self.dir, "thread", rc=True, T3_Q="review plan")
+        self.assertEqual(code, 1, out)
+        self.assertIn("AMBIGUOUS: 8 threads", out)
+        self.assertEqual([line.split(" id ")[-1] for line in out.splitlines() if line.startswith("- ")],
+                         ["candidate-11"] + [f"candidate-{i}" for i in range(7)])
 
     def test_thread_no_good_match(self):
         make_db(self.dir, extra_threads=True)
@@ -151,6 +244,7 @@ class T3qTest(unittest.TestCase):
         self.assertIn("THREAD Spawned helper task", run(self.dir, "thread", script=installed, T3_Q="spawned helper task"))
         self.assertNotIn("agent-spawned by project", run(self.dir, "overview", script=installed))
 
+    @unittest.skipIf(sys.platform == "win32", "NTFS allocates real 5 GB blocks on truncate without FSCTL_SET_SPARSE")
     def test_health_size_skips_secret_folders_and_files_in_any_case(self):
         make_db(self.dir)
         for rel in ("Secrets/blob", "SECRETS2/blob", "Auth.json", "MyToken.txt", "x/Credentials.db", "oauth/blob", "AuthSessions/blob", ".env", "keys/id_rsa", "x/server.pem", ".ssh/blob", ".gnupg/blob", "HTTPAuth.json", "getHTTPAuth.ts", "XMLAuth.json"):
@@ -240,5 +334,82 @@ class T3qTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"ESTIMATES: 8\.0M tokens .* \$8\.25")
         self.assertRegex(out, r"m: 8\.0M tok \S+ \$8\.25")
+
+    def test_unreadable_usage_cache_requests_refresh_instead_of_reporting_zero(self):
+        make_db(self.dir)
+        for data in ('{"files":null}', '{"files":{},"models":42}', '[]', '{"files":'):
+            with self.subTest(data=data):
+                with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f:
+                    f.write(data)
+                out, code = run(self.dir, "usage", rc=True)
+                self.assertEqual(code, 1)
+                self.assertIn("NO_USAGE_CACHE", out)
+                self.assertNotIn("ESTIMATES", out)
+
+    def test_usage_skips_malformed_records_before_deduplication(self):
+        make_db(self.dir)
+        now = int(dt.datetime.now().timestamp() * 1000)
+        good = [now, 0, 0, 1_000_000, 0, 0, 0, 0, "same", 2.5]
+        bad = [[now], [10**25] + good[1:], "junk", None, ["oops", 0, 0, 1, 0, 0, 0],
+               [now, 0, 0, 999, {}, 0, 0, 0, "same"], good[:8] + [["id"]],
+               [now, [], 0, 1, 0, 0, 0], good[:9] + [None, {}]]
+        cache = {"models": ["m"], "files": {"a": {"p": "codex", "r": bad + [good], "t": [good]}}}
+        with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        out, code = run(self.dir, "usage", rc=True)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"ESTIMATES: 1\.0M tokens .* \$2\.50")
+        self.assertIn("9 malformed usage record", out)
+
+    def test_usage_negative_model_index_does_not_bill_last_model(self):
+        make_db(self.dir)
+        rates = {"expensive": {"input_cost_per_token": 10e-6, "output_cost_per_token": 0}}
+        with open(os.path.join(self.dir, "usage-model-rates.json"), "w", encoding="utf-8") as f: json.dump({"document": rates}, f)
+        now = int(dt.datetime.now().timestamp() * 1000)
+        cache = {"models": ["expensive"], "files": {"a.jsonl": {"p": "codex", "r": [[now, -1, 0, 1_000_000, 0, 0, 0, 0, "k1", None, 0]], "t": []}}}
+        with open(os.path.join(self.dir, "usage-scan-cache-v9.json"), "w", encoding="utf-8") as f: json.dump(cache, f)
+        out, code = run(self.dir, "usage", rc=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("-1: 1.0M tok", out)
+        self.assertIn("$0.00", out)
+
+    def test_size_scan_finishes_when_a_folder_disappears_during_iteration(self):
+        import threading
+        from unittest.mock import patch
+        with open(T3Q, encoding="utf-8") as f: src = f.read()
+        ns = {"os": os, "secret_name": lambda name: False}
+        exec(src[src.index("def _dir_size("):src.index("def _bind_host(")], ns)
+        bad = os.path.join(self.dir, "gone")
+        os.mkdir(bad)
+        good = os.path.join(self.dir, "good")
+        os.mkdir(good)
+        with open(os.path.join(good, "ok"), "wb") as f: f.write(b"OK")
+        scan = os.scandir
+        class Vanished:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def __iter__(self): raise FileNotFoundError()
+        totals = []
+        with patch("os.scandir", lambda p: Vanished() if p == bad else scan(p)):
+            worker = threading.Thread(target=lambda: totals.append(ns["_dir_size"](self.dir)), daemon=True)
+            worker.start()
+            worker.join(3)
+        self.assertEqual(totals, [2])
+
+    def test_dir_size_skips_secrets_cross_platform_and_bind_host_allows_ipv6_loopback(self):
+        with open(T3Q, encoding="utf-8") as f: src = f.read()
+        ns = {}
+        exec("import os, re\n" + src[src.index("HOME = os.path.expanduser"):src.index("def loc")], ns)
+        exec("import os, re\n" + src[src.index("SENSITIVE_NAME = r"):src.index("def health():")], ns)
+        for rel, size in (("Secrets/a", 4000), ("Auth.json", 4000), ("sub1/author.md", 1234), ("sub2/notes.txt", 2345), ("sub3/deep/x.bin", 3456)):
+            p = os.path.join(self.dir, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f: f.write(b"x" * size)
+        self.assertEqual(ns["_dir_size"](self.dir, workers=4), 1234 + 2345 + 3456)
+        self.assertEqual(ns["_bind_host"]("::1:3773", 3773), "::1")
+        self.assertEqual(ns["_bind_host"]("::1.3773", 3773), "::1")
+        self.assertEqual(ns["_bind_host"]("[::]:3773", 3773), "[::]")
+        self.assertEqual(ns["_bind_host"]("0.0.0.0:3773", 3773), "0.0.0.0")
+        wre = ns["_make_home_re"](r"C:\Acct\me", ignore_case=True)
+        self.assertEqual(wre.sub("~", r"at C:\Acct\me. PS c:/acct/me> dir C:\Acct\mentor\x"), r"at ~. PS ~> dir C:\Acct\mentor\x")
 
 if __name__ == "__main__": unittest.main(verbosity=1)

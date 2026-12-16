@@ -4,6 +4,49 @@ const assert = require("node:assert/strict");
 const path = require("path");
 const t = require(path.join(__dirname, "..", "tools", "t3ctl"));
 
+test("a slow writer keeps its lock, then a crashed writer's lock can be recovered", () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3-lock-"));
+  const { withFileLock } = require("../tools/thread-match");
+  const file = path.join(dir, "record"), lock = file + ".lock";
+  try {
+    withFileLock(file, () => {
+      fs.utimesSync(lock, 1, 1);
+      assert.equal(withFileLock(file, () => "entered", { waitMs: 0, busy: () => "busy" }), "busy");
+    });
+    const dead = Number(require("node:child_process").execFileSync(process.execPath, ["-p", "process.pid"]));
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, dead + "." + require("node:crypto").randomUUID()), "");
+    fs.utimesSync(lock, 1, 1);
+    assert.equal(withFileLock(file, () => "entered", { waitMs: 0, busy: () => "busy" }), "entered");
+    assert.equal(fs.existsSync(lock), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("record releases only its own lock and retains the newest valid timestamps", () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3-record-"));
+  try {
+    for (const name of ["t3ctl", "thread-match.js"]) fs.copyFileSync(path.join(__dirname, "../tools", name), path.join(dir, name));
+    const file = path.join(dir, "started-here.json"), lock = file + ".lock";
+    const rows = Array.from({ length: 5000 }, (_, i) => [String(i), new Date(1e12 + i).toISOString()]);
+    fs.writeFileSync(file, JSON.stringify({ ...Object.fromEntries(rows), invalid: "bad date" }));
+    const hook = path.join(dir, "swap.js");
+    fs.writeFileSync(hook, `
+      const fs = require("fs"), rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (!to.endsWith("started-here.json")) return;
+        rename(to + ".lock", to + ".old");
+        fs.writeFileSync(to + ".lock", "successor");
+      };
+    `);
+    require("node:child_process").execFileSync(process.execPath, ["-r", hook, path.join(dir, "t3ctl"), "record", "--started", "new"], { timeout: 10000 });
+    const result = JSON.parse(fs.readFileSync(file));
+    assert.equal(Object.keys(result).length, 5000);
+    assert.ok(result.new && result["1"] && !result["0"] && !result.invalid);
+    assert.equal(fs.readFileSync(lock, "utf8"), "successor");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("deliveryOf: classifies where a sent message ended up", () => {
   const p = (runs, items = []) => ({ runs, turnItems: items });
   assert.equal(t.deliveryOf(p([{ userMessageId: "m", status: "running" }]), "m", "r1"), "started");
@@ -30,6 +73,7 @@ test("watchDiff: first check reports, an unchanged second check is silent", () =
   assert.equal(t.watchDiff(undefined, a, 20, now)[0].kind, "first");
   const b = t.watchSnap(th({ activeRunId: "r" }), proj("working"), now + 6e4);
   assert.deepEqual(t.watchDiff(a, b, 20, now + 6e4), []);
+  assert.equal(JSON.stringify(b), JSON.stringify(a), "unchanged watch snapshot serializes identically so watch-state.json is not rewritten");
 });
 test("watchDiff: running to idle is 'finished' with the reply", () => {
   const now = Date.now();
@@ -263,12 +307,14 @@ test("answer: an approval goes through only with --user-approved; decline --redi
   let requests = [], sent = [], runs = [], dispatchMode = "ok";
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url);
+    if (u === "/api/orchestration/shell" && dispatchMode === "lookup" && sent.length) return res.writeHead(503).end();
     if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads: [thread] }));
     if (u === "/api/orchestration/threads/" + thread.id) return res.end(JSON.stringify({ projection: { thread, runs, runtimeRequests: requests.map(({ prompt, reason, ...r }) => r),
       turnItems: requests.map((r) => ({ type: "approval_request", requestId: r.id, requestKind: "command", prompt: r.prompt, reason: r.reason, options })) } }));
     res.statusCode = 404; res.end("{}");
   });
   srv.on("upgrade", (req, sock) => {
+    if (dispatchMode === "handshake" && sent.length) return sock.destroy();
     const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     let buf = Buffer.alloc(0);
@@ -283,6 +329,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
         if (op !== 1) continue;
         const m = JSON.parse(body.toString("utf8")); sent.push(m.payload); requests = requests.map((r) => (r.id === m.payload.requestId ? { ...r, status: "resolved" } : r));
         const isMessage = m.payload.type === "message.dispatch";
+        if (isMessage && dispatchMode === "dropped") return sock.destroy();
         if (isMessage && dispatchMode === "ok") runs.push({ id: `run-${runs.length + 1}`, userMessageId: m.payload.messageId, status: "running" });
         if (isMessage && dispatchMode === "held") runs.push({ id: `run-${runs.length + 1}`, userMessageId: m.payload.messageId, status: "queued", queueHeld: true });
         const exit = isMessage && dispatchMode === "fail" ? { _tag: "Failure", cause: { message: "thread is busy" } } : { _tag: "Success", value: {} };
@@ -308,6 +355,8 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.equal(r.code, 0, r.out); assert.equal(sent.length, 1); assert.equal(sent[0].type, "runtime-request.respond"); assert.equal(sent[0].decision, "decline");
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: accepting needs --request <id>/, "a yes names the request it was given for"); assert.doesNotMatch(r.out, /req-1/, "and the id that is open now is not handed out"); assert.deepEqual(sent, []);
+    r = await ask("git status", "--decision", "accept", "--user-approved", "--request", "1");
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: .*full request id/); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-OLD");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_PENDING/, "the request the user said yes to is gone; the one that opened since is not accepted"); assert.deepEqual(sent, []);
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-1");
@@ -337,12 +386,23 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.match(sent[1].text, /Don't run it again, and don't get around the check/);
     assert.deepEqual(sent[1].dispatchMode, { type: "start_immediately" });
     assert.doesNotMatch(sent[1].text, /git restore|for example/, "the redirect names no command that could discard work");
-    for (const mode of ["fail", "held"]) {
+    for (const mode of ["fail", "lookup", "handshake", "dropped", "held", "unknown"]) {
       dispatchMode = mode; reset("Redo merges with PR names; gate the result", why);
       r = await run("answer", "--thread", thread.id, "--decision", "decline", "--redirect");
       assert.equal(r.code, 1, `${mode}: ${r.out}`); assert.doesNotMatch(r.out, /REDIRECTED:/, mode); assert.equal(sent[0].decision, "decline", mode);
+      const beforeSend = mode === "lookup" || mode === "handshake";
+      assert.deepEqual(sent.map(p => p.type), beforeSend ? ["runtime-request.respond"] : ["runtime-request.respond", "message.dispatch"], mode);
+      if (!beforeSend && mode !== "fail") {
+        if (mode === "held") assert.match(r.out, /Ask the user before starting it/);
+        assert.match(r.out, mode === "held" ? /QUEUE_HELD/ : /SENT_UNCONFIRMED/);
+        assert.doesNotMatch(r.out, /REDIRECT_NOT_DELIVERED|Send it with:|--prompt-file/);
+        assert.match(r.out, /do not send it again/i);
+        continue;
+      }
       const m = r.out.match(/REDIRECT_NOT_DELIVERED: .*Send it with: t3ctl send --thread \S+ --prompt-file (\S+)/);
-      assert.ok(m, `${mode}: ${r.out}`); assert.match(fs.readFileSync(m[1], "utf8"), /Don't run it again/, mode);
+      assert.ok(m, r.out);
+      assert.doesNotMatch(r.out, /SENT_UNCONFIRMED/);
+      assert.match(fs.readFileSync(m[1], "utf8"), /Don't run it again/, mode);
     }
     dispatchMode = "ok";
     reset("rm -rf build");
@@ -350,7 +410,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /REDIRECTED/); assert.deepEqual(sent.map((p) => p.type), ["runtime-request.respond"]);
     requests = [pendingReq("A-42", "rm -rf build"), pendingReq("B-42", "npm install")]; sent = [];
     r = await run("answer", "--thread", thread.id, "--request", "42", "--decision", "accept", "--user-approved");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^AMBIGUOUS/); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: .*full request id/); assert.doesNotMatch(r.out, /A-42|B-42/); assert.deepEqual(sent, []);
     r = await run("answer", "--thread", thread.id, "--decision", "accept", "--user-approved");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^AMBIGUOUS/); assert.deepEqual(sent, []);
     r = await run("answer", "--thread", thread.id, "--request", "B-42", "--decision", "accept", "--user-approved");
@@ -404,7 +464,11 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url);
     if (u === "/api/orchestration/shell") return res.end(JSON.stringify(shell()));
-    if (u.startsWith("/api/orchestration/threads/")) return res.end(JSON.stringify({ projection: projection(u.slice("/api/orchestration/threads/".length)) }));
+    if (u.startsWith("/api/orchestration/threads/")) {
+      const data = projection(u.slice("/api/orchestration/threads/".length));
+      if (data !== undefined) res.end(JSON.stringify({ projection: data }));
+      return;
+    }
     res.statusCode = 404; res.end("{}");
   });
   srv.on("upgrade", (req, sock) => {
@@ -421,10 +485,11 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
         if (op === 8) return sock.end();
         if (op !== 1) continue;
         const m = JSON.parse(body.toString("utf8"));
-        const value = onRpc(m.tag, m.payload);
-        const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
-        const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
-        sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
+        Promise.resolve(onRpc(m.tag, m.payload)).then((value) => {
+          const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
+          const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
+          sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
+        });
       }
     });
     sock.on("error", () => {});
@@ -435,6 +500,99 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
     (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
   return { tmp, run, close: () => srv.close() };
 }
+test("attachments: an invalid later image stops the whole batch before any upload", async () => {
+  const fs = require("node:fs"), calls = [];
+  const f = await fakeT3({
+    shell: () => ({ projects: [{ id: "p", title: "Demo", defaultModelSelection: { model: "m" } }], threads: [] }),
+    onRpc: tag => { calls.push(tag); return { rpcFailure: "unexpected request" }; },
+  });
+  try {
+    const a = path.join(f.tmp, "a.png"), b = path.join(f.tmp, "b.jpg");
+    fs.writeFileSync(a, "image");
+    fs.writeFileSync(b, ""); fs.truncateSync(b, 10 * 1024 * 1024 + 1);
+    const run = files => f.run("new", "--project", "p", "--prompt", "look", "--attach", files.join(","));
+    for (const [files, error] of [[[a, b], /image too large/], [[a, b + ".txt"], /unsupported image type/]]) {
+      const r = await run(files);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, error);
+    }
+    fs.truncateSync(b, 10 * 1024 * 1024);
+    assert.match((await run(Array(9).fill(b))).out, /total image size/);
+    assert.match((await run(Array(101).fill(a))).out, /too many attachments/);
+    assert.deepEqual(calls, []);
+  } finally { f.close(); fs.rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+test("files: scan long command text without dropping deeply nested paths", async () => {
+  const root = path.resolve("demo"), name = path.join(root, "a".repeat(80), ...Array(20).fill("sub"), "made.js");
+  const second = path.join(root, "folder with spaces", "other.js");
+  const f = await fakeT3({
+    shell: () => ({ projects: [{ id: "p", workspaceRoot: root }], threads: [th({ projectId: "p" })] }),
+    projection: () => ({ runs: [{ id: "r", startedAt: "2026-01-01" }], turnItems: [
+      { type: "assistant_message", runId: "r", text: "/a".repeat(30000) + "\n" + name + " " + second + " (created)" },
+    ] }),
+  });
+  try {
+    const r = await f.run("files", "--thread", "th1", "--copy", "no");
+    assert.equal(r.code, 0, r.out);
+    for (const file of [name, second]) assert.ok(r.out.includes(file + "  [mentioned]"), r.out);
+  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+test("fork and diff read history only to validate a run or count turns", async () => {
+  let reads = 0;
+  const calls = [];
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th({ projectId: "proj" })] }),
+    projection: () => {
+      reads++;
+      return { runs: [{ id: "r" }], checkpoints: [{ status: "missing" }, { status: "ok" }] };
+    },
+    onRpc: (tag, payload) => { calls.push(payload); return { diff: "example" }; },
+  });
+  try {
+    const run = (cmd, ...args) => f.run(cmd, "--thread", "th1", ...args);
+    assert.equal((await run("fork")).code, 0);
+    assert.equal((await run("diff", "--turn", "3")).code, 0);
+    assert.equal(reads, 0);
+    assert.deepEqual(calls[0].sourcePoint, { type: "latest_stable" });
+    assert.equal(calls[1].toTurnCount, 3);
+    assert.equal((await run("diff")).code, 0);
+    assert.equal(calls[2].toTurnCount, 1);
+    assert.equal((await run("fork", "--run", "unknown")).code, 1);
+    assert.equal(calls.length, 3);
+    assert.equal(reads, 2);
+  } finally { f.close(); }
+});
+
+test("pr: linked PRs overlap, keep link order and isolate failed checks", async () => {
+  const links = [1, 2, 3, 4].map(number => ({ number, repository: "org/demo" }));
+  const batch = Promise.withResolvers();
+  let active = 0, peak = 0;
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th({ projectId: "proj" })] }),
+    projection: () => ({ thread: { pullRequests: links } }),
+    onRpc: async (tag, { number }) => {
+      if (tag === "pullRequests.summary") {
+        active++;
+        peak = Math.max(peak, active);
+        if (active === 3) batch.resolve();
+        await batch.promise;
+        active--;
+        return { title: "review " + number, state: "open" };
+      }
+      return number === 2 ? { rpcFailure: "checks unavailable" } : { checks: [] };
+    },
+  });
+  const limit = setTimeout(batch.resolve, 5000);
+  try {
+    const r = await f.run("pr", "--thread", "th1");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /org\/demo#1.*review 1.*org\/demo#2.*checks unavailable.*org\/demo#3.*org\/demo#4/s);
+    assert.equal(peak, 3);
+  } finally { clearTimeout(limit); f.close(); }
+});
+
 test("files: a file reached through a linked folder that points outside the project is not copied", async () => {
   const fs = require("fs"), os = require("os");
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-files-"));
@@ -651,4 +809,162 @@ test("usage lists the options skills pass to new, and a held queue tells the bot
   for (const flag of ["--runtime approval-required/auto-accept-edits/auto/full-access", "--title x", "--mode plan", "record --started"]) assert.ok(usage.includes(flag), `usage names ${flag}`);
   const held = require("fs").readFileSync(file, "utf8").match(/QUEUE_HELD: [^`]*/)[0];
   assert.match(held, /Ask the user before starting it/); assert.doesNotMatch(held, /Start it with/);
+});
+
+test("watchSnap: redacts secrets and home folder and treats background waiting as running", () => {
+  const home = require("os").homedir();
+  const s = t.watchSnap(
+    { id: "w1", title: "BG", status: "waiting", activeRunId: null, activityRunStatus: "waiting", updatedAt: "2026-01-01T00:00:00Z", lastError: { message: "bad key " + "ghp_" + "a".repeat(25) } },
+    { turnItems: [{ type: "assistant_message", text: `saved in ${home}/demo with token ` + "sk-ant-" + "b".repeat(25) }], runs: [], runtimeRequests: [] },
+    Date.parse("2026-01-01T00:00:00Z")
+  );
+  assert.equal(s.state, "running");
+  assert.ok(!s.reply.includes("sk-ant-"), s.reply);
+  assert.ok(!s.reply.includes(home), s.reply);
+  assert.ok(!s.error.includes("ghp_"), s.error);
+});
+
+test("send: one queued read followed by a stalled read never claims a resume", async () => {
+  const sent = [];
+  let reads = 0;
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th()] }),
+    onRpc: (_, payload) => { sent.push(payload); return {}; },
+    projection: () => ++reads === 1 ? { runs: [{ id: "r1", status: "queued", userMessageId: sent[0].messageId }] } : undefined,
+  });
+  try {
+    const r = await f.run("send", "--thread", "th1", "--prompt", "hello");
+    assert.equal(r.code, 1, r.out);
+    assert.equal(reads, 2);
+    assert.deepEqual(sent.map(x => x.type), ["message.dispatch"]);
+    assert.match(r.out, /queue was not resumed/i);
+    assert.doesNotMatch(r.out, /resuming the queue didn't start it|--resume/);
+  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+for (const [label, queuedReads, resume] of [
+  ["two early queued snapshots do not resume a message about to start", 2, false],
+  ["a persistently stuck message resumes once and is verified", 4, true],
+]) test("send: " + label, async () => {
+  const dispatched = [];
+  let reads = 0;
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads: [th()] }),
+    onRpc: (_, payload) => { dispatched.push(payload); return {}; },
+    projection: () => ({ runs: [{ id: "r1", status: ++reads <= queuedReads ? "queued" : "running", userMessageId: dispatched[0].messageId }] }),
+  });
+  try {
+    const r = await f.run("send", "--thread", "th1", "--prompt", "hello");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, resume ? /DELIVERY_FIXED/ : /started/);
+    assert.deepEqual(dispatched.map(x => x.type), resume ? ["message.dispatch", "queue.resume"] : ["message.dispatch"]);
+  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+test("waiting run, live: send queues cleanly behind waiting, stop interrupts it, status ignores internal/userOnly requests", async () => {
+  const dispatched = [];
+  const threadObj = { id: "thread-wait-01", title: "BG Task", status: "waiting", activeRunId: null, activityRunStatus: "waiting", updatedAt: "2026-01-01T00:00:00Z", pendingRuntimeRequest: { id: "ti-1", userOnly: true } };
+  const runs = [{ id: "run-wait-1", status: "waiting", startedAt: "2026-01-01T00:00:00Z" }];
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [], threads: [threadObj], archivedThreads: [] }),
+    projection: () => ({ thread: threadObj, runs, turnItems: [], runtimeRequests: [{ id: "int-1", kind: "dynamic_tool_call", status: "pending", createdAt: "2026-01-01T00:00:00Z" }] }),
+    onRpc: (tag, payload) => {
+      if (tag === "orchestration.dispatchCommand") {
+        dispatched.push(payload);
+        if (payload.type === "message.dispatch") runs.push({ id: "run-q-2", status: "queued", userMessageId: payload.messageId });
+        return { ok: true };
+      }
+      return {};
+    },
+  });
+  try {
+    let r = await t3.run("send", "--thread", "thread-wait-01", "--prompt", "follow up");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /queued after background work/);
+    assert.match(r.out, /queued: the thread is waiting on background work/);
+    assert.ok(!dispatched.some((d) => d.type === "queue.resume"), "must not dispatch queue.resume for waiting run");
+    r = await t3.run("stop", "--thread", "thread-wait-01");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /stopped "BG Task"/);
+    assert.ok(dispatched.some((d) => d.type === "run.interrupt" && d.runId === "run-wait-1"), "stop interrupts waiting run");
+    r = await t3.run("status", "--thread", "thread-wait-01", "--json");
+    assert.equal(r.code, 0, r.out);
+    const st = JSON.parse(r.out);
+    assert.equal(st.pendingRequests, 0);
+    assert.equal(st.userOnlyCard, true);
+    assert.equal(st.state, "running");
+  } finally { t3.close(); }
+});
+
+test("t3ctl redacts secrets across read, pending, raw, status, answer confirmation, and newline-prefixed RPC errors", async () => {
+  const sec = "sk-" + "ant-abcdefghijklmnopqrstuvwxyz0123";
+  const sec2 = "gh" + "p_" + "b".repeat(25);
+  const threadObj = { id: "thread-red-01", title: `Fix ${sec}`, status: "idle", updatedAt: "2026-01-01T00:00:00Z" };
+  let resolved = false;
+  const req = { id: "req-red-1", kind: "user_input", status: "pending", createdAt: "2026-01-01T00:00:00Z" };
+  const qItem = {
+    type: "user_input_request", requestId: "req-red-1",
+    questions: [{
+      id: "q1", header: "Key", question: `Pick ${sec}`, allowCustomAnswer: true, required: true,
+      options: [{ label: `Use ${sec}`, value: `wire-${sec}` }, { label: "Plain", value: "plain" }],
+    }],
+  };
+  const t3 = await fakeT3({
+    shell: () => ({ projects: [], threads: [threadObj], archivedThreads: [] }),
+    projection: () => ({
+      thread: threadObj,
+      runs: [{ id: "run-1", status: "completed" }],
+      runtimeRequests: [{ ...req, status: resolved ? "resolved" : "pending" }],
+      turnItems: [{ type: "assistant_message", text: `secretAccessKey: ${sec2}` }, qItem],
+    }),
+    onRpc: (tag, payload) => {
+      if (tag === "orchestration.dispatchCommand" && payload.type === "runtime-request.respond") { resolved = true; return { ok: true }; }
+      if (tag === "orchestration.searchThreads") return { rpcFailure: `failed:\n${sec}` };
+      return {};
+    },
+  });
+  try {
+    for (const args of [["read", "--thread", "thread-red-01"], ["pending", "--thread", "thread-red-01", "--json"], ["status", "--thread", "thread-red-01", "--json"], ["raw", "--thread", "thread-red-01"]]) {
+      const r = await t3.run(...args);
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!r.out.includes(sec) && !r.out.includes(sec2), `${args[0]} leaked secret: ${r.out}`);
+      assert.match(r.out, /\[redacted\]/, args[0]);
+    }
+    const ans = await t3.run("answer", "--thread", "thread-red-01", "--request", "req-red-1", "--pick", "Use [redacted]");
+    assert.equal(ans.code, 0, ans.out);
+    assert.ok(!ans.out.includes(sec), `answer confirmation leaked secret: ${ans.out}`);
+    const errRes = await t3.run("search", "--query", "test");
+    assert.equal(errRes.code, 1);
+    assert.ok(!errRes.out.includes(sec), `RPC error leaked newline-prefixed secret: ${errRes.out}`);
+    assert.match(errRes.out, /\[redacted\]/);
+  } finally { t3.close(); }
+});
+
+test("matchOption: rejects ambiguous cleaned labels instead of falling back to custom answer", () => {
+  const q = {
+    id: "q1", allowCustomAnswer: true, multiSelect: false,
+    options: [
+      { label: "Use " + "sk-" + "ant-aaaaaaaaaaaaaaaaaaaaaaaaaa", value: "v1" },
+      { label: "Use " + "sk-" + "ant-bbbbbbbbbbbbbbbbbbbbbbbbbb", value: "v2" },
+    ],
+  };
+  assert.throws(() => t.buildAnswer(q, "Use [redacted]", true), /AMBIGUOUS/);
+  assert.equal(t.buildAnswer(q, "2", true), "v2");
+});
+
+test("watch keeps credentials out of unreadable-thread notices and saved errors", async () => {
+  const fs = require("node:fs");
+  const t3 = await fakeT3({ shell: () => ({ projects: [], threads: [], archivedThreads: [] }) });
+  try {
+    const query = "accessToken=watchDummyValue";
+    const state = path.join(t3.tmp, "watch-test.json");
+    const run = () => t3.run("watch", "--thread", query, "--state", state, "--json");
+    const first = await run();
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /unreadable/);
+    assert.doesNotMatch(first.out + fs.readFileSync(state, "utf8"), /watchDummyValue/);
+    const again = await run();
+    assert.equal(again.code, 0, again.out);
+    assert.equal(again.out.trim(), "");
+  } finally { t3.close(); }
 });
