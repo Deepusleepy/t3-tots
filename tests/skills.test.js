@@ -67,6 +67,8 @@ test("keeps a skill edited here unless --force, and backs it up outside --to", (
   const src = release({ "t3-a": "a2\n" });
   assert.match(run("install", "--from", src, "--to", to).out, /kept: changed here/);
   assert.equal(read(to, "t3-a", "SKILL.md"), "mine\n");
+  assert.equal(run("install", "--from", src, "--to", to, "--force=false").code, 0);
+  assert.equal(read(to, "t3-a", "SKILL.md"), "mine\n", "--force=false is off");
   const r = run("install", "--from", src, "--to", to, "--force");
   assert.equal(read(to, "t3-a", "SKILL.md"), "a2\n");
   const backup = r.out.match(/old copy: (.+)/)[1].trim();

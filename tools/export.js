@@ -4,7 +4,7 @@ const fs=require("fs"),path=require("path"),os=require("os");
 const die=(c,m)=>{console.error(c+": "+m);process.exit(1)};
 const {validateRuntime,clean}=(()=>{try{return require("./thread-match")}catch(e){if(e.code!=="MODULE_NOT_FOUND")throw e;die("TOOLS_INCOMPLETE","thread-match.js must be next to export.js. Reinstall the tools (t3-install-tools).")}})();
 // args like t3ctl: --key value, --key=value (use = for a value that starts with --), --flag
-const args=(v)=>{const o={};for(let i=0;i<v.length;i++){if(!v[i].startsWith("--"))continue;const eq=v[i].indexOf("=");if(eq>2){o[v[i].slice(2,eq)]=v[i].slice(eq+1);continue}
+const args=(v)=>{const o={};for(let i=0;i<v.length;i++){if(!v[i].startsWith("--"))die("USAGE",`unexpected "${v[i].slice(0,40)}": a value with spaces must be quoted as one argument`);const eq=v[i].indexOf("=");if(eq>2){o[v[i].slice(2,eq)]=v[i].slice(eq+1);continue}
  o[v[i].slice(2)]=v[i+1]!==undefined&&!v[i+1].startsWith("--")?v[++i]:true}return o};
 const a=args(process.argv.slice(2));
 for(const k of Object.keys(a))if(!["project","days","out"].includes(k))die("USAGE",`unknown option --${k} (export.js --project <id|folder|title|all> [--days 14] [--out file.json])`);
