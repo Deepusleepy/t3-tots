@@ -1,8 +1,8 @@
 {
  "name": "t3-tots",
- "version": "v1.6.0",
+ "version": "v1.6.1",
  "repo": "https://github.com/Deepusleepy/t3-tots",
- "raw_base": "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.0/",
+ "raw_base": "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/",
  "requires": {
   "python": ">=3.8",
   "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"
@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 43655,
-   "sha256": "1bdf95a4e420c7d8481a4af5a4ff8986bf0e94db923eb276cf0f16bf7ff83707",
+   "bytes": 46538,
+   "sha256": "7b139a42674d806ffde9e449aabac091a48dd26964f6b9799b9076d804f53877",
    "targets": [
     "macos",
     "linux",
@@ -26,8 +26,8 @@
    "path": "tools/thread-match.js",
    "dest": "thread-match.js",
    "kind": "tool",
-   "bytes": 12700,
-   "sha256": "43e1ae9c53533df1515b39141fd77241fdb5e46ccfeac404d20a5ebef9534be6",
+   "bytes": 16319,
+   "sha256": "832611b585695ee3c48f26672f6d04b4f7393a4e8980e1da97a04924ca28057d",
    "targets": [
     "macos",
     "linux",
@@ -40,8 +40,8 @@
    "path": "tools/t3ctl",
    "dest": "t3ctl",
    "kind": "tool",
-   "bytes": 110376,
-   "sha256": "9f2a34336222447a22b1717a850db1f6d50beaab53ad15de01d0b36ab48f2d7b",
+   "bytes": 111327,
+   "sha256": "148daa5ae8e34fcd31880ca19046910f0328d331952b6a25d1cf5d2651e5df7d",
    "targets": [
     "macos",
     "linux",
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 146699,
-   "sha256": "ca4f085f001a5d44b6ca325606bec6c288bf487a788a71398aae52e70184986e",
+   "bytes": 151441,
+   "sha256": "8af2234cbcf78d1818b4ec71d2fdade4bf25e33f80f167a29fd4dcc2fe5c278a",
    "targets": [
     "macos",
     "linux",
@@ -235,7 +235,7 @@
    "dest": "t3tots_fetch.py",
    "kind": "fetcher",
    "bytes": 43339,
-   "sha256": "855923c765660e706e34d0e4ab4ef97a948558177853f852010c416a1b8c025f"
+   "sha256": "17df7aa8da0d3189e74a8273f3788f0ef2a657dc077e6149d971d0876d18c795"
   },
   {
    "path": "skills/t3-checkup/SKILL.md",
@@ -277,7 +277,7 @@
    "dest": "t3-getting-started/SKILL.md",
    "kind": "skill",
    "bytes": 16188,
-   "sha256": "65283002d8efdb3e1f89bfd620ae6322256d1bd5ecc6d1995937adeda35129a0"
+   "sha256": "1fd8aa0f5aa1dcd8d7413dd6a503cf621e771b96ef548fb8874aba7f073977e4"
   },
   {
    "path": "skills/t3-handoff/SKILL.md",
@@ -291,7 +291,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 26323,
-   "sha256": "0029c081de43c3288d46f606fbb2e5bfb8ebb2083c75bfa2e3d42d9099a5c69c"
+   "sha256": "dcb9ea254f716355863b5da1e7cb283c1a4509f8ef48dad0899ce2e016ca2390"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -332,8 +332,8 @@
    "path": "skills/t3-reference/SKILL.md",
    "dest": "t3-reference/SKILL.md",
    "kind": "skill",
-   "bytes": 11841,
-   "sha256": "cbd0a37243871d45e02117617a0bc7b58cdc6a0549db84ac3a7bc6afb065b85b"
+   "bytes": 11918,
+   "sha256": "42c8b9039e391c26e48e6eb4a98aea72cef27acae75acdd621fd7988c89d43b3"
   },
   {
    "path": "skills/t3-routes/SKILL.md",

@@ -191,4 +191,51 @@ function maskFields(value, key, mask) {
 }
 const redactValue = (value, key = "") => maskFields(value, key, redact);
 const cleanEvent = (value, key = "") => maskFields(value, key, clean);
-module.exports = { withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+const threadPath = (id) => `/api/orchestration/threads/${encodeURIComponent(id)}`;
+async function recentThread(request, id, holds) {
+  const response = await request(`${threadPath(id)}/bounded`);
+  if (!response.ok) return null;
+  const { projection } = await response.json().catch(() => ({}));
+  return projection && holds(projection) ? projection : null;
+}
+const itemText = (item) => item.text ?? item.content ?? (item.message && item.message.text);
+const isReply = (item) => item.type === "assistant_message" && typeof itemText(item) === "string" && /\S/.test(itemText(item));
+const ownRows = (projection) => (projection.visibleTurnItems || []).filter((row) => row.visibility === "local").map((row) => row.item);
+const byOrdinal = (projection) => [...(projection.runs || [])].sort((a, b) => a.ordinal - b.ordinal);
+const unbroken = (runs) => runs.every((run, i) => !i || run.ordinal === runs[i - 1].ordinal + 1);
+const neverSent = (run) => run.status === "cancelled" && !run.startedAt;
+const isHidden = (run) => run.status === "queued" || run.status === "rolled_back";
+const holdsEveryMessage = (projection) => { const runs = byOrdinal(projection); return unbroken(runs) && !runs.some(isHidden); };
+function holdsLastReply(projection) {
+  const reply = (projection.turnItems || []).findLast(isReply), run = reply && (projection.runs || []).find((r) => r.id === reply.runId);
+  return !!run && holdsRunsAfter(projection, run) && !projection.runs.some((r) => r.status === "rolled_back");
+}
+const holdsRunsAfter = (projection, run) => unbroken(byOrdinal(projection).filter((r) => r.ordinal >= run.ordinal));
+function holdsRequestCard(projection, request) {
+  return ownRows(projection).some((item) => item.requestId === request.id && (item.type === "user_input_request" || item.type === "approval_request"));
+}
+const latestOf = (projection, picks) => byOrdinal(projection).filter(picks).at(-1);
+const startsBefore = (projection, run) => { const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal])); return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal); };
+function holdsLastStartedRun(projection) {
+  const run = latestOf(projection, (r) => r.startedAt);
+  return !!run && run.status !== "rolled_back" && holdsRunsAfter(projection, run) && startsBefore(projection, run);
+}
+function holdsLastTurnCount(projection, isSettled) {
+  const run = latestOf(projection, isSettled);
+  return !!run && holdsRunsAfter(projection, run) && (projection.checkpoints || []).some((c) => c.runId === run.id && c.appRunOrdinal > 0 && (c.status === "ready" || c.status === "missing"));
+}
+function holdsRunEnd(projection, run) {
+  const own = (projection.turnItems || []).filter((item) => item.runId === run.id);
+  const needsError = run.status === "failed" || run.status === "error";
+  if (own.some(isReply) && (!needsError || own.some((item) => item.type === "error"))) return true;
+  return startsBefore(projection, run);
+}
+function holdsRunsSince(projection, since) {
+  const rows = ownRows(projection), runs = byOrdinal(projection);
+  if (!rows.length || !(Date.parse(rows[0].startedAt) < since)) return false;
+  const first = runs.findIndex((run) => run.id === rows.find((item) => item.runId)?.runId);
+  if (first < 0) return false;
+  const shown = runs.slice(first);
+  return unbroken(shown) && shown.every((run) => !run.completedAt || Date.parse(run.completedAt) < since || holdsRunEnd(projection, run));
+}
+module.exports = { threadPath, recentThread, neverSent, holdsLastReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

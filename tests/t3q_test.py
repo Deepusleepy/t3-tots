@@ -33,6 +33,14 @@ def make_db(folder, extra_threads=False):
     db.execute("insert into orchestration_v2_projection_runtime_requests values ('t-done', 'command', 'pending', ?, '{}')", (iso(2),))
     db.commit(); db.close()
 
+def index_db(folder):
+    db = sqlite3.connect(os.path.join(folder, "statev2.sqlite"))
+    try:
+        for table in ("messages", "runs", "runtime_requests"):
+            db.execute(f"create index by_thread_{table} on orchestration_v2_projection_{table}(thread_id)")
+        db.commit()
+    finally: db.close()
+
 def run(folder, cmd, rc=False, script=T3Q, **env_extra):
     env = {**os.environ, "T3_HOME": folder, **env_extra}
     r = subprocess.run([sys.executable, script, cmd], capture_output=True, text=True, env=env, timeout=60)
@@ -62,13 +70,7 @@ class T3qTest(unittest.TestCase):
         for out, _ in before[:2]:
             self.assertIn("Asks a question", out)
         self.assertIn("Use the revised plan?", before[1][0])
-        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
-        try:
-            for table in ("messages", "runs", "runtime_requests"):
-                db.execute(f"create index by_thread_{table} on orchestration_v2_projection_{table}(thread_id)")
-            db.commit()
-        finally:
-            db.close()
+        index_db(self.dir)
         self.assertEqual(before, reports())
 
     def test_waiting_works_without_the_old_approvals_table(self):
@@ -152,6 +154,18 @@ class T3qTest(unittest.TestCase):
         make_db(self.dir, extra_threads=True)
         self.assertNotIn("Old work touched today", run(self.dir, "overview", T3_DAYS="3"))
         self.assertIn("Old work touched today", run(self.dir, "overview", T3_DAYS="30"))
+
+    def test_a_reply_newer_than_the_threads_own_update_still_counts_as_recent(self):
+        make_db(self.dir, extra_threads=True)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("update orchestration_v2_projection_threads set updated_at=? where thread_id='t-ask'", (iso(24 * 20),)); db.commit()
+        finally: db.close()
+        self.assertIn("Asks a question", run(self.dir, "overview"))
+        self.assertIn("Asks a question", run(self.dir, "waiting", T3_DAYS="7"))
+        index_db(self.dir)
+        self.assertIn("Asks a question", run(self.dir, "overview"))
+        self.assertIn("Asks a question", run(self.dir, "waiting", T3_DAYS="7"))
 
     def test_projects_last_uses_activity(self):
         make_db(self.dir, extra_threads=True)

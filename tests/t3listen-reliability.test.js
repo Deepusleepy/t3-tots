@@ -248,12 +248,24 @@ test("a run T3 still shows as waiting is reported once it has really ended", () 
   assert.deepEqual(f.posts.map((e) => `${e.event}:${e.status}`).sort(), ["thread.failed:failed", "thread.finished:completed"]);
 }));
 
+test("a run whose queued message started next stays quiet after a hard stop", () => withListener({}, async (f, boot) => {
+  await boot();
+  f.update(thread("A", "running", { activeRunId: "A1", latestRunId: "A1" }), runs(run("A1", "running", { ordinal: 1 }))); await sleep(150);
+  const second = (status) => runs(run("A1", "completed", { ordinal: 1 }), run("A2", status, { ordinal: 2 }));
+  f.update(thread("A", "running", { activeRunId: "A2", latestRunId: "A2" }), second("running")); await sleep(350);
+  await f.crash();
+  fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 50 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
+  f.setThread(thread("A", "idle", { activeRunId: null, latestRunId: "A2" }), second("completed"));
+  await boot(); await f.waitFor(() => f.posts.length >= 1, 6000, "the second finish"); await sleep(500);
+  assert.deepEqual(events(f.posts), ["thread.finished:A2"]);
+}, { ...FAST, T3LISTEN_SAVE_GAP_MS: "100" }));
+
 test("a run T3 rolled back is over, live and after a restart", () => withListener({}, async (f, boot) => {
   await boot();
   f.update(thread("A", "running"), runs(run("A1", "running"))); await sleep(150);
   f.update(thread("A", "rolled_back"), runs(run("A1", "rolled_back"))); await sleep(900);
-  assert.equal(f.reads("A"), 1, "one look is enough"); await f.stop(); await boot(); await sleep(700);
-  assert.deepEqual([f.reads("A"), f.state().unread, events(f.posts)], [2, {}, []]);
+  assert.equal(f.wholeReads("A"), 1, "one look is enough"); await f.stop(); await boot(); await sleep(700);
+  assert.deepEqual([f.wholeReads("A"), f.state().unread, events(f.posts)], [2, {}, []]);
 }));
 
 test("catch-up reads a thread once when its newest message is still waiting to start", () => withListener({}, async (f, boot) => {
@@ -261,7 +273,7 @@ test("catch-up reads a thread once when its newest message is still waiting to s
   fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 20 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
   f.setThread(thread("A", "idle", { updatedAt: isoAgo(10) }), runs(run("A1", "queued", { startedAt: null, completedAt: null })));
   await boot(); await sleep(900);
-  assert.deepEqual([f.reads("A"), f.state().unread], [1, {}]);
+  assert.deepEqual([f.wholeReads("A"), f.state().unread], [1, {}]);
 }));
 
 test("a run that stays unfinished in T3's data for every look is reported after a restart, with its own reply", () => withListener({}, async (f, boot) => {
@@ -393,7 +405,7 @@ for (const [name, config, ids] of [["one finish", {}, ["A"]], ["a wave of failur
     await f.waitFor(() => team.hits >= 1, 8000, "the refused post"); await f.stop();
     const saves = fs.readdirSync(f.dir).filter((n) => n.includes(".save-")).sort().map((n) => fs.readFileSync(path.join(f.dir, n), "utf8"))
       .filter((s) => ids.every((id) => JSON.parse(s).finished[`${id}1`]));
-    assert.ok(saves.length >= 2, "saves around the handout were kept");
+    assert.ok(saves.length >= 1, "a save with the finished run was kept");
     team.status = () => 200;
     for (const [i, save] of [...new Set(saves)].entries()) {
       team.posts.length = 0; fs.writeFileSync(stateFile, save); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });

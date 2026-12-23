@@ -2,7 +2,7 @@
 // t3ctl - tiny client for the local T3 Code server (T3 Tots). Needs Node 22+.
 // Token: the `token` file next to this script (never printed). T3 data: T3CODE_HOME (default ~/.t3) + /userdata.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
-const { withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
+const { threadPath, recentThread, neverSent, holdsLastReply, holdsEveryMessage, holdsLastStartedRun, holdsLastTurnCount, withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3ctl. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -104,8 +104,9 @@ function parseFlags(cmd, argv) {
   }
   return o;
 }
-async function get(p, signal = AbortSignal.timeout(30000)) {
-  let r; try { r = await fetch(BASE + p, { headers: H, signal }); } catch (e) { throw netErr(e); }
+async function request(p, signal = AbortSignal.timeout(30000)) { try { return await fetch(BASE + p, { headers: H, signal }); } catch (e) { throw netErr(e); } }
+async function get(p, signal) {
+  const r = await request(p, signal);
   if (r.status === 401 || r.status === 403) throw new Error(`TOKEN_REJECTED (HTTP ${r.status}): the T3 Tots token expired or was revoked. Reissue it (see Token in t3-tots-rules).`);
   if (!r.ok) throw new Error(`${p} -> HTTP ${r.status} ${redact(await r.text()).slice(0, 300)}`); return r.json();
 }
@@ -270,7 +271,7 @@ function outPath(outDir, root, f) {
   return path.join(outDir, safe);
 }
 async function changedFiles(t, lastTurn, include = [], s = null) {
-  const p = (await thread(t.id)).projection; const proj = (s || await shell()).projects.find((x) => x.id === t.projectId);
+  const p = (await (lastTurn ? latestPart(t.id, holdsLastStartedRun) : thread(t.id))).projection; const proj = (s || await shell()).projects.find((x) => x.id === t.projectId);
   const root = t.worktreePath || (proj && proj.workspaceRoot);
   let runs = p.runs.filter((r) => r.startedAt); if (lastTurn) runs = runs.slice(-1); if (!runs.length) return [];
   const runIds = new Set(runs.map((r) => r.id)); const found = new Map();
@@ -306,11 +307,17 @@ function insideProject(f, root, rootReal = null) {
   const rel = path.relative(rootReal || canonical(root), canonical(f));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
-async function thread(id, signal) { return get(`/api/orchestration/threads/${encodeURIComponent(id)}`, signal); }
+async function thread(id, signal) { return get(threadPath(id), signal); }
+const anyPart = () => true;
+async function latestPart(id, holds = anyPart, signal = undefined) {
+  const projection = await recentThread((p) => request(p, signal), id, holds);
+  return projection ? { projection } : thread(id, signal);
+}
 function messages(snap) {
-  const items = (snap.projection && snap.projection.turnItems) || snap.turnItems || [];
+  const items = (snap.projection && snap.projection.turnItems) || snap.turnItems || [], unsent = new Set(((snap.projection && snap.projection.runs) || []).filter(neverSent).map((r) => r.id));
   const out = [];
   for (const it of Array.isArray(items) ? items : Object.values(items)) {
+    if (unsent.has(it.runId)) continue;
     const role = it.role || it.kind || it.type; const text = it.text ?? it.content ?? (it.message && it.message.text);
     if (typeof text === "string" && text.trim() && /user|assistant|message/i.test(String(role))) out.push({ role: /user/i.test(String(role)) ? "user" : "assistant", text, at: it.createdAt });
   }
@@ -378,7 +385,7 @@ function promptOf(o) { // --prompt-file keeps long prompts out of shell quoting
   if (o["prompt-file"]) { const f = expandHome(o["prompt-file"]); const x = decodeText(fs.readFileSync(f)); if (!x.trim()) throw new Error(`--prompt-file ${f} is empty`); return x; }
   return o.prompt || "";
 }
-async function printLast(id, n) { const snap = await thread(id); for (const m of messages(snap).slice(-n)) console.log(`[${m.role}] ${clean(m.text)}`); }
+async function printLast(id, n) { const snap = await latestPart(id, (p) => messages({ projection: p }).length >= n && holdsEveryMessage(p)); for (const m of messages(snap).slice(-n)) console.log(`[${m.role}] ${clean(m.text)}`); }
 
 // --- runtime requests (questions / approvals) ---
 const SKIP_KINDS = new Set(["dynamic_tool_call", "auth_refresh"]);
@@ -479,7 +486,7 @@ function buildAnswer(q, v, allowText) { // v: string | string[]; returns the wir
   throw new Error(`"${clean(list[0])}" is not an option for [${q.id}] (options: ${q.options.map((o) => clean(o.label)).join(" | ")})${q.allowCustomAnswer ? "; use --text for a free-text answer" : ""}`);
 }
 async function pickRequest(t, o, wantApproval) {
-  const snap = await thread(t.id), p = snap.projection, open = pendingOf(p).filter((r) => (r.kind === "user_input") !== wantApproval); let pend = open;
+  const snap = await latestPart(t.id), p = snap.projection, open = pendingOf(p).filter((r) => (r.kind === "user_input") !== wantApproval); let pend = open;
   const ambiguous = (why) => new Error(`AMBIGUOUS: ${why} (${pend.map((r) => r.requestId).join(", ")}); pass the full id with --request`);
   if (o.request) {
     const q = String(o.request), exact = open.filter(r => r.requestId === q);
@@ -543,12 +550,12 @@ async function answer(o) {
   await respond(t, r.requestId, { answers });
   return confirm(t, r, Object.entries(answers).map(([k, v]) => `${(qs.find((q) => q.id === k) || {}).header || k} = ${Array.isArray(v) ? v.join(", ") : v}`).join("; "));
 }
-async function* pollThread(id, ms) {
+async function* pollThread(id, ms, holds) {
   const deadline = performance.now() + ms;
   const signal = AbortSignal.timeout(ms);
   while (!signal.aborted) {
     let snapshot;
-    try { snapshot = await thread(id, signal); }
+    try { snapshot = await latestPart(id, holds, signal); }
     catch (e) { if (signal.aborted) return; throw e; }
     yield snapshot.projection || {};
     if (performance.now() + 500 >= deadline) return;
@@ -556,7 +563,7 @@ async function* pollThread(id, ms) {
   }
 }
 async function confirm(t, r, what, decision = null) {
-  for await (const p of pollThread(t.id, 5000)) {
+  for await (const p of pollThread(t.id, 5000, (recent) => (recent.runtimeRequests || []).some((x) => x.id === r.requestId))) {
     const now = (p.runtimeRequests || []).find((x) => x.id === r.requestId);
     if (now && now.status !== "pending" && now.status !== "resolved") {
       markHere(r.requestId, false);
@@ -658,7 +665,7 @@ async function runTask(id) {
   if (status !== "succeeded" && status !== "running") throw new Error(`SENT_UNCONFIRMED: T3 didn't say whether task ${id} started. Don't run it again. Check with: t3ctl tasks`);
   console.log(task.lastRunQueued ? `queued task ${id}  "${clean(task.title)}"  (it starts when its thread's current run ends)` : `started task ${id}  "${clean(task.title)}"`);
 }
-async function threadPrs(t) { const th = ((await thread(t.id)).projection || {}).thread || {}; const list = [...(th.pullRequests || []), th.linkedPullRequest, th.branchPullRequest].filter(Boolean);
+async function threadPrs(t) { const th = ((await latestPart(t.id)).projection || {}).thread || {}; const list = [...(th.pullRequests || []), th.linkedPullRequest, th.branchPullRequest].filter(Boolean);
   const seen = new Set(); return list.filter((x) => { const k = `${x.repository}#${x.number}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); }
 function prRef(o, t, link) { const ref = { projectId: (t && t.projectId) || o.projectId, repository: link ? link.repository : String(o.repo || ""), number: link ? link.number : +o.number }; if (link && link.host) ref.host = link.host; return ref; }
 async function prLines(ref) {
@@ -984,7 +991,7 @@ const main = async () => {
   else if (cmd === "threads") { const s = await shell(); let ts = s.threads; if (o.project !== undefined) { const p = await findProject(o.project, s); ts = ts.filter((t) => t.projectId === p.id); } if (o.main) { const started = startedIds(); ts = ts.filter((t) => isMainThread(t, started)); } const top = ts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, +o.limit || 15);
     const ps = new Array(top.length).fill(null);
     for (let i = 0; i < top.length; i += 6) {
-      await Promise.all(top.slice(i, i + 6).map((t, j) => (!t.activeRunId ? thread(t.id).then((r) => { ps[i + j] = r.projection; }, () => {}) : null)));
+      await Promise.all(top.slice(i, i + 6).map((t, j) => (!t.activeRunId ? latestPart(t.id).then((r) => { ps[i + j] = r.projection; }, () => {}) : null)));
     }
     top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
   else if (cmd === "new") {
@@ -1007,10 +1014,11 @@ const main = async () => {
   }
   else if (cmd === "queue") {
     const changes = o.resume || o.edit || o.move || o.steer || o.cancel;
-    const t = await (changes ? findThreadToChange : findThread)(o.thread); const snap = await thread(t.id); const pr = snap.projection || snap;
-    const runs = (pr.runs || []).filter((r) => r.status === "queued"); const msgs = messages(snap);
-    const all = (Array.isArray(pr.turnItems) ? pr.turnItems : Object.values(pr.turnItems || {}));
-    const textOf = (r) => { const m = (pr.messages || []).find((x) => x.id === r.userMessageId) || all.find((x) => x.id === r.userMessageId || x.messageId === r.userMessageId); return m ? String(m.text ?? m.content ?? (m.message && m.message.text) ?? "") : ""; };
+    const t = await (changes ? findThreadToChange : findThread)(o.thread);
+    const messageOf = (p, r) => (p.messages || []).find((x) => x.id === r.userMessageId) || Object.values(p.turnItems || {}).find((x) => x.id === r.userMessageId || x.messageId === r.userMessageId);
+    const queuedIn = (p) => (p.runs || []).filter((r) => r.status === "queued");
+    const pr = (await latestPart(t.id, (p) => queuedIn(p).every((r) => messageOf(p, r)))).projection;
+    const runs = queuedIn(pr), textOf = (r) => { const m = messageOf(pr, r); return m ? String(m.text ?? m.content ?? (m.message && m.message.text) ?? "") : ""; };
     if (o.resume) { await dispatch("queue.resume", t.id); console.log(`resumed the queue of "${clean(t.title)}"`); return; }
     const one = (q) => oneById(runs, q, "queued run", (id, s) => id.startsWith(s));
     if (o.edit) { const r = one(o.edit); if (!o.text?.trim()) throw new Error("--text <new message> is required with --edit");
@@ -1041,13 +1049,13 @@ const main = async () => {
   else if (cmd === "rename") { const t = await findThreadToChange(o.thread); if (!o.title) throw new Error("--title required"); await dispatch("thread.metadata.update", t.id, { title: String(o.title) }); console.log(`renamed "${clean(t.title)}" -> "${clean(o.title)}"`); }
   else if (cmd === "interrupt") {
     const t = await findThreadToChange(o.thread);
-    const runId = t.activeRunId || (threadWaitingBg(t) ? (activeRunOf((await thread(t.id)).projection) || {}).id : null);
+    const runId = t.activeRunId || (threadWaitingBg(t) ? (activeRunOf((await latestPart(t.id)).projection) || {}).id : null);
     if (!runId) { console.log("not running"); return; }
     await dispatch("run.interrupt", t.id, { runId, reason: "t3ctl", holdQueue: !!o.hold }); console.log(`interrupted run in "${clean(t.title)}"`); }
-  else if (cmd === "pending") { const t = await findThread(o.thread); const pend = pendingOf((await thread(t.id)).projection);
+  else if (cmd === "pending") { const t = await findThread(o.thread); const pend = pendingOf((await latestPart(t.id)).projection);
     if (o.json) console.log(JSON.stringify(cleanEvent(pend))); else { if (!pend.length) console.log(`no open questions or approvals in "${clean(t.title)}"`); else { console.log(`${t.id}  "${clean(t.title)}"`); pend.forEach(printRequest); } } }
   else if (cmd === "answer") await answer(o);
-  else if (cmd === "diff") { const t = await findThread(o.thread); const n = +o.turn || lastTurnOf((await thread(t.id)).projection);
+  else if (cmd === "diff") { const t = await findThread(o.thread); const n = +o.turn || lastTurnOf((await latestPart(t.id, (p) => holdsLastTurnCount(p, (r) => SETTLED_RUN.has(r.status)))).projection);
     const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: n });
     const patches = [d.diff, ...(d.repositories || []).map((x) => x.diff && `=== ${x.name} (${x.relativePath || x.repositoryPath})\n${x.diff}`)].filter(Boolean);
     console.log(patches.length ? clean(patches.join("\n")) : "(empty diff - project may not be a git repo)"); }
@@ -1056,7 +1064,7 @@ const main = async () => {
     for (const f of fl) { let note = f.skip ? `  (not copied: ${f.skip})` : ""; if (f.exists && !f.skip && o.copy !== "no") { const dst = outPath(outDir, f.root, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 }); const tmp = `${dst}.${process.pid}.part`; const srcFd = fs.openSync(f.path, "r"); let dstFd; try { dstFd = fs.openSync(tmp, "wx", 0o600); if (process.platform !== "win32") fs.chmodSync(tmp, 0o600); const buf = Buffer.allocUnsafe(262144); for (;;) { const n = fs.readSync(srcFd, buf, 0, buf.length, null); if (!n) break; for (let off = 0; off < n;) off += fs.writeSync(dstFd, buf, off, n - off); } fs.closeSync(dstFd); dstFd = undefined; fs.renameSync(tmp, dst); } catch (e) { if (dstFd !== undefined) { try { fs.closeSync(dstFd); } catch {} dstFd = undefined; } try { fs.rmSync(tmp, { force: true }); } catch {} throw e; } finally { fs.closeSync(srcFd); if (dstFd !== undefined) fs.closeSync(dstFd); } note = ` -> ${dst}`; } console.log(`${f.exists ? "" : "(gone) "}${f.path}  [${f.why}]${note}`); }
     if (!fl.length) console.log("no files found"); }
 
-  else if (cmd === "status") { const t = await findThread(o.thread); const p = (await thread(t.id)).projection;
+  else if (cmd === "status") { const t = await findThread(o.thread); const p = (await latestPart(t.id, holdsLastReply)).projection;
     const pend = pendingOf(p);
     const userOnlyCard = !!(t.pendingRuntimeRequest && t.pendingRuntimeRequest.userOnly);
     const lastA = p.turnItems.filter((i) => i.type === "assistant_message" && i.text).at(-1);
@@ -1125,13 +1133,13 @@ const main = async () => {
     if (!o.project || !o.repo || !o.number) throw new Error("usage: pr --thread t [--number n]  |  pr --project p --repo owner/name --number n");
     const p = await findProject(o.project); console.log(await prLines({ projectId: p.id, repository: String(o.repo), number: +o.number })); }
   else if (cmd === "fork") { const t = await findThreadToChange(o.thread);
-    if (o.run && !((await thread(t.id)).projection.runs || []).some((r) => r.id === o.run)) throw new Error(`no run ${o.run} in "${clean(t.title)}" (see: t3ctl raw --thread ${t.id})`);
+    if (o.run && !((await latestPart(t.id, (p) => (p.runs || []).some((r) => r.id === o.run))).projection.runs || []).some((r) => r.id === o.run)) throw new Error(`no run ${o.run} in "${clean(t.title)}" (see: t3ctl raw --thread ${t.id})`);
     const target = `thread:project:${t.projectId}:${uuid()}`;
     await dispatch("thread.fork", undefined, { createdBy: "user", creationSource: "web", sourceThreadId: t.id, targetThreadId: target, sourcePoint: o.run ? { type: "run", runId: String(o.run) } : { type: "latest_stable" }, ...(o.title ? { title: String(o.title) } : {}) });
     console.log(`forked "${clean(t.title)}" -> ${target}${o.title ? `  "${clean(o.title)}"` : ""}`); }
   else if (cmd === "stop") { // run.interrupt with holdQueue: T3 also stops the thread's delegated sub-tasks (thread.stop is server-internal)
     const t = await findThreadToChange(o.thread);
-    const runId = t.activeRunId || (threadWaitingBg(t) ? (activeRunOf((await thread(t.id)).projection) || {}).id : null);
+    const runId = t.activeRunId || (threadWaitingBg(t) ? (activeRunOf((await latestPart(t.id)).projection) || {}).id : null);
     if (!runId) { console.log(`"${clean(t.title)}" isn't running (nothing to stop)`); return; }
     await dispatch("run.interrupt", t.id, { runId, reason: String(o.reason || "t3ctl stop"), holdQueue: true });
     console.log(`stopped "${clean(t.title)}": run interrupted, its sub-tasks stopped, queue held (resume with: t3ctl queue --thread ${t.id} --resume)`); }
@@ -1169,7 +1177,7 @@ const main = async () => {
         await Promise.all(batch.map(async (q, j) => {
           try {
             const t = await findThread(q, sh, loadArch);
-            results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await thread(t.id)).projection) };
+            results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await latestPart(t.id, holdsLastReply)).projection) };
           } catch (e) {
             results[i + j] = { ok: false, q, err: e };
           }
