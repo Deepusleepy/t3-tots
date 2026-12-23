@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Rewrite manifest.json from the files in this repo.
+"""Rewrite manifest.json from the files in this repo, after moving the release pins to VERSION and the current hashes.
 
 Usage: python3 scripts/make-manifest.py [--check]
 The version comes from VERSION. Tools are listed in TOOLS below; every file under skills/<name>/ is added.
---check writes nothing and exits 1 if manifest.json is out of date.
+--check writes nothing and exits 1 if manifest.json or a pin is out of date.
+Pins: the tool hashes in scripts/t3tots_fetch.py, then that file's own hash in the t3-install-tools skill,
+and the version in the t3-getting-started links.
 
-Each entry: path (in the repo), dest (where it goes), kind (tool or skill), bytes, sha256.
+Each entry: path (in the repo), dest (where it goes), kind (tool, skill or fetcher), bytes, sha256.
 Tools also have targets (which computers get them) and purpose. A tool's dest is relative to the
 tools folder, which stays flat: tools/windows/ and tools/macos/ files sit next to t3ctl when installed.
 A skill's dest is relative to the agent's skills folder (see `t3ctl skills`).
@@ -14,6 +16,7 @@ import hashlib, json, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "Deepusleepy/t3-tots"
+FETCHER = "scripts/t3tots_fetch.py"
 SAFE_REL = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 
 
@@ -59,8 +62,37 @@ def entry(path, dest, kind, **extra):
     return {"path": path, "dest": dest, "kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), **extra}
 
 
+def pinned_files(version):
+    fetcher, skill = ROOT / FETCHER, ROOT / "skills" / "t3-install-tools" / "SKILL.md"
+    rows = ",\n".join(f' "{p}": ["{d}", "{hashlib.sha256((ROOT / p).read_bytes()).hexdigest()}"]' for p, d, *_ in TOOLS)
+    code = fetcher.read_bytes().decode("utf-8")
+    code = replace_one(r'(?<=REPO = "Deepusleepy/t3-tots"; )PIN = "[^"]*"', f'PIN = "{version}"', code, FETCHER)
+    code = replace_one(r"PINNED = \{\n.*?\n\}", "PINNED = {\n" + rows + "\n}", code, FETCHER)
+    pinned = {fetcher: code.encode("utf-8")}
+    if skill.exists():
+        text = skill.read_bytes().decode("utf-8")
+        text = replace_one(r"pins release `v[0-9][^`]*`", f"pins release `{version}`", text, "t3-install-tools")
+        text = replace_one(r"h=[0-9a-f]{64}; u=https://raw\.githubusercontent\.com/Deepusleepy/t3-tots/v[0-9][^/\s]*/",
+                           f"h={hashlib.sha256(pinned[fetcher]).hexdigest()}; u=https://raw.githubusercontent.com/{REPO}/{version}/", text, "t3-install-tools")
+        pinned[skill] = text.encode("utf-8")
+    started = ROOT / "skills" / "t3-getting-started" / "SKILL.md"
+    if started.exists():
+        text = started.read_bytes().decode("utf-8")
+        for before, after in ((r"t3-tots/", "/AGENTS.md"), (r"t3-install-tools pins (`", "`)"), (r"t3-tots/", "/assets/avatar.png \\")):
+            text = replace_one(re.escape(before) + r"v[0-9][^`/\s]*" + re.escape(after), before + version + after, text, "t3-getting-started")
+        pinned[started] = text.encode("utf-8")
+    return pinned
+
+
+def replace_one(pattern, new, text, where):
+    text, n = re.subn(pattern, lambda _: new, text, flags=re.S)
+    if n != 1: raise SystemExit(f"BAD_PIN: expected one {pattern} in {where}, found {n}")
+    return text
+
+
 def build(version):
     files = [entry(p, d, "tool", targets=t, purpose=why) for p, d, t, why in TOOLS]
+    files.append(entry(FETCHER, "t3tots_fetch.py", "fetcher"))
     shipped = {p for p, *_ in TOOLS}
     loose = sorted(set(repo_files("tools")) - shipped)
     if loose: raise SystemExit("UNLISTED_TOOL: add these to TOOLS in scripts/make-manifest.py: " + ", ".join(loose))
@@ -85,6 +117,13 @@ def build(version):
 def main() -> int:
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     m = build(version)
+    stale = {p: b for p, b in pinned_files(version).items() if p.read_bytes() != b}
+    if stale and "--check" in sys.argv[1:]:
+        print("PINS_STALE: " + ", ".join(p.relative_to(ROOT).as_posix() for p in stale) + " (run: python3 scripts/make-manifest.py)")
+        return 1
+    if stale:
+        for p, b in stale.items(): p.write_bytes(b)
+        m = build(version)
     new = json.dumps(m, indent=1, ensure_ascii=False) + "\n"
     path = ROOT / "manifest.json"
     old = path.read_bytes().decode("utf-8") if path.exists() else ""

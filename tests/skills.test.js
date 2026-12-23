@@ -1,7 +1,7 @@
 // t3ctl skills: install only what's missing or changed, keep local edits, verify hashes, need no token.
 const test = require("node:test"), assert = require("node:assert");
 const fs = require("fs"), os = require("os"), path = require("path"), crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "t3tots-skills-"));
@@ -130,8 +130,8 @@ test("phone answers: the routine prompt and t3-event stay small, complete and sa
 });
 
 test("updates: the fetcher's last line sends the bot to the bot-side checks, which name the current routine prompt", () => {
-  const inst = read(__dirname, "..", "skills", "t3-install-tools", "SKILL.md"), phone = read(__dirname, "..", "skills", "t3-phone-answers", "SKILL.md");
-  assert.match(inst, /print\('NEXT: open the t3-install-tools skill as it is now[^\n]*"After an update"/);
+  const fetcher = read(__dirname, "..", "scripts", "t3tots_fetch.py"), inst = read(__dirname, "..", "skills", "t3-install-tools", "SKILL.md"), phone = read(__dirname, "..", "skills", "t3-phone-answers", "SKILL.md");
+  assert.match(fetcher, /print\('NEXT: open the t3-install-tools skill as it is now[^\n]*"After an update"/);
   const section = inst.slice(inst.indexOf("## After an update"), inst.indexOf("## Weekly update run"));
   assert.ok(section.length > 200, "the section exists");
   const marker = section.match(/doesn't start with "([^"]+)"/); assert.ok(marker, "the check names the prompt's first words");
@@ -220,4 +220,37 @@ test("MCP is offered once: at first setup, and once to an owner who updates from
   const firstSetupPasses = started.match(/t3-install-tools "After an update"/g) || []; assert.ok(firstSetupPasses.length >= 2, "first setup runs the after-update checks twice, before its questions");
   assert.match(after, /no "T3 Tots MCP offered" note in memory\. Not during first setup: t3-getting-started makes this offer itself in section 5b/, "so those two passes never make the offer");
   assert.match(after, /after its questions \| Offer T3's own MCP once, as t3-getting-started "5b\. Optional: T3's own MCP" says/);
+});
+
+test("the t3-reference command table names every option that t3ctl prints", () => {
+  const usage = spawnSync(process.execPath, [path.join(toolsDir, "t3ctl")], { encoding: "utf8" }).stdout;
+  const table = read(__dirname, "..", "skills", "t3-reference", "SKILL.md").split("## t3ctl commands")[1].split("\n## ")[0];
+  assert.match(table, /`computer check --tools/); assert.match(table, /`computer update --tools/);
+  for (const flag of new Set(usage.match(/--[a-z][a-z-]+/g))) assert.ok(table.includes(flag), `the table lacks ${flag}`);
+});
+
+test("the monthly or weekly disk scan the user picked is the one the health check routine follows", () => {
+  const skill = (n) => read(__dirname, "..", "skills", n, "SKILL.md"), cleanup = skill("t3-cleanup"), started = skill("t3-getting-started");
+  const recurring = cleanup.slice(cleanup.indexOf("## Optional recurring scan"));
+  assert.match(recurring, /save the memory note "Disk scan: weekly" or "Disk scan: monthly"/);
+  assert.match(started, /"Disk scan" memory note[^\n]*weekly: 6 or more days[^\n]*monthly, or no note: 25 or more days/);
+});
+
+test("the README download block works in a folder that already holds an older archive", (t) => {
+  const block = read(__dirname, "..", "README.md").match(/```sh\n([^`]*gh release download[^`]*)```/)[1].split("\n").filter((l) => !l.startsWith("node ")).join("\n");
+  const probe = spawnSync("sh", ["-c", "command -v tar && command -v mktemp"], { encoding: "utf8" });
+  if (probe.status !== 0) return t.skip("no sh with tar");
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); const start = path.join(dir, "start"), temp = path.join(dir, "temp"); fs.mkdirSync(start); fs.mkdirSync(temp);
+  const pack = 'pack(){ mkdir "t3-tots-$1"; echo "$1" > "t3-tots-$1/VERSION"; tar czf "t3-tots-$1.tar.gz" "t3-tots-$1"; rm -r "t3-tots-$1"; }\n';
+  const script = `set -e\n${pack}pack 1.0.0\ngh(){ pack 1.0.1; }\n${block}\ncat VERSION\n`;
+  const r = spawnSync("sh", ["-c", script], { encoding: "utf8", cwd: start, env: { ...process.env, TMPDIR: temp.replace(/\\/g, "/") } });
+  assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(r.stdout.trim(), "1.0.1");
+});
+
+test("first install is one command, and an agent that is not Grok Bot can finish setup from AGENTS.md", () => {
+  const agents = read(__dirname, "..", "AGENTS.md"), readme = read(__dirname, "..", "README.md"), inst = read(__dirname, "..", "skills", "t3-install-tools", "SKILL.md");
+  for (const text of [agents, readme, inst]) assert.match(text, /computer update --tools/);
+  assert.doesNotMatch(agents, /copy each `manifest\.json` entry/);
+  const token = agents.split("\n## Token\n")[1]; assert.ok(token, "AGENTS.md has a Token section");
+  assert.match(token, /only after the user's yes/); assert.match(token, /t3-reference "Token commands"/); assert.match(token, /node t3ctl projects/); assert.match(token, /90-day expiry/);
 });

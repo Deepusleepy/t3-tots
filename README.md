@@ -52,9 +52,10 @@ Skills are built in. Say "set up T3 Tots". First setup saves the full copy of al
 
 ### Claude Code, Codex, Cursor, and Hermes
 
-Download the latest release and install the skills:
+Download the latest release into a new folder and install the skills:
 
 ```sh
+cd "$(mktemp -d)"
 gh release download -R Deepusleepy/t3-tots --archive tar.gz
 tar xzf t3-tots-*.tar.gz && cd t3-tots-*/
 node tools/t3ctl skills install --to ~/.claude/skills --dry-run
@@ -70,7 +71,7 @@ node tools/t3ctl skills install --to ~/.claude/skills --dry-run
 node tools/t3ctl skills install --to ~/.claude/skills
 ```
 
-On Windows, download `--archive zip`, extract it, and pass `--to "$env:USERPROFILE\.claude\skills"`.
+On Windows, download `--archive zip` into a new folder, extract it, and pass `--to "$env:USERPROFILE\.claude\skills"`.
 
 Install into **one** folder only (Cursor also reads the other three, so a second copy appears twice):
 
@@ -81,14 +82,19 @@ Install into **one** folder only (Cursor also reads the other three, so a second
 | Cursor | `~/.cursor/skills` |
 | Hermes | `~/.hermes/skills` |
 
-Then ask your agent to set up T3 Tots. It follows [AGENTS.md](AGENTS.md) to install and hash-check the tools. To check an existing installation, run these from the unpacked target release on each computer. Replace the path with your tools folder.
+Then install the helper tools with one command from the same folder (or ask your agent to set up T3 Tots; it follows [AGENTS.md](AGENTS.md)):
 
 ```sh
-node tools/t3ctl computer check --tools "~/t3-tots"
 node tools/t3ctl computer update --tools "~/t3-tots"
 ```
 
-The check is read-only. Exit 2 means an update is needed. Run the second command only to apply it. It verifies installed files again, preserves edited skills and partial selections, and stops on unrecognized tool changes. A running listener still needs a restart with its original flags. Ask your agent to handle that and follow up on offline computers.
+It fills a missing or empty folder, checks every file and ends with `VERIFIED`. The same command, run from a newer unpacked release, updates an existing installation. To look first, run:
+
+```sh
+node tools/t3ctl computer check --tools "~/t3-tots"
+```
+
+The check is read-only. Exit 2 means an install or update is needed. The update verifies installed files again, preserves edited skills and partial selections, and stops on unrecognized tool changes. A running listener still needs a restart with its original flags. Ask your agent to handle that and follow up on offline computers.
 
 ## Phone answers and listener options
 
@@ -118,7 +124,7 @@ Report security issues through [SECURITY.md](SECURITY.md).
 | `skills/` | 25 skills (one folder per skill). |
 | `tools/` | Local scripts installed flat into one folder per computer. |
 | `manifest.json` | Version, install path, size, SHA-256, and target OS for every file. |
-| `scripts/`, `tests/` | Syntax checks, test suites, manifest builder, and skill sync. |
+| `scripts/`, `tests/` | Syntax checks, test suites, manifest builder, skill sync, and the Grok Bot box fetcher. |
 | `assets/avatar.png` | Official 1024x1024 PNG avatar. |
 
 ### Helper tools

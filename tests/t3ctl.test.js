@@ -449,7 +449,7 @@ test("tools updates never overwrite the data files t3ctl keeps next to itself", 
   const m = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
   const dests = new Set(m.files.filter((f) => f.kind === "tool").map((f) => f.dest));
   for (const data of ["token", "listen.json", "answered-here.json", "started-here.json"]) assert.ok(!dests.has(data), data);
-  const fetcher = fs.readFileSync(path.join(__dirname, "..", "skills", "t3-install-tools", "SKILL.md"), "utf8");
+  const fetcher = fs.readFileSync(path.join(__dirname, "..", "scripts", "t3tots_fetch.py"), "utf8");
   for (const del of fetcher.match(/rm -rf "[^"]+"|Remove-Item -Recurse -Force \$\w+/g)) assert.match(del, /\$T\b/, `installer deletes only its staging folder: ${del}`);
 });
 
