@@ -5,7 +5,7 @@
 // by POSTing JSON to the webhook in listen.json. No polling: it follows T3's live event stream. Needs Node 22+.
 // The webhook URL and headers live only in listen.json next to this script and are never printed.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto"), cp = require("child_process"), vm = require("vm");
-const { threadPath, recentThread, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, pickThread, idLike, lookupThread, canonicalHost, validateRuntime, RED, clean, cleanEvent: sharedCleanEvent } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
+const { threadPath, recentThread, holdsRequestCard, holdsRunsAfter, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, pickThread, idLike, lookupThread, canonicalHost, validateRuntime, RED, clean, cleanEvent: sharedCleanEvent } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3ctl; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -69,7 +69,7 @@ const posEnv = (name, fallback) => { const v = +process.env[name]; return Number
 const DOWN_FIRST_MS = posEnv("T3LISTEN_DOWN_FIRST_MS", 5000), DOWN_RETRY_MS = posEnv("T3LISTEN_DOWN_RETRY_MS", 20000);
 const FLUSH_MS = posEnv("T3LISTEN_FLUSH_MS", 5000), RETRY_MS = posEnv("T3LISTEN_RETRY_MS", 60000);
 const LAG_LOOK_MS = posEnv("T3LISTEN_LAG_MS", 15000), LAG_STEP_MS = posEnv("T3LISTEN_LAG_STEP_MS", 1500);
-const SAVE_GAP_MS = posEnv("T3LISTEN_SAVE_GAP_MS", 2000), LOG_HOLD_MS = posEnv("T3LISTEN_LOG_HOLD_MS", 60000);
+const SAVE_GAP_MS = posEnv("T3LISTEN_SAVE_GAP_MS", 2000), UNDELIVERED_SAVE_MS = 250, LOG_HOLD_MS = posEnv("T3LISTEN_LOG_HOLD_MS", 60000);
 const WATCH_MS = posEnv("T3LISTEN_WATCH_MS", 2000), RECONNECT_MS = posEnv("T3LISTEN_RECONNECT_MS", 2000);
 
 // ---------- config ----------
@@ -532,7 +532,7 @@ function holdFailure(e, needsYou) { // -> true when the failure was held back or
   if (C.repeatFailureMs > 0) {
     const r = repeatCheck(S.failRepeat[e.threadId], e, now, C.repeatFailureMs, needsYou);
     if (r.repeats) Object.assign(e, r.repeats);
-    S.failRepeat[e.threadId] = r.rec; saveSoon();
+    S.failRepeat[e.threadId] = r.rec; saveUndelivered();
     if (r.hold) { log(`held back thread.failed "${e.title}" ${ref(e).slice(-12)}: same error as its last sent failure (${r.rec.held} held)`); markDelivered(e); return true; }
   }
   if (!(C.failureWaveMs > 0)) return false;
@@ -707,7 +707,7 @@ class Bot {
     return result;
   }
   async deliverNext(e) { // one stamped event -> true when nothing is left to keep for this bot
-    let timeouts = 0;
+    let timeouts = 0, attempted = false;
     if (this.gone) return true; // removed from listen.json while this waited its turn
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
     if (e.event === "request.resolved") {
@@ -725,11 +725,11 @@ class Bot {
       else log(`webhook not reachable (${r.body})${this.tag}`);
       if (r.pauseMs) this.pause(r.pauseMs);
       if (transportFailure(r)) this.markDown();
-      timeouts = r.timedOut ? 1 : 0;
+      timeouts = r.timedOut ? 1 : 0; attempted = true;
     }
     // kept and retried each minute: retryable failures (network, 408, 429, 5xx) for up to 24h, other 4xx 10 times
     if (perishable(e) && this.paused()) { this.combine(e, this.pauseReason); return true; }
-    this.keep({ e, rounds: 0, since: Date.now(), timeouts }); return false;
+    this.keep({ e, rounds: 0, since: Date.now(), timeouts }); if (attempted) writeState(); return false;
   }
   async retryRound() {
     if (this.rounding) return; this.rounding = true;
@@ -843,7 +843,7 @@ async function sendTo(e, ds) { // -> true when the main bot has nothing left to 
 }
 function handOut(copies) {
   const sends = copies.map(([bot, e]) => bot.stage(e));
-  saveSoon();
+  saveUndelivered();
   for (const send of sends) if (send) send();
 }
 async function deliver(e, opts = {}) { // opts.now: send without the failure-wave / repeat checks (they already ran); opts.needsYou: never hold it as a repeat
@@ -890,11 +890,14 @@ function saveAlive(ms) {
   try { fs.writeFileSync(ALIVE, String(ms), { mode: 0o600 }); lastSavedAlive = ms; } catch {}
 }
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
-let stateTimer = null, stateWrittenAt = 0;
+let stateTimer = null, stateDueAt = 0, stateWrittenAt = 0;
 function saveSoon(wait = SAVE_GAP_MS) {
-  if (DRY || stateTimer) return;
+  const due = Date.now() + wait;
+  if (DRY || (stateTimer && stateDueAt <= due)) return;
+  clearTimeout(stateTimer); stateDueAt = due;
   stateTimer = setTimeout(() => { stateTimer = null; try { writeState(); } catch (err) { log("error: couldn't save listen-state.json:", err.message); saveSoon(RETRY_MS); } }, wait).unref();
 }
+const saveUndelivered = () => saveSoon(Math.min(UNDELIVERED_SAVE_MS, SAVE_GAP_MS));
 function saveState() {
   const wait = stateWrittenAt + SAVE_GAP_MS - Date.now();
   if (wait > 0) saveSoon(Math.min(wait, SAVE_GAP_MS)); else writeState();
@@ -922,7 +925,7 @@ const lagDone = (id) => { const lag = lagging.get(id); if (lag) clearTimeout(lag
 function holdsRequests(p, threadId, expected) {
   const requests = p.runtimeRequests || [], ids = new Set(requests.map((r) => r.id));
   const tracked = Object.keys(S.sent).filter((id) => S.sent[id].threadId === threadId && id !== expected);
-  return tracked.every((id) => ids.has(id)) && requests.filter((r) => wanted(r) && !S.sent[r.id]).every((r) => requestInfo(p, r).context);
+  return tracked.every((id) => ids.has(id)) && requests.filter((r) => wanted(r) && !S.sent[r.id]).every((r) => holdsRequestCard(p, r) && requestInfo(p, r).context);
 }
 async function reconcile(ep, threadId, opts = {}) {
   const t = meta.threads.get(threadId) || {}; let p = opts.snap, stale = false;
@@ -951,7 +954,7 @@ async function reconcile(ep, threadId, opts = {}) {
     const e = { event: "request.opened", ...base, ...requestInfo(p, r) };
     if (e.questions && !e.questions.length) e.note = "question details not readable; answer it in T3";
     const was = S.sent[r.id]; // a retry after a reconnect or restart keeps which bots already have the question
-    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveSoon(); await deliver(e);
+    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveUndelivered(); await deliver(e);
   }
   if (opts.relook && stale) return; // still trailing: this look can't tell which questions closed
   for (const [id, s] of Object.entries(S.sent)) {
@@ -1001,7 +1004,7 @@ const isBusy = (t) => isActive(t) || (t && t.status === "queued"); // a queued m
 const lastEnded = (p) => (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0)).at(-1);
 const holdsEndOf = (runId) => (p) => {
   const run = runId ? (p.runs || []).find((r) => r.id === runId) : lastEnded(p);
-  return !!run && (stillGoing(run) || holdsRunEnd(p, run));
+  return !!run && (runId || holdsRunsAfter(p, run)) && (stillGoing(run) || holdsRunEnd(p, run));
 };
 const holdsEndsSince = (t, from, unseenRuns = []) => (p) => {
   const ids = new Set((p.runs || []).map((r) => r.id));
@@ -1184,7 +1187,7 @@ async function reportEnd(ep, t, runId, opts = {}) {
   const { skip: why, note } = filterDecision(C.filters, e.event, replyText);
   if (note) log(`${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} is sent: ${note}`);
   if (why) { S.finished[e.runId] = { threadId: t.id, at: Date.now() }; saveState(); log(`not sent: ${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} (${why})`); return; } // marked reported, so catch-up skips it too
-  S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveSoon(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
+  S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveUndelivered(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
   return requests;
   } finally { if (runId) reporting.delete(runId); }
 }
@@ -1670,10 +1673,19 @@ function filtersLine(raw) {
   return `${on.length ? `on (${on.map((k) => (F[k].off ? `${k} off` : k)).join(", ")})` : "off"}${F.ignored.length ? `; ignored: ${F.ignored.join(", ")}` : ""}`;
 }
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const TAIL_BYTES = 16384;
+function lastLines(file, count) {
+  let fd; try { fd = fs.openSync(file, "r"); } catch { return ""; }
+  try {
+    const { size } = fs.fstatSync(fd), lines = (bytes) => { const b = Buffer.alloc(bytes); return b.toString("utf8", 0, fs.readSync(fd, b, 0, bytes, size - bytes)).trim().split("\n"); };
+    const end = lines(Math.min(size, TAIL_BYTES));
+    return (end.length > count ? end : lines(size)).slice(-count).join("\n");
+  } catch { return ""; } finally { fs.closeSync(fd); }
+}
 function askForCheckIn() {
-  try { fs.writeFileSync(CHECK_IN, "", { flag: "wx", mode: 0o600 }); } catch { return; }
+  try { fs.writeFileSync(CHECK_IN, String(Date.now()), { mode: 0o600 }); } catch { return false; }
   for (let i = 0; i < 30 && fs.existsSync(CHECK_IN); i++) pause(50);
-  fs.rmSync(CHECK_IN, { force: true });
+  const answered = !fs.existsSync(CHECK_IN); fs.rmSync(CHECK_IN, { force: true }); return answered;
 }
 function status() {
   let inst = "not installed", running = false, pid = null, svc = "";
@@ -1706,13 +1718,13 @@ function status() {
     svc = serviceArgs();
   }
   if (!running) { const p = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (p && pidIsListener(p)) { running = true; pid = p; } }
-  if (running) askForCheckIn();
+  const saved = running && !askForCheckIn();
   const st = readJSON(STATE, { sent: {} }), conf = readJSON(CONF, {}) || {}, open = Object.values(st.sent || {}).filter((s) => !s.skipped).length;
   const aliveMs = readAlive(st), hasAlive = aliveMs > 0;
   const mins = hasAlive ? Math.round((Date.now() - aliveMs) / 60000) : 0;
   const starts = startsLastHour(st).length;
-  const alive = hasAlive ? `${localTime(new Date(aliveMs).toISOString())} (${mins < 1 ? "under a minute" : `${mins} min`} ago; the last message from T3)` : "never";
-  let tail = ""; try { tail = fs.readFileSync(LOG, "utf8").trim().split("\n").slice(-3).join("\n"); } catch {}
+  const alive = hasAlive ? `${localTime(new Date(aliveMs).toISOString())} (${mins < 1 ? "under a minute" : `${mins} min`} ago; ${saved ? "last saved time, up to an hour old: the listener didn't answer" : "the last message from T3"})` : "never";
+  const tail = lastLines(LOG, 3);
   const remoteLine = /--allow-remote\b/.test(svc) ? "\nremote host: allowed (installed with --allow-remote)" : "";
   console.log(`autostart: ${inst}\nrunning: ${running ? `yes (pid ${pid})` : "no"}\nlast alive: ${alive}\nstarts in the last hour: ${starts}\nconfig: ${fs.existsSync(CONF) ? "listen.json present" : "no listen.json yet"}\napprovals: ${approvalsLine(conf.approvals === true, /--approvals\b/.test(svc))}${remoteLine}\nfilters: ${filtersLine(conf.filters)}\nlistener settings: ${settingsLine(conf)}\nbots:\n${botLines(conf).map((l) => "  " + l).join("\n")}${refusedLines(st)}\nopen questions sent: ${open}${tail ? `\nlast log lines:\n${tail}` : ""}`);
 }

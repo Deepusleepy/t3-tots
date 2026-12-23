@@ -31,11 +31,11 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.6.0"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "7a51fadef87eed0523eb8c7cbcc707d19a003fb14b638b53cd34b4d4c3aaaa7d"],
- "tools/thread-match.js": ["thread-match.js", "3abc1b75902e10c4e21b2e68f42e6be8f6cccd34f31076afce983f2ab54fc4af"],
- "tools/t3ctl": ["t3ctl", "ebd7bc847742f82ad3cfb6bfd94cf08f2d32439573211274a873262e73ec591c"],
+ "tools/t3q.py": ["t3q.py", "7b139a42674d806ffde9e449aabac091a48dd26964f6b9799b9076d804f53877"],
+ "tools/thread-match.js": ["thread-match.js", "7603a1fabda3deb2a43e13876d163ab9c13c774b6f96af9fa2ebadbfd8539185"],
+ "tools/t3ctl": ["t3ctl", "6495456dc3e6a9c3c3d64c3772029275bed1ba9c8baba9d093d9f287dac26727"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "bf9b781f051d92d3ab777590c9e461c6002519870be6ac228680904c148bc7b8"],
+ "tools/t3listen": ["t3listen", "59594b53be77c783886770aa29a36363268662f1ef2d5aa96fb791883212c135"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "9df62571557c82fa12d141b15d0c84e8ad16c60303b612fd1389188624d7586f"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],

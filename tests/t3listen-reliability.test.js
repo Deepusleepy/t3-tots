@@ -252,8 +252,8 @@ test("a run T3 rolled back is over, live and after a restart", () => withListene
   await boot();
   f.update(thread("A", "running"), runs(run("A1", "running"))); await sleep(150);
   f.update(thread("A", "rolled_back"), runs(run("A1", "rolled_back"))); await sleep(900);
-  assert.equal(f.reads("A"), 1, "one look is enough"); await f.stop(); await boot(); await sleep(700);
-  assert.deepEqual([f.reads("A"), f.state().unread, events(f.posts)], [2, {}, []]);
+  assert.equal(f.wholeReads("A"), 1, "one look is enough"); await f.stop(); await boot(); await sleep(700);
+  assert.deepEqual([f.wholeReads("A"), f.state().unread, events(f.posts)], [2, {}, []]);
 }));
 
 test("catch-up reads a thread once when its newest message is still waiting to start", () => withListener({}, async (f, boot) => {
@@ -261,7 +261,7 @@ test("catch-up reads a thread once when its newest message is still waiting to s
   fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 20 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
   f.setThread(thread("A", "idle", { updatedAt: isoAgo(10) }), runs(run("A1", "queued", { startedAt: null, completedAt: null })));
   await boot(); await sleep(900);
-  assert.deepEqual([f.reads("A"), f.state().unread], [1, {}]);
+  assert.deepEqual([f.wholeReads("A"), f.state().unread], [1, {}]);
 }));
 
 test("a run that stays unfinished in T3's data for every look is reported after a restart, with its own reply", () => withListener({}, async (f, boot) => {

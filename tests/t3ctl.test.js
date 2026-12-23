@@ -514,7 +514,7 @@ test("fork and diff read history only to validate a run or count turns", async (
     assert.equal(calls[2].toTurnCount, 1);
     assert.equal((await run("fork", "--run", "unknown")).code, 1);
     assert.equal(calls.length, 3);
-    assert.equal(reads, 2);
+    assert.equal(reads, 3, "an unknown run is looked up in the whole thread too");
   } finally { f.close(); }
 });
 

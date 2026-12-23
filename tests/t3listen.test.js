@@ -682,13 +682,13 @@ test("a finish and resolution share one read only when the answer is visible", a
     f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
     f.start();
     await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
-    const before = f.reads("Q");
+    const before = f.wholeReads("Q");
     f.update(idle("Q", "q1"), { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }],
       runtimeRequests: [{ ...req, status: "resolved", answers: { choice: "Blue" }, resolvedAt: now() }] });
     await f.waitFor(() => f.posts.length === 3);
     assert.deepEqual(f.posts.map(e => e.event), ["request.opened", "thread.finished", "request.resolved"]);
     assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
-    assert.equal(f.reads("Q") - before, 1);
+    assert.equal(f.wholeReads("Q") - before, 1);
   } finally { await f.close(); }
 });
 
@@ -1488,10 +1488,10 @@ test("catch-up, live: a thread with many old runs is read once, not once per run
     const runs = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, ordinal: i, status: "completed", startedAt: "2026-11-07T04:00:00Z", completedAt: isoNow() }));
     f.setThread(doneT("A", "r11"), { runs, turnItems: [] });
     await fakeT3.sleep(50);
-    const before = f.reads("A");
+    const before = f.wholeReads("A");
     f.start(); await f.waitFor(() => f.posts.length >= 1, 9000, "summary"); await fakeT3.sleep(300);
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.missed.summary", 12]]);
-    assert.equal(f.reads("A") - before, 1, "one read of the thread for its 12 runs");
+    assert.equal(f.wholeReads("A") - before, 1, "one read of the thread for its 12 runs");
   } finally { await f.close(); }
 });
 

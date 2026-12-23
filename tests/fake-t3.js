@@ -30,13 +30,14 @@ function readFrames(state, chunk, onText) {
 const FIRST_WINDOW = process.env.FAKE_T3_WINDOW === "none" ? null : +process.env.FAKE_T3_WINDOW || Infinity;
 const LIVE = new Set(["queued", "preparing", "starting", "running", "waiting"]);
 function latestPartOf(projection, size) {
-  const rows = (projection.turnItems || []).map((item) => ({ visibility: "local", item })), window = rows.slice(-size), older = rows.length > window.length;
+  const waiting = new Set((projection.runs || []).filter((run) => run.status === "queued").map((run) => run.id));
+  const rows = (projection.turnItems || []).filter((item) => !(item.type === "user_message" && waiting.has(item.runId))).map((item) => ({ visibility: "local", item })), window = rows.slice(-size), older = rows.length > window.length;
   const shown = new Set(window.map((row) => row.item)), runs = projection.runs || [], latest = [...runs].sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0)).at(-1);
   const inWindow = (key, value) => window.some((row) => row.item[key] === value);
   return { hasMoreHistory: older, projection: { ...projection,
     runs: older ? runs.filter((run) => LIVE.has(run.status) || run === latest || inWindow("runId", run.id)) : runs,
     runtimeRequests: (projection.runtimeRequests || []).filter((q) => !older || q.status === "pending" || inWindow("requestId", q.id)),
-    turnItems: rows.map((row) => row.item).filter((item) => shown.has(item) || (projection.runtimeRequests || []).some((q) => q.status === "pending" && q.id === item.requestId)), visibleTurnItems: window } };
+    turnItems: [...shown, ...rows.map((row) => row.item).filter((item) => !shown.has(item) && (projection.runtimeRequests || []).some((q) => q.status === "pending" && q.id === item.requestId))], visibleTurnItems: window } };
 }
 async function startFake(given = {}) {
   const config = { failureWaveSeconds: 0, ...given };
@@ -143,7 +144,8 @@ async function startFake(given = {}) {
       const c = child; c.exited = new Promise((r) => c.on("close", (code) => r(code)));
       return c;
     },
-    async stop() { if (!child) return; const c = child; child = null; if (c.exitCode === null) c.kill(); await c.exited; if (process.platform === "win32") { try { if (+fs.readFileSync(path.join(dir, "listen.pid"), "utf8") === c.pid) fs.unlinkSync(path.join(dir, "listen.pid")); } catch {} } },
+    async crash() { child.kill("SIGKILL"); await f.stop(); },
+    async stop() { if (!child) return; const c = child; child = null; if (c.exitCode === null && !c.killed) c.kill(); await c.exited; if (process.platform === "win32") { try { if (+fs.readFileSync(path.join(dir, "listen.pid"), "utf8") === c.pid) fs.unlinkSync(path.join(dir, "listen.pid")); } catch {} } },
     async waitFor(pred, ms = 8000, what = "condition") {
       const end = Date.now() + ms;
       while (Date.now() < end) { if (pred()) return; await new Promise((r) => setTimeout(r, 40)); }

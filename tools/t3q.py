@@ -110,10 +110,15 @@ ASKS_USER = "x.status='pending' and x.kind not in ('dynamic_tool_call','auth_ref
 ANSWERABLE = ASKS_USER + " and coalesce(json_extract(x.payload_json,'$.responseCapability.type'),'')<>'not_resumable'"
 
 UPDATED_LAG_DAYS = 2
-def touched_since(days): return f"t.rowid in (select rowid from {TH} where updated_at >= '{since(days + UPDATED_LAG_DAYS)}')"
-def latest_possible_activity(updated_at):
-    try: return (dt.datetime.fromisoformat(updated_at.replace("Z", "+00:00")) + dt.timedelta(days=UPDATED_LAG_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+NEWEST_MESSAGE = f"(select max(m.created_at) from {MS} m where m.thread_id=t.thread_id)"
+def touched_since(days, indexed):
+    return f"""(t.rowid in (select rowid from {TH} where updated_at >= '{since(days + UPDATED_LAG_DAYS)}')
+     or t.thread_id in (select t.thread_id from {TH} t where {NEWEST_MESSAGE} >= '{since(days)}'))""" if indexed else f"t.thread_id in (select thread_id from {MS} where created_at >= '{since(days)}' union select thread_id from {TH} where updated_at >= '{since(days + UPDATED_LAG_DAYS)}')"
+def newest_messages(tids): return dict(q(f"select t.value, (select max(m.created_at) from {MS} m where m.thread_id=t.value) from json_each(?) t", (json.dumps(tids),)))
+def latest_possible_activity(updated_at, newest_message):
+    try: updated_by = (dt.datetime.fromisoformat(updated_at.replace("Z", "+00:00")) + dt.timedelta(days=UPDATED_LAG_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     except (AttributeError, ValueError): return "9999-12-31T00:00:00.000Z"
+    return max(updated_by, newest_message or "")
 SHOWN_BY_DEFAULT = f"""(coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')
  or t.thread_id in (select value from json_each(?)) or t.thread_id in (select x.thread_id from {RQ} x where {ASKS_USER}))"""
 
@@ -169,7 +174,7 @@ def overview():
     activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
-     from {TH} t {joins} where {touched_since(DAYS)} and t.archived_at is null and t.deleted_at is null
+     from {TH} t {joins} where {touched_since(DAYS, indexed)} and t.archived_at is null and t.deleted_at is null
     )
     select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act, a.src
     from active a left join projection_projects p on p.project_id=a.project_id
@@ -197,7 +202,7 @@ def waiting():
     shown, params = ("1", ()) if ALL else (SHOWN_BY_DEFAULT, (json.dumps(list(STARTED)),))
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
-     from {TH} t {joins} where {touched_since(DAYS)} and t.archived_at is null and t.deleted_at is null and {shown}
+     from {TH} t {joins} where {touched_since(DAYS, indexed)} and t.archived_at is null and t.deleted_at is null and {shown}
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
      (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1)
@@ -262,7 +267,8 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         if similarity is None: similarity = difflib.SequenceMatcher(None, Q, t).ratio()
         return 0.5 * cov + 0.2 * (Q in t) + 0.15 * similarity + 0.1 * named + 0.05 * recent
     at_activity = lambda r, activity: (*r[:6], activity, *r[7:])
-    best_case = [(score(at_activity(r, latest_possible_activity(r[6])) if refine else r, similarity=1.0), r) for r in th]
+    newest = newest_messages(sorted(r[0] for r in th)) if refine else {}
+    best_case = [(score(at_activity(r, latest_possible_activity(r[6], newest.get(r[0]))) if refine else r, similarity=1.0), r) for r in th]
     scored = []
     for best_score, row in sorted(best_case, key=lambda pair: pair[0], reverse=True):
         if len(scored) == 8 and best_score < scored[-1][0]: break
@@ -301,12 +307,13 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
 def activity_of(rowid): return q(f"select {ACT} from {TH} t where t.rowid=?", (rowid,))[0][0]
 def projects_by_activity():
     found = {pid: [title, root, 0, None] for pid, title, root in q("select project_id, title, workspace_root from projection_projects where deleted_at is null")}
+    newest = {rowid: at for rowid, at in q(f"select t.rowid, {NEWEST_MESSAGE} from {TH} t")}
     kept = {rowid for rowid, in q(f"select rowid from {TH} where deleted_at is null")}
     for pid, updated_at, rowid in sorted(q(f"select project_id, updated_at, rowid from {TH}"), key=lambda t: t[1] or "", reverse=True):
         row = found.get(pid)
         if row is None or rowid not in kept: continue
         row[2] += 1
-        if row[3] is None or latest_possible_activity(updated_at) >= row[3]: row[3] = max(row[3] or "", activity_of(rowid)) or None
+        if row[3] is None or latest_possible_activity(updated_at, newest.get(rowid)) >= row[3]: row[3] = max(row[3] or "", activity_of(rowid)) or None
     return sorted(found.values(), key=lambda row: row[3] or "", reverse=True)
 
 def projects():  # T3 projects with folder, thread count and last activity; also guesses the common projects folder
