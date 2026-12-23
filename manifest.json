@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 42228,
-   "sha256": "d6689962282fe34162ed0b61831d8bdfdc75f8e1d31fc150b4d1291f3792e609",
+   "bytes": 43655,
+   "sha256": "1bdf95a4e420c7d8481a4af5a4ff8986bf0e94db923eb276cf0f16bf7ff83707",
    "targets": [
     "macos",
     "linux",
@@ -192,8 +192,8 @@
    "path": "tools/cleanup/scan.py",
    "dest": "cleanup/scan.py",
    "kind": "tool",
-   "bytes": 14644,
-   "sha256": "700de7c70d5a7f3f97fcfe7f3d3c36c8c281b933f0ac1d3a1a2f0ab0f52619cc",
+   "bytes": 16039,
+   "sha256": "76f61f2f6d0e2a885216aac60dbb3d036179774bfdf75f81784410089e548265",
    "targets": [
     "macos",
     "linux",
@@ -241,8 +241,8 @@
    "path": "skills/t3-cleanup/SKILL.md",
    "dest": "t3-cleanup/SKILL.md",
    "kind": "skill",
-   "bytes": 18055,
-   "sha256": "f3463a983c9e34d009b0b4fd1e03423523c942165814699e2d201b5e36f7a040"
+   "bytes": 18243,
+   "sha256": "d2f0304591f8515fd4218d2cb1b66faac278684bb4ac102890c0c841ded7b852"
   },
   {
    "path": "skills/t3-digest/SKILL.md",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 67706,
-   "sha256": "70163059ff86f37c1ff1ae6b99736d370a22317a2bcf409c05dcba56d7c1da92"
+   "sha256": "91ce1ac942ec7f53fe23cefd776280666ad47adf7f65522e4c03c5b21dd0b933"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -325,8 +325,8 @@
    "path": "skills/t3-reference/SKILL.md",
    "dest": "t3-reference/SKILL.md",
    "kind": "skill",
-   "bytes": 10816,
-   "sha256": "2d8e8827636a4901a7e76cd911e371132ecf30943a792194202fc54400520aa6"
+   "bytes": 10937,
+   "sha256": "e811900ad762042c143f3b79a46a218920dd33e6dbb16d8d2b95e75f0fa13216"
   },
   {
    "path": "skills/t3-routes/SKILL.md",
