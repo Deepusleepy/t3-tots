@@ -89,11 +89,11 @@ class Fetcher(unittest.TestCase):
         install = (ROOT / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## Weekly update run", install, "the T3 Tots weekly update routine needs its section in t3-install-tools")
 
-    def box_copy(self, base):
+    def box_copy(self, base, before=""):
         block = re.search(r"## Box copy\n.*?```\n(.*?)```", SKILL, re.S).group(1)
         script = block.replace("/workspace/", self.tmp.as_posix() + "/")
         script = re.sub(r"u=https://\S+", lambda _: f"u={base.as_uri()}/", script)
-        return subprocess.run([SH, "-c", script], capture_output=True, text=True)
+        return subprocess.run([SH, "-c", before + script], capture_output=True, text=True)
 
     @unittest.skipUnless(SH and shutil.which("curl") and shutil.which("sha256sum"), "requires sh, curl and sha256sum")
     def test_box_copy_saves_only_the_pinned_fetcher(self):
@@ -109,6 +109,10 @@ class Fetcher(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("OK fetcher", r.stdout); self.assertEqual(saved.read_bytes(), real)
         r = self.box_copy(self.tmp / "offline")
         self.assertEqual(r.returncode, 0, "a current fetcher needs no download"); self.assertIn("OK fetcher", r.stdout)
+        saved.write_bytes(b"older\n")
+        r = self.box_copy(ROOT, 'mv(){ command mv "$@" && echo changed >> "$2"; }\n')
+        self.assertNotIn("OK fetcher", r.stdout, "the saved file is what gets checked")
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith("t3tots_fetch")], ["t3tots_fetch.py"], "no download is left behind")
 
     def test_fetchers_that_look_for_the_script_inside_the_skill_still_take_this_skill(self):
         self.assertIn('cmd == "skills"', SKILL, "without these words an older fetcher keeps the old skill for good")
@@ -127,6 +131,8 @@ class Fetcher(unittest.TestCase):
         code = (repo / "scripts" / "t3tots_fetch.py").read_bytes(); skill = (repo / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn(b'; PIN = "v9.9.9"', code); self.assertIn(sha(b"print('new')\n").encode(), code)
         self.assertIn(f"h={sha(code)}; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v9.9.9/", skill); self.assertIn("pins release `v9.9.9`", skill)
+        started = (repo / "skills" / "t3-getting-started" / "SKILL.md").read_text(encoding="utf-8")
+        for text in ("v9.9.9/AGENTS.md", "pins (`v9.9.9`)", "v9.9.9/assets/avatar.png", "v1.4.34/assets/avatar.png"): self.assertIn(text, started)
         r = run(repo / "scripts" / "t3tots_fetch.py", "box", "--from", str(repo), dst=self.dst)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("OK v9.9.9: 17 files verified", r.stdout)
 

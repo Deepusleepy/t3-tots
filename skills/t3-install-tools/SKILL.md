@@ -15,9 +15,10 @@ The box copy needs no approval. Writing to a user's computer needs their yes; th
 ## Box copy
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
-f=/workspace/t3tots_fetch.py; h=cc37461fe32c7dd8e2a7d25a5f529a481f6349259fa9e32d1c57b8a14eb45ce4; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/
+f=/workspace/t3tots_fetch.py; h=f3a988fa54009a1b7577c14cbed21eff6cde95f2be0952934f7650c898fc0bc4; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/
 ok(){ [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$h" ]; }
-ok "$f" || { curl -fsSL -o "$f.part" "${u}scripts/t3tots_fetch.py" && { ok "$f.part" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$f.part" "$f"; } && echo "OK fetcher"
+ok "$f" || { p=$(mktemp "$f.XXXXXX") && curl -fsSL -o "$p" "${u}scripts/t3tots_fetch.py" && { ok "$p" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$p" "$f"; rm -f "$p"; }
+ok "$f" && echo "OK fetcher"
 ```
 Go on only after `OK fetcher`. Never read the file into the chat: `python3 /workspace/t3tots_fetch.py help` lists its commands. A 404 from curl means the repo is private or the tag doesn't exist yet; follow "Private repo".
 
@@ -53,7 +54,7 @@ Create `README.md` in the tools folder if it's missing (keep the user's edits ot
 ## Checking a computer
 Use ListMachines plus saved and pending T3 computers on every check, even at the same tag. Use each computer's dedicated tools folder.
 - On each online computer unpack the target tag in temp (gh release archive or transfer from box). Match manifest.json to the trusted tag manifest and verify tools/t3ctl and tools/thread-match.js against it before running them. Clean up even on failure.
-- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This checks OS tools and existing Tots skill installs. Full installs get new skills. Partial installs keep their selection. `UPDATE_REQUIRED` (exit 2) lists repairs. `NOT_INSTALLED` (exit 2) means the folder is missing or empty: install there only if the user wants T3 Tots on that computer. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
+- From that root run `node tools/t3ctl computer check --tools "<tools folder>"`. This checks OS tools and existing Tots skill installs. Full installs get new skills. Partial installs keep their selection. `UPDATE_REQUIRED` (exit 2) lists repairs. `NOT_INSTALLED` (exit 2) means the folder is missing or empty; the lines above it list what an install adds and which existing skills it updates. Install there only if the user wants T3 Tots on that computer. After approval only, run `node tools/t3ctl computer update --tools "<tools folder>"` where needed, then repeat check. Never force. If the user excluded a local change, skip that computer.
 - Require final `VERIFIED` for the target tag or `VERIFIED_WITH_EDITS` (report kept exceptions). Anything else is unverified. In the update note track offline, failed, skipped and restart-pending by machine ID and tag. Recheck next run, even at the same tag. No automatic repair of deliberate skips. Clear pending only after verification and any restart. Never report all current while any are pending.
 
 ## Update T3 Tots (scripts and skills)

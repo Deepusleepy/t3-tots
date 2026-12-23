@@ -74,7 +74,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | `BAD_RUNTIME` | `server-runtime.json` is malformed or has an unusable host, port or pid. Restart T3 Code |
 | `T3_REMOTE_HOST` | `server-runtime.json` points to a remote host and local tools send the bearer token over plain HTTP. Use a local T3 Code, or set `T3_ALLOW_REMOTE=1` (or `t3listen install --allow-remote`) only on a trusted network |
 | `INSTALL_FAILED` | `t3listen install` couldn't register the autostart. Relay the message |
-| `NOT_INSTALLED` | `t3ctl computer check`: the tools folder is missing or empty. After the user's yes run the command it prints |
+| `NOT_INSTALLED` | `t3ctl computer check`: the tools folder is missing or empty. Show the changes it lists, and after the user's yes run the command it prints |
 | `CHECK_INCOMPLETE` | `t3ctl computer` stopped: the folder isn't a T3 Tots install, or something local needs a look first. Relay the message; never force |
 | `HASH_MISMATCH`, `MANIFEST_MISMATCH`, `BAD_MANIFEST` | A file or manifest didn't match the pinned release, or `t3ctl skills install` found no `manifest.json` to check. Install nothing and tell the user |
 | `REPO_PRIVATE_OR_MISSING` | The box can't download the release. Use t3-install-tools "Private repo" |

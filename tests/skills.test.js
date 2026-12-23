@@ -220,7 +220,7 @@ test("MCP is offered once: at first setup, and once to an owner who updates from
   assert.match(after, /after its questions \| Offer T3's own MCP once, as t3-getting-started "5b\. Optional: T3's own MCP" says/);
 });
 
-test("the t3-reference command table names every command and flag that t3ctl prints", () => {
+test("the t3-reference command table names every option that t3ctl prints", () => {
   const usage = spawnSync(process.execPath, [path.join(toolsDir, "t3ctl")], { encoding: "utf8" }).stdout;
   const table = read(__dirname, "..", "skills", "t3-reference", "SKILL.md").split("## t3ctl commands")[1].split("\n## ")[0];
   assert.match(table, /`computer check --tools/); assert.match(table, /`computer update --tools/);
@@ -238,7 +238,7 @@ test("the README download block works in a folder that already holds an older ar
   const block = read(__dirname, "..", "README.md").match(/```sh\n([^`]*gh release download[^`]*)```/)[1].split("\n").filter((l) => !l.startsWith("node ")).join("\n");
   const probe = spawnSync("sh", ["-c", "command -v tar && command -v mktemp"], { encoding: "utf8" });
   if (probe.status !== 0) return t.skip("no sh with tar");
-  const dir = tmp(), start = path.join(dir, "start"), temp = path.join(dir, "temp"); fs.mkdirSync(start); fs.mkdirSync(temp);
+  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); const start = path.join(dir, "start"), temp = path.join(dir, "temp"); fs.mkdirSync(start); fs.mkdirSync(temp);
   const pack = 'pack(){ mkdir "t3-tots-$1"; echo "$1" > "t3-tots-$1/VERSION"; tar czf "t3-tots-$1.tar.gz" "t3-tots-$1"; rm -r "t3-tots-$1"; }\n';
   const script = `set -e\n${pack}pack 1.0.0\ngh(){ pack 1.0.1; }\n${block}\ncat VERSION\n`;
   const r = spawnSync("sh", ["-c", script], { encoding: "utf8", cwd: start, env: { ...process.env, TMPDIR: temp.replace(/\\/g, "/") } });

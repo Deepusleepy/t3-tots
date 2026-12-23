@@ -222,6 +222,38 @@ test("one update command installs into a missing or empty folder and verifies it
   }
 });
 
+test("the first check also lists what the install would change in existing skills", t => {
+  const { run, tools, skill } = fixture(t);
+  fs.rmSync(tools, { recursive: true });
+  const check = run("check");
+  assert.equal(check.code, 2, check.out);
+  assert.match(check.out, /codex t3-a outdated/); assert.match(check.out, /NOT_INSTALLED/);
+  assert.equal(fs.existsSync(tools), false); assert.equal(read(skill("codex", "t3-a")), "v1.0.0t3-a");
+});
+
+test("a folder that Finder has opened still counts as empty, and a file is not a folder", t => {
+  const { run, tools } = fixture(t);
+  fs.rmSync(tools, { recursive: true });
+  write(tools, "a file");
+  assert.match(run("update").out, /^CHECK_INCOMPLETE: Not a folder/m);
+  fs.rmSync(tools); write(path.join(tools, ".DS_Store"), "finder");
+  const update = run("update"); assert.equal(update.code, 0, update.out);
+});
+
+test("a newer release finishes a first install that an older one left partway", t => {
+  const { run, tools, source } = fixture(t);
+  fs.rmSync(tools, { recursive: true });
+  const mf = path.join(source, "manifest.json"), good = read(mf), m = JSON.parse(good), body = "older t3ctl", dest = "x".repeat(230);
+  const newer = read(path.join(source, "tools/t3ctl"));
+  write(path.join(source, "tools/t3ctl"), body); write(path.join(source, "tools", dest), "long");
+  m.version = "v1.0.0"; m.files.find(f => f.dest === "t3ctl").sha256 = hash(body);
+  m.files.push({ kind: "tool", path: "tools/" + dest, dest, targets: ["windows", "linux", "macos"], sha256: hash("long") });
+  write(mf, JSON.stringify(m));
+  assert.equal(run("update").code, 1); assert.equal(read(path.join(tools, "t3ctl")), body);
+  write(path.join(source, "tools/t3ctl"), newer); write(mf, good);
+  const again = run("update"); assert.equal(again.code, 0, again.out); assert.match(again.out, /^VERIFIED v1\.0\.1/m);
+});
+
 test("a first install that stopped partway finishes when the command runs again", t => {
   const { run, tools, source } = fixture(t);
   fs.rmSync(tools, { recursive: true });

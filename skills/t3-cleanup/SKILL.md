@@ -132,7 +132,7 @@ Parse it with `^Cleanup picks for (.+), (\d{4}-\d\d-\d\d), total ([\d.]+) GB$` a
 
 ## Optional recurring scan (off by default)
 Offer it only when the user asks. Never enable it on your own.
-- When the user opts in ("scan my disk weekly/monthly"), save the memory note "Disk scan: weekly" or "Disk scan: monthly" (or the interval they name), which the routine follows. Then turn on the shipped **Weekly health check** routine (t3-getting-started section 6) by resuming it and updating the "Routines on" memory note, instead of creating a new routine. A later change of interval changes only that note. If they want another day or time, change that routine's schedule; if only certain computers, note it in memory; never create a duplicate.
+- When the user opts in ("scan my disk weekly/monthly"), save the memory note "Disk scan: weekly" or "Disk scan: monthly" (or the number of weeks they name), which the routine follows. Then turn on the shipped **Weekly health check** routine (t3-getting-started section 6) by resuming it and updating the "Routines on" memory note, instead of creating a new routine. A later change of interval changes only that note. If they want another day or time, change that routine's schedule; if only certain computers, note it in memory; never create a duplicate.
 - Each run is **read-only**: breadth and depth scan, plan JSON, `make_report.py` HTML, and a short summary saying what's new or grown since the last run and how much is reclaimable. Then send the report in chat. Delete nothing in a routine.
 - The user replies with pasted picks or "clean X". Handle that live in chat, following 7d (re-verify, confirm, then act).
 - Stay quiet if nothing changed meaningfully (under ~2 GB new reclaimable). Pause the routine when the user asks.

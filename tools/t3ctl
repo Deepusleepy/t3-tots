@@ -697,7 +697,8 @@ function computerCmd(sub, o) {
   const mf = path.join(dir, "manifest.json"), version = path.join(dir, "VERSION");
   if (!src.verified || src.manifest.name !== "t3-tots" || !/^v\d+\.\d+\.\d+$/.test(src.version))
     die("BAD_MANIFEST", "Use an unpacked T3 Tots release.");
-  const firstInstall = !fs.existsSync(dir) || !fs.readdirSync(dir).length;
+  if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory()) die("CHECK_INCOMPLETE", "Not a folder: " + dir);
+  const firstInstall = !fs.existsSync(dir) || !fs.readdirSync(dir).filter(n => n !== ".DS_Store").length;
   if (!firstInstall && (fs.existsSync(path.join(dir, "tools", "t3ctl")) || fs.realpathSync(dir) === fs.realpathSync(root)))
     die("CHECK_INCOMPLETE", "Not a T3 Tots tools folder: " + dir);
   const target = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
@@ -712,11 +713,6 @@ function computerCmd(sub, o) {
     if (sha256(data) !== f.sha256) die("HASH_MISMATCH", f.path);
     return { ...f, data };
   }).sort((a, b) => (b.dest === "t3ctl") - (a.dest === "t3ctl"));
-  if (firstInstall && sub === "check") {
-    console.log(`NOT_INSTALLED: no T3 Tots tools in ${dir}. After the user's yes, run: node "${__filename}" computer update --tools "${dir}" --from "${root}"`);
-    process.exitCode = 2;
-    return;
-  }
   const manifest = fs.readFileSync(path.join(root, "manifest.json"));
   function inspect() {
     const oldHash = fileHash(mf), versionHash = fileHash(version);
@@ -798,7 +794,11 @@ function computerCmd(sub, o) {
   }
   const plan = inspect();
   if (!plan) return;
-  if (sub === "check") { console.log("UPDATE_REQUIRED " + src.version); process.exitCode = 2; return; }
+  if (sub === "check") {
+    console.log(firstInstall ? `NOT_INSTALLED: no T3 Tots tools in ${dir}. After the user's yes, run: node "${__filename}" computer update --tools "${dir}" --from "${root}"` : "UPDATE_REQUIRED " + src.version);
+    process.exitCode = 2;
+    return;
+  }
   fs.mkdirSync(dir, { recursive: true });
   if (plan.metadata && process.platform === "win32") {
     const { execFileSync } = require("node:child_process");
@@ -808,6 +808,7 @@ function computerCmd(sub, o) {
     if (!sid) die("CHECK_INCOMPLETE", "Could not determine Windows user for folder permissions.");
     execFileSync(path.join(system, "icacls.exe"), [dir, "/inheritance:r", "/grant:r", "*" + sid[0] + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], options);
   }
+  if (firstInstall) { replaceVerified(mf, manifest, null); plan.oldHash = sha256(manifest); }
   for (const f of plan.pending)
     replaceVerified(f.file, f.data, f.have, ["t3ctl", "t3listen", "t3ui"].includes(f.dest) ? 0o700 : 0o600);
   for (const { to, names } of plan.folders)
