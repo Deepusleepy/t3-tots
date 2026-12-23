@@ -2,7 +2,7 @@
 // Contract: exact id, else an id prefix of 8+ characters, else one exact title, else one title containing the words
 // (newest updatedAt first). Several matches: AMBIGUOUS, never a guess. A short hex-like prefix says it needs 8+ characters.
 // NOT_FOUND names t3q.py. strongMatch is an id, an 8+ prefix, or an exact title, so a partial title still checks the archive.
-// lookupThread asks loadArchived() (an array of threads) only when the first list has no strong match.
+// lookupThread asks loadArchived() (an array of threads) only when the first list has no strong match; with unique (for changes), unless it has the full id.
 // A failed read is appended to NOT_FOUND; a weak match already in hand is kept; AMBIGUOUS is left as it is.
 "use strict";
 const net = require("net"), os = require("os");
@@ -58,7 +58,7 @@ const norm = (s) => String(s == null ? "" : s).toLowerCase().replace(/\s+/g, " "
 const idLike = (q) => /^[A-Za-z0-9_:-]{8,}$/.test(String(q)); // no whitespace, 8+ chars; colons allowed (thread:project:…)
 const strongMatch = (t, q) => { q = String(q); return t.id === q || (q.length >= 8 && String(t.id).startsWith(q)) || norm(t.title) === norm(q); };
 function pickThread(all, q) {
-  q = String(q);
+  q = String(q); if (!norm(q)) throw new Error("USAGE: the thread id or title is blank");
   const list = (m) => m.slice(0, 8).map((t) => `${t.id}  ${t.title}`).join("\n  ");
   const amb = (m) => { throw new Error(`AMBIGUOUS: ${m.length} threads match "${q}". Pass the full id:\n  ${list(m)}`); };
   const exact = all.find((t) => t.id === q); if (exact) return exact;
@@ -82,18 +82,19 @@ function archiveUnchecked(err, readErr) {
   const why = String(readErr && readErr.message != null ? readErr.message : readErr).slice(0, 160);
   return new Error(`${err.message} (T3's archived threads couldn't be checked: ${why})`);
 }
-async function lookupThread(q, listed, loadArchived) {
+async function lookupThread(q, listed, loadArchived, { unique = false } = {}) {
   q = String(q);
   let hit = null, miss = null;
-  try { hit = pickThread(listed, q); if (strongMatch(hit, q)) return hit; } catch (e) { miss = e; }
+  try { hit = pickThread(listed, q); if (hit.id === q || (!unique && strongMatch(hit, q))) return hit; } catch (e) { if (!norm(q)) throw e; miss = e; }
   let archived;
-  try { archived = await loadArchived(); } catch (err) {
+  try { archived = await loadArchived(); if (!Array.isArray(archived)) throw new Error("T3 returned no list"); } catch (err) {
+    if (unique) throw new Error(`ARCHIVE_UNREAD: T3's archived threads couldn't be checked, so "${q}" could mean more than one thread. Pass the full id of an active thread, or try again. (${String(err.message).slice(0, 160)})`);
     if (hit) return hit;
     throw archiveUnchecked(miss, err);
   }
   const seen = new Set(listed.map((t) => t.id));
   const combined = [...listed];
-  for (const t of archived || []) {
+  for (const t of archived) {
     if (seen.has(t.id)) continue;
     seen.add(t.id);
     combined.push(t);
