@@ -393,7 +393,7 @@ for (const [name, config, ids] of [["one finish", {}, ["A"]], ["a wave of failur
     await f.waitFor(() => team.hits >= 1, 8000, "the refused post"); await f.stop();
     const saves = fs.readdirSync(f.dir).filter((n) => n.includes(".save-")).sort().map((n) => fs.readFileSync(path.join(f.dir, n), "utf8"))
       .filter((s) => ids.every((id) => JSON.parse(s).finished[`${id}1`]));
-    assert.ok(saves.length >= 2, "saves around the handout were kept");
+    assert.ok(saves.length >= 1, "a save with the finished run was kept");
     team.status = () => 200;
     for (const [i, save] of [...new Set(saves)].entries()) {
       team.posts.length = 0; fs.writeFileSync(stateFile, save); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });

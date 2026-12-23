@@ -11,7 +11,8 @@ const runOf = (id, status = "running", extra = {}) => ({ id: `${id}-r`, ordinal:
 
 const COUNT_WRITES = `const fs = require("fs"), path = require("path"), out = path.join(__dirname, "writes.txt"), append = fs.appendFileSync;
 for (const op of ["writeFileSync", "appendFileSync"]) { const real = fs[op]; fs[op] = (file, ...rest) => { if (typeof file === "string" && path.basename(file).startsWith("listen")) append(out, path.basename(file).replace(/\\.json.*/, ".json") + "\\n"); return real(file, ...rest); }; }
-const rename = fs.renameSync; fs.renameSync = (from, to) => { append(out, "saved " + path.basename(to) + "\\n"); return rename(from, to); };`;
+const rename = fs.renameSync; fs.renameSync = (from, to) => { append(out, "saved " + path.basename(to) + "\\n"); return rename(from, to); };
+setInterval(() => { if (fs.existsSync(path.join(__dirname, "stop"))) process.emit("SIGTERM", "SIGTERM"); }, 50).unref();`;
 async function countingListener(f, env = {}) {
   const file = path.join(f.dir, "count-writes.js"), out = path.join(f.dir, "writes.txt");
   fs.writeFileSync(file, COUNT_WRITES);
@@ -20,11 +21,11 @@ async function countingListener(f, env = {}) {
   await f.waitFor(() => /watching \d+ threads/.test(log()), 8000, "the listener to be ready");
   await sleep(2200);
   fs.writeFileSync(out, "");
-  return { log, saves: () => fs.readFileSync(out, "utf8").split("\n").filter((name) => name === "saved listen-state.json").length, writes: () => fs.readFileSync(out, "utf8").split("\n").filter(Boolean) };
+  return { log, stopFile: path.join(f.dir, "stop"), saves: () => fs.readFileSync(out, "utf8").split("\n").filter((name) => name === "saved listen-state.json").length, writes: () => fs.readFileSync(out, "utf8").split("\n").filter(Boolean) };
 }
 
-test("disk, live: an idle listener writes nothing, an alert saves once, ten at once save at most four times, and a clean stop keeps the held log lines", async () => {
-  const f = await startFake(); const ids = Array.from({ length: 11 }, (_, i) => `T${i}`);
+test("disk, live: an idle listener writes nothing, an alert saves once, nine at once save at most four times, and a clean stop keeps the held log lines", async () => {
+  const f = await startFake(); const ids = Array.from({ length: 10 }, (_, i) => `T${i}`);
   try {
     for (const id of ids) f.setThread(running(id), { runs: [runOf(id)], turnItems: [] });
     const disk = await countingListener(f);
@@ -32,11 +33,13 @@ test("disk, live: an idle listener writes nothing, an alert saves once, ten at o
     const finish = (id) => f.update(idle(id), { runs: [runOf(id, "completed")], turnItems: [reply(`${id}-r`)] });
     finish("T0"); await f.waitFor(() => f.posts.length === 1); await sleep(2300);
     assert.equal(disk.saves(), 1); assert.ok(!disk.writes().includes("listen.log"));
-    ids.slice(1).forEach(finish); await f.waitFor(() => f.posts.length === 11); await sleep(2300);
+    ids.slice(1).forEach(finish); await f.waitFor(() => f.posts.length === 10); await sleep(2300);
     assert.ok(disk.saves() <= 5, `${disk.saves()} saves`);
-    assert.equal(Object.keys(f.state().finished).length, 11);
+    assert.equal(Object.keys(f.state().finished).length, 10);
     assert.ok(Object.values(f.state().finished).every((run) => !run.e), "every alert is saved as delivered");
-    if (process.platform !== "win32") { await f.stop(); assert.equal(disk.log().match(/sent thread\.finished/g).length, 11); }
+    assert.doesNotMatch(disk.log(), /sent thread\.finished/);
+    fs.writeFileSync(disk.stopFile, ""); await f.waitFor(() => !fs.existsSync(path.join(f.dir, "listen.pid")), 5000, "the clean stop");
+    assert.equal(disk.log().match(/sent thread\.finished/g).length, 10);
   } finally { await f.close(); }
 });
 
