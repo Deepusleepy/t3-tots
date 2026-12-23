@@ -210,12 +210,21 @@ const holdsRunsAfter = (projection, run) => unbroken(byOrdinal(projection).filte
 function holdsRequestCard(projection, request) {
   return ownRows(projection).some((item) => item.requestId === request.id && (item.type === "user_input_request" || item.type === "approval_request"));
 }
+const latestOf = (projection, picks) => byOrdinal(projection).filter(picks).at(-1);
+const startsBefore = (projection, run) => { const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal])); return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal); };
+function holdsLastStartedRun(projection) {
+  const run = latestOf(projection, (r) => r.startedAt);
+  return !!run && holdsRunsAfter(projection, run) && startsBefore(projection, run);
+}
+function holdsLastTurnCount(projection, isSettled) {
+  const run = latestOf(projection, isSettled);
+  return !!run && holdsRunsAfter(projection, run) && (projection.checkpoints || []).some((c) => c.runId === run.id && c.appRunOrdinal > 0 && (c.status === "ready" || c.status === "missing"));
+}
 function holdsRunEnd(projection, run) {
   const own = (projection.turnItems || []).filter((item) => item.runId === run.id);
   const needsError = run.status === "failed" || run.status === "error";
   if (own.some(isReply) && (!needsError || own.some((item) => item.type === "error"))) return true;
-  const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal]));
-  return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal);
+  return startsBefore(projection, run);
 }
 function holdsRunsSince(projection, since) {
   const rows = ownRows(projection), runs = byOrdinal(projection);
@@ -225,4 +234,4 @@ function holdsRunsSince(projection, since) {
   const shown = runs.slice(first);
   return unbroken(shown) && shown.every((run) => !run.completedAt || Date.parse(run.completedAt) < since || holdsRunEnd(projection, run));
 }
-module.exports = { threadPath, recentThread, holdsReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+module.exports = { threadPath, recentThread, holdsReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

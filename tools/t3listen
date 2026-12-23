@@ -1040,7 +1040,7 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
   // an old run is counted even when its thread has since started another one; only a fresh finish is dropped for a thread that is going on
   if (opts.since && endedAt(run) < (event === "thread.failed" && opts.failedSince ? opts.failedSince : opts.since)) return { skip: "ended before the listener's last run",
     late: event !== "thread.failed" && opts.failedSince && endedAt(run) >= opts.failedSince ? { event, runId: run.id, threadId: t.id, title: t.title || t.id, projectId: t.projectId || null, completedAt: run.completedAt, replyText } : null };
-  if (event !== "thread.failed" && isBusy(t) && !opts.preview) return { skip: "thread is going on with its next queued message" };
+  if (event !== "thread.failed" && isBusy(t) && !opts.preview) return { skip: "thread is going on with its next queued message", passedRun: run.id };
   const errItem = items.filter((x) => x.type === "error" && x.runId === run.id).at(-1);
   const errText = errItem ? (txt(errItem) || errItem.message || errItem.title) : t.lastError ? (t.lastError.message || "error") : null;
   const done = run.completedAt || new Date().toISOString(), m = meta.threads.get(t.id) || {};
@@ -1175,11 +1175,12 @@ async function reportEnd(ep, t, runId, opts = {}) {
     for (const run of ended) await reportEnd(ep, t, run.id, { ...opts, snap: p });
     return;
   }
-  const { e, skip, run, replyText, late, requests, lookAgain } = await buildEnd(ep, t, runId, opts);
+  const { e, skip, passedRun, run, replyText, late, requests, lookAgain } = await buildEnd(ep, t, runId, opts);
   if (late) countLate(t, late, !!opts.deferSave);
   const looks = (opts.looks || 0) + 1;
   if (lookAgain && opts.live && looks <= LAG_LOOKS && runSeen.has(t.id)) { setTimeout(() => reportEnd(ep, t, runId, { ...opts, looks }).catch((err) => log("error:", err.message)), LAG_LOOK_MS).unref(); return; }
   if (opts.live && !lookAgain) endLook(t.id, runId);
+  if (passedRun && opts.live && !S.finished[passedRun]) { S.finished[passedRun] = { threadId: t.id, at: Date.now() }; saveSoon(); }
   if (!e) { if (VERBOSE || (lookAgain && opts.live)) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return; }
   if (S.finished[e.runId]) return;
   if (e.event === "thread.failed" && !e.delegated) { const a = await armResume(ep, t.id, run); if (a) Object.assign(e, { usageLimit: true }, a); }

@@ -1,6 +1,6 @@
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
 const { startFake, fakeT3, sleep } = require("./fake-t3");
-const { recentThread, holdsEveryMessage, holdsRunsAfter, holdsRunEnd, holdsRunsSince } = require("../tools/thread-match");
+const { recentThread, holdsEveryMessage, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince } = require("../tools/thread-match");
 
 const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 const running = (id, extra) => ({ id, title: `Thread ${id}`, status: "running", activeRunId: `${id}-r`, latestRunId: `${id}-r`, ...extra });
@@ -130,6 +130,26 @@ test("small thread reads: runs T3 leaves out or hides are noticed", () => {
   for (const status of ["queued", "cancelled", "rolled_back"]) assert.ok(!holdsEveryMessage(runs([4], [5, status])), status);
   assert.ok(holdsRunsAfter(runs([1], [4], [5, "queued"]), { ordinal: 4 }));
   assert.ok(!holdsRunsAfter(runs([4], [6, "queued"]), { ordinal: 4 }), "run 5 ended without saying anything");
+});
+
+test("small thread reads: the last run's files and turn number need the whole last run, or its checkpoint", () => {
+  const started = (n, status = "completed") => ({ id: `r${n}`, ordinal: n, status, startedAt: ago(9) }), row = (n) => ({ visibility: "local", item: { type: "file_change", runId: `r${n}` } }), settled = (r) => r.status === "completed";
+  assert.ok(holdsLastStartedRun({ runs: [started(4), started(5)], visibleTurnItems: [row(4), row(5)] }));
+  assert.ok(!holdsLastStartedRun({ runs: [started(5)], visibleTurnItems: [row(5)] }), "its first files may be earlier");
+  assert.ok(!holdsLastStartedRun({ runs: [started(4), started(5), { id: "r7", ordinal: 7, status: "queued" }], visibleTurnItems: [row(4), row(5)] }), "run 6 is missing");
+  const saved = (n) => ({ runId: `r${n}`, appRunOrdinal: n, status: "ready" });
+  assert.ok(holdsLastTurnCount({ runs: [started(5), started(6, "running")], checkpoints: [saved(5)] }, settled));
+  assert.ok(!holdsLastTurnCount({ runs: [started(5), started(6)], checkpoints: [saved(5)] }, settled));
+  assert.ok(!holdsLastTurnCount({ runs: [started(6, "running")], checkpoints: [saved(5)] }, settled));
+});
+
+test("small thread reads: t3ctl lists the last run's files the same way from the small read as from the whole thread", async () => {
+  const seen = [], change = (runId, n) => ({ type: "file_change", runId, fileName: `${runId}-${n}.txt` }), shell = () => ({ projects: [], threads: [{ ...idle("th1"), projectId: "p", updatedAt: ago(1) }] });
+  const projection = () => ({ runs: [1, 2].map((n) => ({ id: `r${n}`, ordinal: n, status: "completed", startedAt: ago(9), completedAt: ago(8) })), runtimeRequests: [], checkpoints: [], turnItems: [change("r1", 1), change("r1", 2), change("r2", 1), change("r2", 2)] });
+  const files = async (window) => { const f = await fakeT3({ shell, projection, window, onRead: (kind) => seen.push(kind) }); try { return (await f.run("files", "--thread", "th1", "--last-turn", "--copy", "no")).out; } finally { f.close(); } };
+  const [small, whole] = [await files(3), await files(1)];
+  assert.equal(small, whole); assert.match(small, /r2-1\.txt[\s\S]*r2-2\.txt/); assert.doesNotMatch(small, /r1-/);
+  assert.deepEqual(seen, ["latest", "latest", "whole"]);
 });
 
 test("small thread reads: t3ctl read shows a prompt that still waits in the queue, which the small read hides", async () => {

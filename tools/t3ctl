@@ -2,7 +2,7 @@
 // t3ctl - tiny client for the local T3 Code server (T3 Tots). Needs Node 22+.
 // Token: the `token` file next to this script (never printed). T3 data: T3CODE_HOME (default ~/.t3) + /userdata.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
-const { threadPath, recentThread, holdsReply, holdsEveryMessage, withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
+const { threadPath, recentThread, holdsReply, holdsEveryMessage, holdsLastStartedRun, holdsLastTurnCount, withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3ctl. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -271,7 +271,7 @@ function outPath(outDir, root, f) {
   return path.join(outDir, safe);
 }
 async function changedFiles(t, lastTurn, include = [], s = null) {
-  const p = (await thread(t.id)).projection; const proj = (s || await shell()).projects.find((x) => x.id === t.projectId);
+  const p = (await (lastTurn ? latestPart(t.id, holdsLastStartedRun) : thread(t.id))).projection; const proj = (s || await shell()).projects.find((x) => x.id === t.projectId);
   const root = t.worktreePath || (proj && proj.workspaceRoot);
   let runs = p.runs.filter((r) => r.startedAt); if (lastTurn) runs = runs.slice(-1); if (!runs.length) return [];
   const runIds = new Set(runs.map((r) => r.id)); const found = new Map();
@@ -1054,7 +1054,7 @@ const main = async () => {
   else if (cmd === "pending") { const t = await findThread(o.thread); const pend = pendingOf((await latestPart(t.id)).projection);
     if (o.json) console.log(JSON.stringify(cleanEvent(pend))); else { if (!pend.length) console.log(`no open questions or approvals in "${clean(t.title)}"`); else { console.log(`${t.id}  "${clean(t.title)}"`); pend.forEach(printRequest); } } }
   else if (cmd === "answer") await answer(o);
-  else if (cmd === "diff") { const t = await findThread(o.thread); const n = +o.turn || lastTurnOf((await thread(t.id)).projection);
+  else if (cmd === "diff") { const t = await findThread(o.thread); const n = +o.turn || lastTurnOf((await latestPart(t.id, (p) => holdsLastTurnCount(p, (r) => SETTLED_RUN.has(r.status)))).projection);
     const d = await rpc("orchestration.getFullThreadDiff", { threadId: t.id, toTurnCount: n });
     const patches = [d.diff, ...(d.repositories || []).map((x) => x.diff && `=== ${x.name} (${x.relativePath || x.repositoryPath})\n${x.diff}`)].filter(Boolean);
     console.log(patches.length ? clean(patches.join("\n")) : "(empty diff - project may not be a git repo)"); }
