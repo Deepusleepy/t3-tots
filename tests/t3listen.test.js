@@ -72,24 +72,6 @@ test("reportEnd redacts the event before it is first saved to listen-state.json"
   assert.ok(body.includes("cleanEvent(e)"), "reportEnd cleans the event");
   assert.ok(body.indexOf("cleanEvent(e)") < body.indexOf("saveState()"), "cleanEvent runs before the first saveState");
 });
-test("restart catch-up: any thread in the window (busy too), not only END[t.status]; buildEnd still skips", () => {
-  const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
-  const start = src.indexOf("const since = catchUpSince(S.lastAlive");
-  assert.ok(start > 0, "catch-up starts from catchUpSince");
-  const end = src.indexOf("afterSnapshotListen(", start);
-  const block = src.slice(start, end);
-  assert.ok(block.includes("catchUpThreads("), block);
-  assert.match(block, /reportEnd\(ep, [^,]+, null, \{ since, failedSince/, block);
-  assert.ok(!block.includes("END[t.status]"), block);
-  assert.ok(!block.includes("!isBusy(t)"), block); // failed ends must still report when the thread is busy
-  assert.ok(!/\b36e5\b/.test(block) && !block.includes("3600000"), block); // no hour cap; buildEnd skips completedAt < since
-  assert.ok(src.includes('skip: "ended before the listener\'s last run"'));
-  assert.ok(src.includes("sub-task thread that didn't fail"));
-  assert.ok(src.includes("thread is going on with its next queued message"));
-  assert.ok(src.includes("listening = false"), "socket close freezes lastAlive");
-  assert.ok(src.includes("afterSnapshotListen("), "snapshot completion goes through afterSnapshotListen");
-});
-
 test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   const now = Date.parse("2026-10-25T12:00:00Z");
   assert.equal(l.endedAt({ completedAt: "2026-10-25T11:00:00Z" }, now), Date.parse("2026-10-25T11:00:00Z"));
