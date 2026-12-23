@@ -16,7 +16,7 @@ The box copy needs no approval. Writing to a user's computer needs their yes; th
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
 f=/workspace/t3tots_fetch.py; h=cc37461fe32c7dd8e2a7d25a5f529a481f6349259fa9e32d1c57b8a14eb45ce4; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/
-ok(){ echo "$h  $1" | sha256sum -c >/dev/null 2>&1; }
+ok(){ [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$h" ]; }
 ok "$f" || { curl -fsSL -o "$f.part" "${u}scripts/t3tots_fetch.py" && { ok "$f.part" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$f.part" "$f"; } && echo "OK fetcher"
 ```
 Go on only after `OK fetcher`. Never read the file into the chat: `python3 /workspace/t3tots_fetch.py help` lists its commands. A 404 from curl means the repo is private or the tag doesn't exist yet; follow "Private repo".
