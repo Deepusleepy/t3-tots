@@ -8,14 +8,14 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.12` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.6.0` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
 ## Box copy
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
-f=/workspace/t3tots_fetch.py; h=23e2bb0739f1b6ec4926823f938d12f579596075ca000b4aa162426a9a169fd8; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/
+f=/workspace/t3tots_fetch.py; h=855923c765660e706e34d0e4ab4ef97a948558177853f852010c416a1b8c025f; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.0/
 ok(){ [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$h" ]; }
 ok "$f" || { p=$(mktemp "$f.XXXXXX") && curl -fsSL -o "$p" "${u}scripts/t3tots_fetch.py" && { ok "$p" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$p" "$f"; rm -f "$p"; }
 ok "$f" && echo "OK fetcher"
