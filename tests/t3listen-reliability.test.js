@@ -252,13 +252,13 @@ test("a run whose queued message started next stays quiet after a hard stop", ()
   await boot();
   f.update(thread("A", "running", { activeRunId: "A1", latestRunId: "A1" }), runs(run("A1", "running", { ordinal: 1 }))); await sleep(150);
   const second = (status) => runs(run("A1", "completed", { ordinal: 1 }), run("A2", status, { ordinal: 2 }));
-  f.update(thread("A", "running", { activeRunId: "A2", latestRunId: "A2" }), second("running")); await sleep(600);
+  f.update(thread("A", "running", { activeRunId: "A2", latestRunId: "A2" }), second("running")); await sleep(350);
   await f.crash();
   fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 50 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
   f.setThread(thread("A", "idle", { activeRunId: null, latestRunId: "A2" }), second("completed"));
   await boot(); await f.waitFor(() => f.posts.length >= 1, 6000, "the second finish"); await sleep(500);
   assert.deepEqual(events(f.posts), ["thread.finished:A2"]);
-}));
+}, { ...FAST, T3LISTEN_SAVE_GAP_MS: "100" }));
 
 test("a run T3 rolled back is over, live and after a restart", () => withListener({}, async (f, boot) => {
   await boot();

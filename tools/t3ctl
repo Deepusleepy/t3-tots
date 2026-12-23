@@ -2,7 +2,7 @@
 // t3ctl - tiny client for the local T3 Code server (T3 Tots). Needs Node 22+.
 // Token: the `token` file next to this script (never printed). T3 data: T3CODE_HOME (default ~/.t3) + /userdata.
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
-const { threadPath, recentThread, holdsReply, holdsEveryMessage, holdsLastStartedRun, holdsLastTurnCount, withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
+const { threadPath, recentThread, neverSent, holdsLastReply, holdsEveryMessage, holdsLastStartedRun, holdsLastTurnCount, withFileLock, LIVE_RUN, redact, clean, redactValue, cleanEvent, pickThread, lookupThread, validateRuntime } = (() => { try { return require("./thread-match"); } catch (e) { // same rules as t3listen; see tools/thread-match.js
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3ctl. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
@@ -314,9 +314,10 @@ async function latestPart(id, holds = anyPart, signal = undefined) {
   return projection ? { projection } : thread(id, signal);
 }
 function messages(snap) {
-  const items = (snap.projection && snap.projection.turnItems) || snap.turnItems || [];
+  const items = (snap.projection && snap.projection.turnItems) || snap.turnItems || [], unsent = new Set(((snap.projection && snap.projection.runs) || []).filter(neverSent).map((r) => r.id));
   const out = [];
   for (const it of Array.isArray(items) ? items : Object.values(items)) {
+    if (unsent.has(it.runId)) continue;
     const role = it.role || it.kind || it.type; const text = it.text ?? it.content ?? (it.message && it.message.text);
     if (typeof text === "string" && text.trim() && /user|assistant|message/i.test(String(role))) out.push({ role: /user/i.test(String(role)) ? "user" : "assistant", text, at: it.createdAt });
   }
@@ -1063,7 +1064,7 @@ const main = async () => {
     for (const f of fl) { let note = f.skip ? `  (not copied: ${f.skip})` : ""; if (f.exists && !f.skip && o.copy !== "no") { const dst = outPath(outDir, f.root, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 }); const tmp = `${dst}.${process.pid}.part`; const srcFd = fs.openSync(f.path, "r"); let dstFd; try { dstFd = fs.openSync(tmp, "wx", 0o600); if (process.platform !== "win32") fs.chmodSync(tmp, 0o600); const buf = Buffer.allocUnsafe(262144); for (;;) { const n = fs.readSync(srcFd, buf, 0, buf.length, null); if (!n) break; for (let off = 0; off < n;) off += fs.writeSync(dstFd, buf, off, n - off); } fs.closeSync(dstFd); dstFd = undefined; fs.renameSync(tmp, dst); } catch (e) { if (dstFd !== undefined) { try { fs.closeSync(dstFd); } catch {} dstFd = undefined; } try { fs.rmSync(tmp, { force: true }); } catch {} throw e; } finally { fs.closeSync(srcFd); if (dstFd !== undefined) fs.closeSync(dstFd); } note = ` -> ${dst}`; } console.log(`${f.exists ? "" : "(gone) "}${f.path}  [${f.why}]${note}`); }
     if (!fl.length) console.log("no files found"); }
 
-  else if (cmd === "status") { const t = await findThread(o.thread); const p = (await latestPart(t.id, holdsReply)).projection;
+  else if (cmd === "status") { const t = await findThread(o.thread); const p = (await latestPart(t.id, holdsLastReply)).projection;
     const pend = pendingOf(p);
     const userOnlyCard = !!(t.pendingRuntimeRequest && t.pendingRuntimeRequest.userOnly);
     const lastA = p.turnItems.filter((i) => i.type === "assistant_message" && i.text).at(-1);
@@ -1176,7 +1177,7 @@ const main = async () => {
         await Promise.all(batch.map(async (q, j) => {
           try {
             const t = await findThread(q, sh, loadArch);
-            results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await latestPart(t.id, holdsReply)).projection) };
+            results[i + j] = { ok: true, q, t, cur: watchSnap(t, (await latestPart(t.id, holdsLastReply)).projection) };
           } catch (e) {
             results[i + j] = { ok: false, q, err: e };
           }

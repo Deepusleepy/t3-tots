@@ -9,7 +9,7 @@ const { threadPath, recentThread, holdsRequestCard, holdsRunsAfter, holdsRunEnd,
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
-const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), ALIVE = path.join(DIR, "listen-alive"), CHECK_IN = path.join(DIR, "listen-check-in"), LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
+const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), ALIVE = path.join(DIR, "listen-alive"), CHECK_IN = "listen-check-in-", LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
 const LABEL = process.env.T3LISTEN_LABEL || "com.t3tots.listen", TASK = process.env.T3LISTEN_LABEL || "T3 Tots listener";
 const argv = process.argv.slice(2), cmd = argv[0] && !argv[0].startsWith("--") ? argv[0] : "run", flag = (f) => argv.includes(f);
 const optv = (f) => { // --key value or --key=value, like t3ctl
@@ -69,7 +69,7 @@ const posEnv = (name, fallback) => { const v = +process.env[name]; return Number
 const DOWN_FIRST_MS = posEnv("T3LISTEN_DOWN_FIRST_MS", 5000), DOWN_RETRY_MS = posEnv("T3LISTEN_DOWN_RETRY_MS", 20000);
 const FLUSH_MS = posEnv("T3LISTEN_FLUSH_MS", 5000), RETRY_MS = posEnv("T3LISTEN_RETRY_MS", 60000);
 const LAG_LOOK_MS = posEnv("T3LISTEN_LAG_MS", 15000), LAG_STEP_MS = posEnv("T3LISTEN_LAG_STEP_MS", 1500);
-const SAVE_GAP_MS = posEnv("T3LISTEN_SAVE_GAP_MS", 2000), UNDELIVERED_SAVE_MS = 250, LOG_HOLD_MS = posEnv("T3LISTEN_LOG_HOLD_MS", 60000);
+const SAVE_GAP_MS = posEnv("T3LISTEN_SAVE_GAP_MS", 100), LOG_HOLD_MS = posEnv("T3LISTEN_LOG_HOLD_MS", 60000);
 const WATCH_MS = posEnv("T3LISTEN_WATCH_MS", 2000), RECONNECT_MS = posEnv("T3LISTEN_RECONNECT_MS", 2000);
 
 // ---------- config ----------
@@ -532,7 +532,7 @@ function holdFailure(e, needsYou) { // -> true when the failure was held back or
   if (C.repeatFailureMs > 0) {
     const r = repeatCheck(S.failRepeat[e.threadId], e, now, C.repeatFailureMs, needsYou);
     if (r.repeats) Object.assign(e, r.repeats);
-    S.failRepeat[e.threadId] = r.rec; saveUndelivered();
+    S.failRepeat[e.threadId] = r.rec; saveSoon();
     if (r.hold) { log(`held back thread.failed "${e.title}" ${ref(e).slice(-12)}: same error as its last sent failure (${r.rec.held} held)`); markDelivered(e); return true; }
   }
   if (!(C.failureWaveMs > 0)) return false;
@@ -843,7 +843,7 @@ async function sendTo(e, ds) { // -> true when the main bot has nothing left to 
 }
 function handOut(copies) {
   const sends = copies.map(([bot, e]) => bot.stage(e));
-  saveUndelivered();
+  saveSoon();
   for (const send of sends) if (send) send();
 }
 async function deliver(e, opts = {}) { // opts.now: send without the failure-wave / repeat checks (they already ran); opts.needsYou: never hold it as a repeat
@@ -884,7 +884,12 @@ function readAlive(st) {
   return Math.max(stMs, fileMs);
 }
 let changeHeardAt = 0;
-const answerCheckIn = () => { saveAlive(tickLastAlive(listening, S.lastAlive, heardAt)); appendLog(); try { fs.unlinkSync(CHECK_IN); } catch {} };
+function answerCheckIns() {
+  let asked; try { asked = fs.readdirSync(DIR).filter((name) => name.startsWith(CHECK_IN)); } catch { return; }
+  if (!asked.length) return;
+  saveAlive(tickLastAlive(listening, S.lastAlive, heardAt)); appendLog();
+  for (const name of asked) try { fs.unlinkSync(path.join(DIR, name)); } catch {}
+}
 function saveAlive(ms) {
   if (DRY || !Number.isFinite(ms) || ms <= lastSavedAlive) return;
   try { fs.writeFileSync(ALIVE, String(ms), { mode: 0o600 }); lastSavedAlive = ms; } catch {}
@@ -897,7 +902,6 @@ function saveSoon(wait = SAVE_GAP_MS) {
   clearTimeout(stateTimer); stateDueAt = due;
   stateTimer = setTimeout(() => { stateTimer = null; try { writeState(); } catch (err) { log("error: couldn't save listen-state.json:", err.message); saveSoon(RETRY_MS); } }, wait).unref();
 }
-const saveUndelivered = () => saveSoon(Math.min(UNDELIVERED_SAVE_MS, SAVE_GAP_MS));
 function saveState() {
   const wait = stateWrittenAt + SAVE_GAP_MS - Date.now();
   if (wait > 0) saveSoon(Math.min(wait, SAVE_GAP_MS)); else writeState();
@@ -925,7 +929,7 @@ const lagDone = (id) => { const lag = lagging.get(id); if (lag) clearTimeout(lag
 function holdsRequests(p, threadId, expected) {
   const requests = p.runtimeRequests || [], ids = new Set(requests.map((r) => r.id));
   const tracked = Object.keys(S.sent).filter((id) => S.sent[id].threadId === threadId && id !== expected);
-  return tracked.every((id) => ids.has(id)) && requests.filter((r) => wanted(r) && !S.sent[r.id]).every((r) => holdsRequestCard(p, r) && requestInfo(p, r).context);
+  return tracked.every((id) => ids.has(id)) && requests.filter((r) => wanted(r) && (!S.sent[r.id] || S.sent[r.id].delivered === false)).every((r) => holdsRequestCard(p, r) && requestInfo(p, r).context);
 }
 async function reconcile(ep, threadId, opts = {}) {
   const t = meta.threads.get(threadId) || {}; let p = opts.snap, stale = false;
@@ -954,7 +958,7 @@ async function reconcile(ep, threadId, opts = {}) {
     const e = { event: "request.opened", ...base, ...requestInfo(p, r) };
     if (e.questions && !e.questions.length) e.note = "question details not readable; answer it in T3";
     const was = S.sent[r.id]; // a retry after a reconnect or restart keeps which bots already have the question
-    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveUndelivered(); await deliver(e);
+    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveSoon(); await deliver(e);
   }
   if (opts.relook && stale) return; // still trailing: this look can't tell which questions closed
   for (const [id, s] of Object.entries(S.sent)) {
@@ -1180,7 +1184,7 @@ async function reportEnd(ep, t, runId, opts = {}) {
   const looks = (opts.looks || 0) + 1;
   if (lookAgain && opts.live && looks <= LAG_LOOKS && runSeen.has(t.id)) { setTimeout(() => reportEnd(ep, t, runId, { ...opts, looks }).catch((err) => log("error:", err.message)), LAG_LOOK_MS).unref(); return; }
   if (opts.live && !lookAgain) endLook(t.id, runId);
-  if (passedRun && opts.live && !S.finished[passedRun]) { S.finished[passedRun] = { threadId: t.id, at: Date.now() }; saveSoon(); }
+  if (passedRun && opts.live && !S.finished[passedRun]) { S.finished[passedRun] = { threadId: t.id, at: Date.now() }; saveState(); }
   if (!e) { if (VERBOSE || (lookAgain && opts.live)) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return; }
   if (S.finished[e.runId]) return;
   if (e.event === "thread.failed" && !e.delegated) { const a = await armResume(ep, t.id, run); if (a) Object.assign(e, { usageLimit: true }, a); }
@@ -1188,7 +1192,7 @@ async function reportEnd(ep, t, runId, opts = {}) {
   const { skip: why, note } = filterDecision(C.filters, e.event, replyText);
   if (note) log(`${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} is sent: ${note}`);
   if (why) { S.finished[e.runId] = { threadId: t.id, at: Date.now() }; saveState(); log(`not sent: ${e.event} "${clean(e.title)}" ${e.runId.slice(-12)} (${why})`); return; } // marked reported, so catch-up skips it too
-  S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveUndelivered(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
+  S.finished[e.runId] = { threadId: t.id, at: Date.now(), e }; saveSoon(); await deliver(e, { needsYou: e.delegated && !!usageLimitFields(t, run) });
   return requests;
   } finally { if (runId) reporting.delete(runId); }
 }
@@ -1497,7 +1501,7 @@ async function run() {
     try {
       const w = fs.watch(DIR, { persistent: false }, (_, name) => {
         if (!name || name === "listen.json") scheduleReload();
-        if (!name || name === path.basename(CHECK_IN)) { if (fs.existsSync(CHECK_IN)) answerCheckIn(); }
+        if (!name || name.startsWith(CHECK_IN)) answerCheckIns();
       });
       w.on("error", () => { try { w.close(); } catch {} startPoll(); });
       watched = true;
@@ -1684,9 +1688,10 @@ function lastLines(file, count) {
   } catch { return ""; } finally { fs.closeSync(fd); }
 }
 function askForCheckIn() {
-  try { fs.writeFileSync(CHECK_IN, String(Date.now()), { mode: 0o600 }); } catch { return false; }
-  for (let i = 0; i < 30 && fs.existsSync(CHECK_IN); i++) pause(50);
-  const answered = !fs.existsSync(CHECK_IN); fs.rmSync(CHECK_IN, { force: true }); return answered;
+  const file = path.join(DIR, CHECK_IN + crypto.randomUUID());
+  try { fs.writeFileSync(file, "", { mode: 0o600 }); } catch { return false; }
+  for (let i = 0; i < 30 && fs.existsSync(file); i++) pause(50);
+  const answered = !fs.existsSync(file); fs.rmSync(file, { force: true }); return answered;
 }
 function status() {
   let inst = "not installed", running = false, pid = null, svc = "";

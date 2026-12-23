@@ -66,11 +66,16 @@ test("log lines never print a raw thread title (titles go through clean)", () =>
   assert.deepEqual(raw, []);
 });
 
-test("reportEnd redacts the event before it is first saved to listen-state.json", () => {
-  const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
-  const body = src.slice(src.indexOf("async function reportEnd"), src.indexOf("\n}\n", src.indexOf("async function reportEnd")));
-  assert.ok(body.includes("cleanEvent(e)"), "reportEnd cleans the event");
-  assert.ok(body.indexOf("cleanEvent(e)") < body.indexOf("saveState()"), "cleanEvent runs before the first saveState");
+test("a secret in a title, reply or error never reaches listen-state.json, also when the alert waits to be retried", async () => {
+  const f = await fakeT3.startFake(), secret = "ghp_" + "a1".repeat(18);
+  try {
+    f.setHookStatus(() => 503); f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out));
+    const thread = (status) => ({ id: "S", title: `Use ${secret}`, status, activeRunId: status === "running" ? "s1" : null, latestRunId: "s1", projectId: "p1" });
+    const data = (status) => ({ runs: [{ id: "s1", ordinal: 1, status, startedAt: isoNow(), ...(status === "running" ? {} : { completedAt: isoNow() }) }], turnItems: [{ type: "assistant_message", runId: "s1", text: secret }, { type: "error", runId: "s1", text: secret }] });
+    f.update(thread("running"), data("running")); await fakeT3.sleep(150); f.update(thread("failed"), data("failed"));
+    await f.waitFor(() => f.hits >= 1 && f.state().finished.s1?.e);
+    const saved = JSON.stringify(f.state()); assert.ok(!saved.includes(secret)); assert.match(saved, /\[redacted\]/);
+  } finally { await f.close(); }
 });
 test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   const now = Date.parse("2026-10-25T12:00:00Z");

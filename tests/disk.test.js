@@ -1,6 +1,6 @@
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path");
 const { startFake, fakeT3, sleep } = require("./fake-t3");
-const { recentThread, holdsEveryMessage, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince } = require("../tools/thread-match");
+const { recentThread, holdsEveryMessage, holdsLastReply, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince } = require("../tools/thread-match");
 
 const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 const running = (id, extra) => ({ id, title: `Thread ${id}`, status: "running", activeRunId: `${id}-r`, latestRunId: `${id}-r`, ...extra });
@@ -11,13 +11,14 @@ const runOf = (id, status = "running", extra = {}) => ({ id: `${id}-r`, ordinal:
 
 const COUNT_WRITES = `const fs = require("fs"), path = require("path"), out = path.join(__dirname, "writes.txt"), append = fs.appendFileSync;
 for (const op of ["writeFileSync", "appendFileSync"]) { const real = fs[op]; fs[op] = (file, ...rest) => { if (typeof file === "string" && path.basename(file).startsWith("listen")) append(out, path.basename(file).replace(/\\.json.*/, ".json") + "\\n"); return real(file, ...rest); }; }
-const unlink = fs.unlinkSync; fs.unlinkSync = (file) => { if (String(file).endsWith("listen-check-in") && fs.existsSync(path.join(__dirname, "mute"))) throw new Error("muted"); return unlink(file); };
+const unlink = fs.unlinkSync; fs.unlinkSync = (file) => { if (String(file).includes("listen-check-in") && fs.existsSync(path.join(__dirname, "mute"))) throw new Error("muted"); return unlink(file); };
 const rename = fs.renameSync; fs.renameSync = (from, to) => { append(out, "saved " + path.basename(to) + "\\n"); return rename(from, to); };
 setInterval(() => { if (fs.existsSync(path.join(__dirname, "stop"))) process.emit("SIGTERM", "SIGTERM"); }, 50).unref();`;
+const checkIns = (f) => fs.readdirSync(f.dir).filter((name) => name.startsWith("listen-check-in"));
 async function countingListener(f, env = {}) {
   const file = path.join(f.dir, "count-writes.js"), out = path.join(f.dir, "writes.txt");
   fs.writeFileSync(file, COUNT_WRITES);
-  f.start(["--log"], { NODE_OPTIONS: `--require "${file.replace(/\\/g, "/")}"`, T3LISTEN_SAVE_GAP_MS: "2000", ...env });
+  f.start(["--log"], { NODE_OPTIONS: `--require "${file.replace(/\\/g, "/")}"`, T3LISTEN_SAVE_GAP_MS: "100", ...env });
   const log = () => { try { return fs.readFileSync(path.join(f.dir, "listen.log"), "utf8"); } catch { return ""; } };
   await f.waitFor(() => /watching \d+ threads/.test(log()), 8000, "the listener to be ready");
   await sleep(2200);
@@ -25,7 +26,7 @@ async function countingListener(f, env = {}) {
   return { log, stopFile: path.join(f.dir, "stop"), saves: () => fs.readFileSync(out, "utf8").split("\n").filter((name) => name === "saved listen-state.json").length, writes: () => fs.readFileSync(out, "utf8").split("\n").filter(Boolean) };
 }
 
-test("disk, live: an idle listener writes nothing, an alert saves once, nine at once save at most four times, and a clean stop keeps the held log lines", async () => {
+test("disk, live: an idle listener writes nothing, an alert saves once, nine at once save at most once each, and a clean stop keeps the held log lines", async () => {
   const f = await startFake(); const ids = Array.from({ length: 10 }, (_, i) => `T${i}`);
   try {
     for (const id of ids) f.setThread(running(id), { runs: [runOf(id)], turnItems: [] });
@@ -37,7 +38,7 @@ test("disk, live: an idle listener writes nothing, an alert saves once, nine at 
     ids.slice(1).forEach(finish); await f.waitFor(() => f.posts.length === 10);
     const saved = () => Object.values((f.state() || {}).finished || {});
     await f.waitFor(() => saved().length === 10 && saved().every((run) => !run.e), 8000, "every alert to be saved as delivered"); await sleep(500);
-    assert.ok(disk.saves() <= 5, `${disk.saves()} saves`);
+    assert.ok(disk.saves() <= 10, `${disk.saves()} saves`);
     assert.doesNotMatch(disk.log(), /sent thread\.finished/);
     fs.writeFileSync(disk.stopFile, ""); await f.waitFor(() => !fs.existsSync(path.join(f.dir, "listen.pid")), 5000, "the clean stop");
     assert.equal(disk.log().match(/sent thread\.finished/g).length, 10);
@@ -56,7 +57,7 @@ test("disk, live: status asks the running listener, so last alive and the log ar
     assert.doesNotMatch(disk.log(), /sent thread\.finished/);
     const { stdout } = await f.cli(["status"]);
     assert.match(stdout, /last alive: .+ \(under a minute ago;/); assert.match(stdout, /sent thread\.finished "Thread A"/);
-    assert.ok(!fs.existsSync(path.join(f.dir, "listen-check-in")));
+    assert.ok(!checkIns(f).length);
   } finally { await f.close(); }
 });
 
@@ -127,7 +128,10 @@ test("small thread reads: runs T3 leaves out or hides are noticed", () => {
   const runs = (...list) => ({ runs: list.map(([ordinal, status = "completed"]) => ({ id: `r${ordinal}`, ordinal, status })) });
   assert.ok(holdsEveryMessage(runs([4], [5], [6, "running"])));
   assert.ok(!holdsEveryMessage(runs([4], [6])));
-  for (const status of ["queued", "cancelled", "rolled_back"]) assert.ok(!holdsEveryMessage(runs([4], [5, status])), status);
+  for (const status of ["queued", "rolled_back"]) assert.ok(!holdsEveryMessage(runs([4], [5, status])), status);
+  const replied = (part) => ({ ...part, turnItems: [reply("r4")] });
+  assert.ok(holdsLastReply(replied(runs([4], [5, "running"]))));
+  assert.ok(!holdsLastReply(replied(runs([4], [5, "rolled_back"]))) && !holdsLastReply(replied(runs([4], [6, "running"]))) && !holdsLastReply(runs([4])));
   assert.ok(holdsRunsAfter(runs([1], [4], [5, "queued"]), { ordinal: 4 }));
   assert.ok(!holdsRunsAfter(runs([4], [6, "queued"]), { ordinal: 4 }), "run 5 ended without saying anything");
 });
@@ -137,6 +141,7 @@ test("small thread reads: the last run's files and turn number need the whole la
   assert.ok(holdsLastStartedRun({ runs: [started(4), started(5)], visibleTurnItems: [row(4), row(5)] }));
   assert.ok(!holdsLastStartedRun({ runs: [started(5)], visibleTurnItems: [row(5)] }), "its first files may be earlier");
   assert.ok(!holdsLastStartedRun({ runs: [started(4), started(5), { id: "r7", ordinal: 7, status: "queued" }], visibleTurnItems: [row(4), row(5)] }), "run 6 is missing");
+  assert.ok(!holdsLastStartedRun({ runs: [started(4), started(5, "rolled_back")], visibleTurnItems: [row(4)] }), "T3 hides its files");
   const saved = (n) => ({ runId: `r${n}`, appRunOrdinal: n, status: "ready" });
   assert.ok(holdsLastTurnCount({ runs: [started(5), started(6, "running")], checkpoints: [saved(5)] }, settled));
   assert.ok(!holdsLastTurnCount({ runs: [started(5), started(6)], checkpoints: [saved(5)] }, settled));
@@ -158,13 +163,48 @@ test("small thread reads: t3ctl read shows a prompt that still waits in the queu
   try { assert.match((await f.run("read", "--thread", "th1", "--last", "1")).out, /Do this next\./); } finally { f.close(); }
 });
 
+test("t3ctl read leaves out a prompt cancelled before it was sent, however much of the thread it reads", async () => {
+  const projection = () => ({ runs: [runOf("th1", "completed"), { id: "c", ordinal: 2, status: "cancelled" }], runtimeRequests: [], turnItems: [reply("th1-r", "Old answer."), { type: "user_message", runId: "c", text: "Never mind." }] });
+  for (const window of [9, null]) {
+    const f = await fakeT3({ shell: () => ({ projects: [], threads: [{ ...idle("th1"), projectId: "p", updatedAt: ago(1) }] }), projection, ...(window ? { window } : {}) });
+    try { const { out } = await f.run("read", "--thread", "th1", "--last", "2"); assert.match(out, /Old answer\./); assert.doesNotMatch(out, /Never mind/); } finally { f.close(); }
+  }
+});
+
+test("disk, live: a kill right after a slow webhook took an alert doesn't send it again", async () => {
+  const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "100" };
+  try {
+    f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
+    f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1); await sleep(200);
+    f.setHookStatus(() => ({ status: 200, delayMs: 350 }));
+    f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
+    await f.waitFor(() => /sent thread\.finished/.test(f.out)); await f.crash();
+    f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 2); await sleep(1000);
+    assert.equal(f.posts.length, 1);
+  } finally { await f.close(); }
+});
+
+test("disk, live: a finish refused with 401 is still counted after a kill", async () => {
+  const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "100" };
+  try {
+    f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
+    f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1); await sleep(200);
+    f.setHookStatus(() => 401);
+    f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
+    await f.waitFor(() => f.hits === 1); await sleep(80); await f.crash();
+    const { missed, finished } = f.state(); assert.ok(missed.count === 1 || finished["A-r"].e, "either the summary or the alert is on disk");
+  } finally { await f.close(); }
+});
+
 test("small thread reads, live: an older question gets the text before it, not newer text", async () => {
   const f = await startFake(); f.setWindow(3);
   try {
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
-    f.start(); await f.waitFor(() => f.count(/watching 1 threads/) === 1);
+    f.start(); await f.waitFor(() => f.count(/watching 1 threads/) === 1); f.setHookStatus(() => 503);
     f.update(running("A", { status: "waiting", pendingRuntimeRequest: { id: "q1" } }), { runs: [runOf("A", "waiting")], runtimeRequests: [{ id: "q1", kind: "user_input", status: "pending", createdAt: ago(1), responseCapability: { type: "live" } }],
       turnItems: [reply("A-r", "Billing needs a choice."), { id: "card", type: "user_input_request", runId: "A-r", requestId: "q1", questions: [{ id: "q", header: "h", question: "Go?", options: [] }] }, ...work("A-r", 4), { ...reply("A-r", "Staging is up."), id: "later" }] });
+    await f.waitFor(() => f.hits === 1); await sleep(100); await f.crash();
+    f.setHookStatus(() => 200); f.start();
     await f.waitFor(() => f.posts.length === 1); assert.equal(f.posts[0].context, "Billing needs a choice.");
   } finally { await f.close(); }
 });
@@ -184,7 +224,7 @@ test("disk, live: a refused alert survives a kill, also when the thread has star
 });
 
 test("disk, live: status clears a leftover check-in, and says so when the listener doesn't answer", async () => {
-  const f = await startFake(), checkIn = path.join(f.dir, "listen-check-in");
+  const f = await startFake(), checkIn = path.join(f.dir, "listen-check-in-left-behind");
   try {
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
     const disk = await countingListener(f), alive = path.join(f.dir, "listen-alive");
@@ -193,7 +233,10 @@ test("disk, live: status clears a leftover check-in, and says so when the listen
     assert.match((await f.cli(["status"])).stdout, /last saved time, up to an hour old: the listener didn't answer/);
     fs.rmSync(path.join(f.dir, "mute")); fs.writeFileSync(checkIn, "");
     assert.match((await f.cli(["status"])).stdout, /\(under a minute ago; the last message from T3\)/);
-    assert.ok(!fs.existsSync(checkIn) && fs.existsSync(alive) && disk.log());
+    assert.ok(!checkIns(f).length && fs.existsSync(alive) && disk.log());
+    fs.writeFileSync(path.join(f.dir, "mute"), "");
+    const [first, second] = await Promise.all([f.cli(["status"]), sleep(300).then(() => f.cli(["status"]))]);
+    for (const { stdout } of [first, second]) assert.match(stdout, /didn't answer/, "one check giving up is no answer to the other");
   } finally { await f.close(); }
 });
 

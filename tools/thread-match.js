@@ -200,12 +200,16 @@ async function recentThread(request, id, holds) {
 }
 const itemText = (item) => item.text ?? item.content ?? (item.message && item.message.text);
 const isReply = (item) => item.type === "assistant_message" && typeof itemText(item) === "string" && /\S/.test(itemText(item));
-const holdsReply = (projection) => (projection.turnItems || []).some(isReply);
 const ownRows = (projection) => (projection.visibleTurnItems || []).filter((row) => row.visibility === "local").map((row) => row.item);
 const byOrdinal = (projection) => [...(projection.runs || [])].sort((a, b) => a.ordinal - b.ordinal);
 const unbroken = (runs) => runs.every((run, i) => !i || run.ordinal === runs[i - 1].ordinal + 1);
-const HIDES_ITS_PROMPT = new Set(["queued", "cancelled", "rolled_back"]);
-const holdsEveryMessage = (projection) => { const runs = byOrdinal(projection); return unbroken(runs) && !runs.some((run) => HIDES_ITS_PROMPT.has(run.status)); };
+const neverSent = (run) => run.status === "cancelled" && !run.startedAt;
+const isHidden = (run) => run.status === "queued" || run.status === "rolled_back";
+const holdsEveryMessage = (projection) => { const runs = byOrdinal(projection); return unbroken(runs) && !runs.some(isHidden); };
+function holdsLastReply(projection) {
+  const reply = (projection.turnItems || []).findLast(isReply), run = reply && (projection.runs || []).find((r) => r.id === reply.runId);
+  return !!run && holdsRunsAfter(projection, run) && !projection.runs.some((r) => r.status === "rolled_back");
+}
 const holdsRunsAfter = (projection, run) => unbroken(byOrdinal(projection).filter((r) => r.ordinal >= run.ordinal));
 function holdsRequestCard(projection, request) {
   return ownRows(projection).some((item) => item.requestId === request.id && (item.type === "user_input_request" || item.type === "approval_request"));
@@ -214,7 +218,7 @@ const latestOf = (projection, picks) => byOrdinal(projection).filter(picks).at(-
 const startsBefore = (projection, run) => { const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal])); return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal); };
 function holdsLastStartedRun(projection) {
   const run = latestOf(projection, (r) => r.startedAt);
-  return !!run && holdsRunsAfter(projection, run) && startsBefore(projection, run);
+  return !!run && run.status !== "rolled_back" && holdsRunsAfter(projection, run) && startsBefore(projection, run);
 }
 function holdsLastTurnCount(projection, isSettled) {
   const run = latestOf(projection, isSettled);
@@ -234,4 +238,4 @@ function holdsRunsSince(projection, since) {
   const shown = runs.slice(first);
   return unbroken(shown) && shown.every((run) => !run.completedAt || Date.parse(run.completedAt) < since || holdsRunEnd(projection, run));
 }
-module.exports = { threadPath, recentThread, holdsReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+module.exports = { threadPath, recentThread, neverSent, holdsLastReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
