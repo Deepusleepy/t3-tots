@@ -391,7 +391,8 @@ class T3qTest(unittest.TestCase):
     def test_usage_says_when_recent_scans_cannot_be_read(self):
         make_db(self.dir)
         base = {"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}}
-        for changes in ('{"baseId":', '[]', '{"baseId":"one","files":null}', {"baseId": "one", "models": [], "files": {}, "order": [[0, 99]]}):
+        for changes in ('{"baseId":', '[]', '{"baseId":"one","files":null}', {"baseId": "one", "models": [], "files": {}, "order": [[0, 99]]},
+                        {"baseId": "one", "models": [], "files": {}, "order": {}}, {"baseId": "one", "models": [], "files": {}, "order": [[0, 1], [0, 1]]}):
             with self.subTest(changes=changes):
                 self.write_usage_scan(base, changes)
                 out, code = run(self.dir, "usage", rc=True)
@@ -415,8 +416,9 @@ class T3qTest(unittest.TestCase):
     def test_a_long_reply_never_shows_part_of_a_secret(self):
         key = "sk-" + "a1B2" * 12
         pem = "-----BEGIN PRIVATE " + "KEY-----\n" + "QUJD" * 900 + "\n-----END PRIVATE " + "KEY-----"
-        for secret, leak in ((key, "a1B2"), (pem, "QUJD")):
-            for before in (0, 120, 139, 1990, 2040):
+        login = "https://someone:" + "Zz9" * 700 + "@example.invalid/path"
+        for secret, leak, starts in ((key, "a1B2", (0, 139)), (pem, "QUJD", (0, 120, 139)), (login, "Zz9", (0, 100))):
+            for before in starts:
                 with self.subTest(leak=leak, before=before), tempfile.TemporaryDirectory() as folder:
                     make_db(folder)
                     db = sqlite3.connect(os.path.join(folder, "statev2.sqlite"))

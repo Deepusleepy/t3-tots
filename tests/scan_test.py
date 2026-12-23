@@ -73,8 +73,29 @@ class CleanupSuggestions(unittest.TestCase):
         groups = self.results(dupes=True)["duplicates"]
         self.assertEqual(len(groups), 1); self.assertEqual(len(groups[0]["paths"]), 2); self.assertIn(str(copy), groups[0]["paths"])
 
+    def test_a_project_built_recently_keeps_its_dependencies(self):
+        self.add("app/package.json"); self.add("app/node_modules/x.bin"); self.add("app/dist/out.bin", old=False)
+        self.assertEqual(self.stale(), [])
+
+    def test_a_build_folder_holding_cloud_only_files_is_not_offered(self):
+        self.add("app/package.json"); self.add("app/build/here.bin"); self.add("app/build/cloud/a.bin")
+        self.scan.os = CloudFolder(self.scan.os, "cloud", {"st_file_attributes": 0x401020})
+        try: self.assertEqual(self.stale(), [])
+        finally: self.scan.os = os
+
+    def test_a_file_that_moves_to_the_cloud_during_the_scan_is_not_opened(self):
+        self.add("cloud/a.bin"); self.add("here/b.bin")
+        class MovedLater(CloudFolder):
+            def scandir(self, path): return self.real.scandir(path)
+        self.scan.os = MovedLater(os, "cloud", {"st_file_attributes": 0x401020}); opened = []
+        with mock.patch.object(self.scan, "open", side_effect=lambda p, *a: opened.append(p) or open(p, *a), create=True):
+            try: r = self.results(dupes=True)
+            finally: self.scan.os = os
+        self.assertEqual([p for p in opened if pathlib.Path(p).parent.name == "cloud"], [])
+        self.assertEqual((r["duplicates"], r["cloud_only_skipped"]), ([], 1))
+
     def test_files_that_are_only_in_the_cloud_are_never_opened_or_offered(self):
-        for flags in ({"st_file_attributes": 0x401020}, {"st_file_attributes": 0x1020}, {"st_flags": 0x40000000}):
+        for flags in ({"st_file_attributes": 0x401020}, {"st_file_attributes": 0x401420}, {"st_file_attributes": 0x1020}, {"st_flags": 0x40000000}):
             with self.subTest(flags=flags):
                 self.add("cloud/a.bin"); self.add("cloud/b.bin"); self.add("here/c.bin"); self.add("here/d.bin")
                 self.scan.os = CloudFolder(self.scan.os, "cloud", flags); opened = []

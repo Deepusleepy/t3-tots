@@ -100,7 +100,10 @@ class Scanner:
                     if e.is_symlink(): s.symlinks+=1; continue
                     st=e.stat(follow_symlinks=False)
                 except OSError: s.errors+=1; continue
-                if has_win_attrs and (st.st_file_attributes & 0x400): s.symlinks+=1; continue
+                if has_win_attrs and (st.st_file_attributes & 0x400):
+                    if cloud_only(st): s.cloud_only+=1
+                    else: s.symlinks+=1
+                    continue
                 mode=st.st_mode
                 if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
@@ -120,15 +123,13 @@ class Scanner:
                         s.big[e.path]={"path":e.path,"gb":round(sz/1e9,2),"age_days":int((now-st.st_mtime)/86400)}
                     if dupes_on and sz>=dupe_min and not in_sensitive and not _sensitive_part(e.name):
                         s.files_for_dupes.setdefault(sz,set()).add(e.path)
-        project_newest=newest
         for child_path, name in subdirs:
             child_sens=in_sensitive or (dupes_on and _sensitive_part(name))
-            stale_idx=len(s.stale)
+            stale_idx=len(s.stale); cloud_before=s.cloud_only
             t,ap,nw,ck,ch,c_htot,c_happ=yield s._walk_dir(child_path, dev, d+1, child_sens)
             if name in ARTIFACTS and has_project_beside(name, path):
                 del s.stale[stale_idx:]
-                if t>=STALE_MIN_BYTES and now-nw>stale_sec: idle.append({"path":child_path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
-            else: project_newest=max(project_newest,nw)
+                if t>=STALE_MIN_BYTES and s.cloud_only==cloud_before: idle.append({"path":child_path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
             if keep_kids: kids[child_path]=(t,ap,nw,ck if t>=min_exp else None)
             reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
             if ch:
@@ -139,7 +140,7 @@ class Scanner:
                 for hk,hv in ch.items():
                     if hk in hlinks: s.hardlink_dupes+=1
                     else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
-        if now-project_newest>stale_sec: s.stale+=idle
+        if now-newest>stale_sec: s.stale+=idle
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
@@ -169,6 +170,7 @@ def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
 def hash_file(p, n=None):
     h=hashlib.blake2b(digest_size=16)
     try:
+        if cloud_only(os.stat(p,follow_symlinks=False)): return None
         with open(p,"rb") as f:
             if n: h.update(f.read(n))
             else:
@@ -176,17 +178,18 @@ def hash_file(p, n=None):
     except OSError: return None
     return h.hexdigest()
 
-def one_path_per_file(paths):
+def one_path_per_file(sc, paths):
     by_file={}
     for p in sorted(paths):
-        try: st=os.stat(p)
+        try: st=os.stat(p,follow_symlinks=False)
         except OSError: continue
+        if cloud_only(st): sc.cloud_only+=1; continue
         by_file.setdefault((st.st_dev,st.st_ino) if st.st_ino else p,p)
     return list(by_file.values())
 
 def dupes(sc, jobs=4):
     groups=[]
-    same_size=((size,one_path_per_file(ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2)
+    same_size=((size,one_path_per_file(sc,ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2)
     candidates=[(size,ps) for size,ps in same_size if len(ps)>=2]
     if not candidates: return groups
     ex=ThreadPoolExecutor(jobs) if jobs>1 else None
@@ -230,7 +233,7 @@ def scan_one(root,a):
          "sparse_files":[{"path":p,"apparent_gb":round(x/1e9,2),"alloc_gb":round(y/1e9,2)} for p,(x,y) in list(sc.sparse.items())[:20]],
          "tree":tree,"stale_artifacts":sorted(sc.stale,key=lambda x:-x["gb"])[:200],
          "big_old_files":sorted(sc.big.values(),key=lambda x:-x["gb"])[:100]}
-    if a.dupes: res["duplicates"]=dupes(sc, a.jobs)[:100]
+    if a.dupes: res["duplicates"]=dupes(sc, a.jobs)[:100]; res["cloud_only_skipped"]=sc.cloud_only
     return res
 
 def main():

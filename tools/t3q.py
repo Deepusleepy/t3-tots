@@ -57,8 +57,11 @@ def clean_line(s):
     hre = globals().get("_HOME_RE")
     t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
     return " ".join(t.split())
+def up_to_a_space(s, n):
+    space = re.compile(r"\s").search(s, n)
+    return s[:space.start()] if space else s
 def flat(s, n):
-    s = s or ""; head = clean_line(s[:2048]) if len(s) > 2048 else ""
+    s = s or ""; head = clean_line(up_to_a_space(s, 2048)) if len(s) > 2048 else ""
     s = head if len(head) > n + 512 else clean_line(s)
     return s if len(s) <= n else s[:n] + "…"
 def message_preview(msg):
@@ -518,22 +521,24 @@ def read_usage_scan(path):
 
 def in_saved_order(names, ranges):
     if ranges is None: return names
+    if not isinstance(ranges, list): return None
     try: spans = [(start, count) for start, count in ranges]
     except (TypeError, ValueError): return None
     if any(type(n) is not int for span in spans for n in span) or any(a < 0 or n <= 0 or a + n > len(names) for a, n in spans): return None
-    return [name for a, n in spans for name in names[a:a + n]]
+    ordered = [name for a, n in spans for name in names[a:a + n]]
+    return ordered if len(set(ordered)) == len(ordered) else None
 
 def merged_usage_files(base, changes_path):
-    """[(file, model names)], with T3's newer scans laid over the main cache, and whether those could be read."""
+    """[(file, model names)], with T3's newer scans laid over the main cache, and what became of those: "none", "merged" or "unreadable"."""
     models = lambda scan: [m if isinstance(m, str) else str(i) for i, m in enumerate(scan.get("models", []))]
     base_models = models(base); files = {name: (f, base_models) for name, f in base["files"].items()}
-    if base.get("baseId") is None or not os.path.exists(changes_path): return list(files.values()), True
+    if base.get("baseId") is None or not os.path.exists(changes_path): return list(files.values()), "none"
     changes = read_usage_scan(changes_path)
-    if changes is None: return list(files.values()), False
-    if changes.get("baseId") != base["baseId"]: return list(files.values()), True
+    if changes is None: return list(files.values()), "unreadable"
+    if changes.get("baseId") != base["baseId"]: return list(files.values()), "none"
     changed_models = models(changes); files.update((name, (f, changed_models)) for name, f in changes["files"].items())
     names = in_saved_order(list(files), changes.get("order"))
-    return [files[name] for name in (files if names is None else names)], names is not None
+    return [files[name] for name in (files if names is None else names)], "unreadable" if names is None else "merged"
 
 def usage():
     import glob, collections, math
@@ -552,10 +557,10 @@ def usage():
         with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
     changes_path = src + ".changes"
-    files, complete = merged_usage_files(u, changes_path)
-    updated = max(os.path.getmtime(p) for p in (src, changes_path) if os.path.exists(p))
+    files, newer = merged_usage_files(u, changes_path)
+    updated = max(os.path.getmtime(p) for p in ((src, changes_path) if newer == "merged" else (src,)))
     print("cache updated", loc(dt.datetime.fromtimestamp(updated, dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
-    if not complete: print("note: T3's newest scans couldn't be read, so recent usage may be missing. Open T3's Usage view to refresh it.")
+    if newer == "unreadable": print("note: T3's newest scans couldn't be read, so recent usage may be missing. Open T3's Usage view to refresh it.")
     cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"

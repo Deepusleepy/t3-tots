@@ -51,7 +51,7 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.12"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "08426dbb984db61f43acd28021c807bfb6a901e95c3cb443f7c42a15cf567159"],
+ "tools/t3q.py": ["t3q.py", "4cc82ec59fb57e3e2dac603f080e0d557cd26de6c2a58771affe66c7179fa448"],
  "tools/thread-match.js": ["thread-match.js", "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5"],
  "tools/t3ctl": ["t3ctl", "e2f6a83e10598ac70aa8462ca13475cb42350c8e920e2dce0abb9453fd16a427"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
@@ -65,7 +65,7 @@ PINNED = {
  "tools/macos/ui-model.applescript": ["ui-model.applescript", "518c532b196b75ac68268ac7276ce35bed22953958d27730fb61c12317a146ae"],
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
- "tools/cleanup/scan.py": ["cleanup/scan.py", "4f91faf7bd2c5b4d00e294caefb93fa48edd63199769481338a33d48526bc19e"],
+ "tools/cleanup/scan.py": ["cleanup/scan.py", "c88ca58ffe1d2bb7a4d42133a30f749862a61a8e28ddf76367d154de75d6a331"],
  "tools/cleanup/make_report.py": ["cleanup/make_report.py", "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }

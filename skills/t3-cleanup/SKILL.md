@@ -39,7 +39,7 @@ python3 cleanup/scan.py ROOT --dupes --stale-days 30 --out out/scan.json
 Working thresholds for the report: drill into folders of 5 GB or more. List folders and files of 1 GB or more. Flag build and dependency folders of 0.1 GB or more with their last-modified date, and put those idle over 30 days in the Ask tier.
 
 ## 4. Pattern detectors (scan.py + manual)
-`scan.py` automatically tags known categories (see Location table), stale project artifacts (sibling marker files like `package.json`/`Cargo.toml`/`ProjectSettings` and nothing in that project edited within `--stale-days`), duplicates (size -> 64 KB partial hash -> full hash, excluding hardlinks; never auto-pick which copy to keep), and large old files (>=1 GB, >1 year old).
+`scan.py` automatically tags known categories (see Location table), stale project artifacts (sibling marker files like `package.json`/`Cargo.toml`/`ProjectSettings` and nothing in that folder, builds included, changed within `--stale-days`; in a repo with several packages, check the others too), duplicates (size -> 64 KB partial hash -> full hash, excluding hardlinks; never auto-pick which copy to keep), and large old files (>=1 GB, >1 year old).
 Check manually where relevant:
 - **Stale artifacts & installers:** skip projects with live runs or uncommitted work (`git status`); include copies in Downloads and backup folders, and installers whose extracted folder sits beside them.
 - **Orphans:** app-data folders in the Location table whose app is no longer installed (`/Applications`, `winget list`/uninstall registry, `dpkg -l`/`rpm -qa`). Always Ask tier.
