@@ -9,7 +9,7 @@ const { threadPath, recentThread, holdsRequestCard, holdsRunsAfter, holdsRunEnd,
   if (e.code !== "MODULE_NOT_FOUND") throw e;
   console.error("TOOLS_INCOMPLETE: thread-match.js must be next to t3listen. Reinstall the tools (t3-install-tools)."); process.exit(1);
 } })();
-const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), ALIVE = path.join(DIR, "listen-alive"), CHECK_IN = "listen-check-in-", LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
+const HOME = os.homedir(), DIR = __dirname, CONF = path.join(DIR, "listen.json"), HERE = path.join(DIR, "answered-here.json"), STATE = path.join(DIR, "listen-state.json"), ALIVE = path.join(DIR, "listen-alive"), CHECK_IN = "listen-check-in-", isCheckIn = (name) => /^listen-check-in-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name), LOG = path.join(DIR, "listen.log"), PID = path.join(DIR, "listen.pid");
 const LABEL = process.env.T3LISTEN_LABEL || "com.t3tots.listen", TASK = process.env.T3LISTEN_LABEL || "T3 Tots listener";
 const argv = process.argv.slice(2), cmd = argv[0] && !argv[0].startsWith("--") ? argv[0] : "run", flag = (f) => argv.includes(f);
 const optv = (f) => { // --key value or --key=value, like t3ctl
@@ -456,8 +456,9 @@ function settleDelivery(state, e, suppressed = false) {
   if (s.parked) { delete s.parked[e.event]; if (!Object.keys(s.parked).length) delete s.parked; }
   if (e.event === "request.opened") s.delivered = true; else if (e.event === "request.resolved" && s.closing) delete state.sent[e.requestId];
 }
+const saveSettled = (e) => (e.event === "request.opened" ? writeState() : saveState());
 function markDelivered(e, suppressed = false) {
-  settleDelivery(S, e, suppressed); if (e.event === "request.opened") writeState(); else saveState();
+  settleDelivery(S, e, suppressed); saveSettled(e);
 }
 const MAX_RETRY_QUEUE = 100;
 const stateFor = (st, e) => (e.requestId ? st.sent[e.requestId] : e.runId ? st.finished[e.runId] : null);
@@ -650,7 +651,7 @@ class Bot {
       const s = S.sent[e.requestId]; if (s) s.quietFor = [...new Set([...(s.quietFor || []), this.name])];
       this.dropResolved(e.requestId);
     }
-    delete this.st.pending[e.eventId]; saveState();
+    delete this.st.pending[e.eventId]; saveSettled(e);
   }
   neverGotQuestion({ requestId }) {
     const waiting = (x) => x.e.event === "request.opened" && x.e.requestId === requestId;
@@ -728,7 +729,7 @@ class Bot {
       timeouts = r.timedOut ? 1 : 0; attempted = true;
     }
     // kept and retried each minute: retryable failures (network, 408, 429, 5xx) for up to 24h, other 4xx 10 times
-    if (perishable(e) && this.paused()) { this.combine(e, this.pauseReason); return true; }
+    if (perishable(e) && this.paused()) { this.combine(e, this.pauseReason); if (attempted) writeState(); return true; }
     this.keep({ e, rounds: 0, since: Date.now(), timeouts }); if (attempted) writeState(); return false;
   }
   async retryRound() {
@@ -885,7 +886,7 @@ function readAlive(st) {
 }
 let changeHeardAt = 0;
 function answerCheckIns() {
-  let asked; try { asked = fs.readdirSync(DIR).filter((name) => name.startsWith(CHECK_IN)); } catch { return; }
+  let asked; try { asked = fs.readdirSync(DIR).filter(isCheckIn); } catch { return; }
   if (!asked.length) return;
   saveAlive(tickLastAlive(listening, S.lastAlive, heardAt)); appendLog();
   for (const name of asked) try { fs.unlinkSync(path.join(DIR, name)); } catch {}
@@ -1501,7 +1502,7 @@ async function run() {
     try {
       const w = fs.watch(DIR, { persistent: false }, (_, name) => {
         if (!name || name === "listen.json") scheduleReload();
-        if (!name || name.startsWith(CHECK_IN)) answerCheckIns();
+        if (!name || isCheckIn(name)) answerCheckIns();
       });
       w.on("error", () => { try { w.close(); } catch {} startPoll(); });
       watched = true;

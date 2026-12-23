@@ -185,14 +185,29 @@ test("disk, live: a kill right after a slow webhook took an alert doesn't send i
 });
 
 test("disk, live: a finish refused with 401 is still counted after a kill", async () => {
-  const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "100" };
+  const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "60000" };
   try {
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1); await sleep(200);
     f.setHookStatus(() => 401);
     f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
-    await f.waitFor(() => f.hits === 1); await sleep(80); await f.crash();
-    const { missed, finished } = f.state(); assert.ok(missed.count === 1 || finished["A-r"].e, "either the summary or the alert is on disk");
+    await f.waitFor(() => /combined into the next/.test(f.out)); await f.crash();
+    assert.equal(f.state().missed.count, 1);
+  } finally { await f.close(); }
+});
+
+test("disk, live: a second bot hears that its question closed, also when the listener was killed right after it was sent", async () => {
+  const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "60000" }, team = await f.addHook();
+  try {
+    f.writeConfig({ main: { skip: [{ projects: ["p1"] }] }, bots: { team: { url: team.url, only: [{ projects: ["p1"] }] } } });
+    const asked = (status) => ({ runs: [runOf("A", "waiting")], runtimeRequests: [{ id: "q1", kind: "user_input", status, createdAt: ago(1), ...(status === "resolved" ? { resolvedAt: ago(0) } : {}), responseCapability: { type: "live" } }],
+      turnItems: [reply("A-r", "Pick one."), { id: "card", type: "user_input_request", runId: "A-r", requestId: "q1", questions: [{ id: "q", header: "h", question: "Go?", options: [] }] }] });
+    f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
+    f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1);
+    f.update(running("A", { status: "waiting", pendingRuntimeRequest: { id: "q1" } }), asked("pending"));
+    await f.waitFor(() => /sent request\.opened/.test(f.out)); await f.crash();
+    f.setThread(running("A"), asked("resolved")); f.start([], env);
+    await f.waitFor(() => team.posts.length === 2, 8000, "the answer"); assert.deepEqual(team.posts.map((e) => e.event), ["request.opened", "request.resolved"]);
   } finally { await f.close(); }
 });
 
@@ -224,16 +239,16 @@ test("disk, live: a refused alert survives a kill, also when the thread has star
 });
 
 test("disk, live: status clears a leftover check-in, and says so when the listener doesn't answer", async () => {
-  const f = await startFake(), checkIn = path.join(f.dir, "listen-check-in-left-behind");
+  const f = await startFake(), checkIn = path.join(f.dir, `listen-check-in-${require("node:crypto").randomUUID()}`), notes = path.join(f.dir, "listen-check-in-notes.txt");
   try {
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
     const disk = await countingListener(f), alive = path.join(f.dir, "listen-alive");
     f.update(running("A", { title: "Renamed" })); await sleep(200);
-    fs.writeFileSync(path.join(f.dir, "mute"), ""); fs.writeFileSync(checkIn, "");
+    fs.writeFileSync(notes, "mine"); fs.writeFileSync(path.join(f.dir, "mute"), ""); fs.writeFileSync(checkIn, "");
     assert.match((await f.cli(["status"])).stdout, /last saved time, up to an hour old: the listener didn't answer/);
     fs.rmSync(path.join(f.dir, "mute")); fs.writeFileSync(checkIn, "");
     assert.match((await f.cli(["status"])).stdout, /\(under a minute ago; the last message from T3\)/);
-    assert.ok(!checkIns(f).length && fs.existsSync(alive) && disk.log());
+    assert.deepEqual(checkIns(f), [path.basename(notes)]); assert.ok(fs.existsSync(alive) && disk.log());
     fs.writeFileSync(path.join(f.dir, "mute"), "");
     const [first, second] = await Promise.all([f.cli(["status"]), sleep(300).then(() => f.cli(["status"]))]);
     for (const { stdout } of [first, second]) assert.match(stdout, /didn't answer/, "one check giving up is no answer to the other");
