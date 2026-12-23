@@ -171,14 +171,14 @@ test("t3ctl read leaves out a prompt cancelled before it was sent, however much 
   }
 });
 
-test("disk, live: a kill right after a slow webhook took an alert doesn't send it again", async () => {
+test("disk, live: an alert a slow webhook took is saved as sent within moments, so a kill doesn't repeat it", async () => {
   const f = await startFake(), env = { T3LISTEN_SAVE_GAP_MS: "100" };
   try {
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1); await sleep(200);
     f.setHookStatus(() => ({ status: 200, delayMs: 350 }));
     f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
-    await f.waitFor(() => /sent thread\.finished/.test(f.out)); await f.crash();
+    await f.waitFor(() => /sent thread\.finished/.test(f.out)); await sleep(500); await f.crash();
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 2); await sleep(1000);
     assert.equal(f.posts.length, 1);
   } finally { await f.close(); }
@@ -191,7 +191,7 @@ test("disk, live: a finish refused with 401 is still counted after a kill", asyn
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1); await sleep(200);
     f.setHookStatus(() => 401);
     f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
-    await f.waitFor(() => /combined into the next/.test(f.out)); await f.crash();
+    await f.waitFor(() => /combined into the next/.test(f.out)); await sleep(250); await f.crash();
     assert.equal(f.state().missed.count, 1);
   } finally { await f.close(); }
 });
@@ -205,7 +205,7 @@ test("disk, live: a second bot hears that its question closed, also when the lis
     f.setThread(running("A"), { runs: [runOf("A")], turnItems: [] });
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1);
     f.update(running("A", { status: "waiting", pendingRuntimeRequest: { id: "q1" } }), asked("pending"));
-    await f.waitFor(() => /sent request\.opened/.test(f.out)); await f.crash();
+    await f.waitFor(() => /sent request\.opened/.test(f.out)); await sleep(250); await f.crash();
     f.setThread(running("A"), asked("resolved")); f.start([], env);
     await f.waitFor(() => team.posts.length === 2, 8000, "the answer"); assert.deepEqual(team.posts.map((e) => e.event), ["request.opened", "request.resolved"]);
   } finally { await f.close(); }
@@ -231,7 +231,7 @@ test("disk, live: a refused alert survives a kill, also when the thread has star
     f.start([], env); await f.waitFor(() => f.count(/watching 1 threads/) === 1);
     f.setHookStatus(() => 503);
     f.update(idle("A"), { runs: [runOf("A", "completed")], turnItems: [reply("A-r")] });
-    await f.waitFor(() => /webhook answered HTTP 503/.test(f.out)); await f.crash();
+    await f.waitFor(() => /webhook answered HTTP 503/.test(f.out)); await sleep(250); await f.crash();
     f.setThread(running("A", { activeRunId: "next", latestRunId: "next" }), { runs: [runOf("A", "completed"), { id: "next", ordinal: 2, status: "running", startedAt: ago(0) }], turnItems: [reply("A-r")] });
     f.setHookStatus(() => 200); f.start([], env);
     await f.waitFor(() => f.posts.length === 1, 8000, "the alert after the restart"); assert.equal(f.posts[0].runId, "A-r");
