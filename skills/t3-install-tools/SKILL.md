@@ -55,7 +55,7 @@ PINNED = {
  "tools/thread-match.js": ["thread-match.js", "91958e5c906f0a388b0d172ae2d247812dd6dacb5b76bd6c6137b86ce9bb25f5"],
  "tools/t3ctl": ["t3ctl", "e2f6a83e10598ac70aa8462ca13475cb42350c8e920e2dce0abb9453fd16a427"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "607af52e18947244fe53f1b0c62091e17b3faa8227c7c733dab2d6c3f9a810d1"],
+ "tools/t3listen": ["t3listen", "685b4801e1da8c22d7fd89e932931993c72ec669a8ea437cf3fe6d45bac2ec80"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/export.js": ["export.js", "55c4bd875a4dc371698c8830e312d6d4e86c53a08ba74ded9407d609827b0625"],
  "tools/survey.js": ["survey.js", "029a620e155c3e189fa651d3cb6ec6e962d0e7d10fa49c8687c40047bda3ecea"],

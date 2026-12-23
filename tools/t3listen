@@ -566,7 +566,7 @@ const missedEvent = (m, machine) => ({ event: "thread.missed.summary", kind: "th
   firstAt: m.firstAt, lastAt: m.lastAt, firstAtLocal: m.firstAt && localTime(m.firstAt), lastAtLocal: m.lastAt && localTime(m.lastAt), threads: m.titles });
 function stamp(e) { cleanEvent(e); e.text = summary(e); e.sentAt = new Date().toISOString(); e.eventId = crypto.createHash("sha256").update(`${e.event}|${ref(e) || (e.failures || []).map((f) => f.runId).join(",") || (e.event === "thread.missed.summary" ? `${e.count}|${e.firstAt}|${e.lastAt}` : e.sentAt)}`).digest("hex").slice(0, 16); }
 const sentLine = (e, r, extra = "") => `sent ${e.event} "${e.title}" ${ref(e).slice(-12)}${e.event === "request.resolved" ? ` answeredHere=${e.answeredHere}` : ""} -> HTTP ${r.status}${extra}`;
-const transportFailure = (r) => !r.ok && !r.suppressed && (!r.status || r.status >= 500);
+const transportFailure = (r) => !r.ok && !r.suppressed && !r.replacedHook && (!r.status || r.status >= 500);
 const MAX_BOT_PENDING = 200, KEEP_UNSENT_MS = 864e5;
 const WEBHOOK_REFUSALS = new Set([401, 403, 404, 410]), REFUSALS_BEFORE_ALERT = 3;
 const REFUSED_PAUSES_MS = process.env.T3LISTEN_REFUSED_PAUSE_MS ? [posEnv("T3LISTEN_REFUSED_PAUSE_MS", 60000)] : [60000, 5 * 60000, 15 * 60000];
@@ -591,8 +591,8 @@ class Bot {
     const sentTo = hookFingerprint(this.hook);
     const r = await post(e, { config: { ...C, url: this.hook.url, headers: this.hook.headers }, ...(this.main ? {} : { unseen: !!S.sent[e.requestId]?.quietFor?.includes(this.name) }) });
     if (this.main && r.timedOut && e.event === "request.opened" && S.sent[e.requestId]) { S.sent[e.requestId].mayHaveArrived = true; saveState(); }
+    if (!r.ok && sentTo !== hookFingerprint(this.hook)) return { ...r, retry: true, pauseMs: 0, replacedHook: true };
     if (!r.status) return r;
-    if (!r.ok && sentTo !== hookFingerprint(this.hook)) return { ...r, retry: true, pauseMs: 0 };
     if (r.ok) this.accepted++;
     if (!WEBHOOK_REFUSALS.has(r.status) || r.pauseMs) { this.forbiddenEvent = null; delete this.st.refused; return r; }
     if (r.status === 403) {
@@ -619,9 +619,9 @@ class Bot {
     const { refused } = this.st; if (!refused || refused.hook === hookFingerprint(this.hook)) return;
     delete this.st.refused; this.st.pausedUntil = 0;
   }
-  giveUp({ e, rounds }) {
+  giveUp({ e, rounds, timeouts }) {
     log(`giving up on ${e.event} ${ref(e).slice(-12)} after ${rounds} retries${this.main ? "; it is tried again when the listener restarts" : ""}${this.tag}`);
-    if (!this.main) this.settle(e, e.event === "request.opened");
+    if (!this.main) this.settle(e, e.event === "request.opened" && !timeouts);
   }
   // "Down" follows an attempt that got no answer or a 5xx. While it lasts, new events go straight to the retry queue, so each
   // one doesn't wait out its own timeout in front of the events behind it. A retry round that gets through clears it.
@@ -694,7 +694,7 @@ class Bot {
     if (this.gone) return true; // removed from listen.json while this waited its turn
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
     if (e.event === "request.resolved") {
-      await Promise.resolve(this.retrying).catch(() => {});
+      if (this.retrying?.requestId === e.requestId) await this.retrying.answer.catch(() => {});
       if (this.neverGotQuestion(e)) { log(`request.opened ${ref(e).slice(-12)} closed before it could be sent; not sent${this.tag}`); this.settle(e); return true; }
     }
     if (perishable(e) && this.paused()) { this.combine(e, this.pauseReason); return true; }
@@ -740,7 +740,7 @@ class Bot {
         if (this.st.refused && Date.now() - item.since >= KEEP_UNSENT_MS) { this.giveUp(item); continue; }
         if (this.paused() || unreachable || (item.notBefore && Date.now() < item.notBefore)) { stay(item); continue; } // one attempt found it unreachable: the rest wait for the next round
         item.rounds++; if (!e.eventId) stamp(e); e.sentAt = new Date().toISOString();
-        let r; if (this.main) posting = e.eventId; try { r = await (this.retrying = this.post(e)); } finally { this.retrying = null; if (this.main) posting = null; }
+        let r; if (this.main) posting = e.eventId; try { this.retrying = { requestId: e.requestId, answer: this.post(e) }; r = await this.retrying.answer; } finally { this.retrying = null; if (this.main) posting = null; }
         if (r.suppressed) { log(`suppressed ${e.event} ${ref(e).slice(-12)} (active in T3 or unseen question)${this.tag}`); this.settle(e, true); continue; }
         if (r.ok) { posted = at; this.downUntil = 0; log(sentLine(e, r, ` (retry ${item.rounds})${this.tag}`)); delivered++; this.settle(e); continue; }
         if (r.pauseMs) this.pause(r.pauseMs);
@@ -920,7 +920,7 @@ async function reconcile(ep, threadId, opts = {}) {
     const e = { event: "request.opened", ...base, ...requestInfo(p, r) };
     if (e.questions && !e.questions.length) e.note = "question details not readable; answer it in T3";
     const was = S.sent[r.id]; // a retry after a reconnect or restart keeps which bots already have the question
-    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}) }; saveState(); await deliver(e);
+    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveState(); await deliver(e);
   }
   if (opts.relook && stale) return; // still trailing: this look can't tell which questions closed
   for (const [id, s] of Object.entries(S.sent)) {
@@ -965,32 +965,34 @@ const noteRun = (t) => {
   return prev;
 };
 const isActive = (t) => !!(t && (t.activeRunId || t.live || LIVE_RUN.has(t.status) || t.activityRunStatus));
+const stillGoing = (run) => LIVE_RUN.has(run.status) || run.status === "queued";
 const isBusy = (t) => isActive(t) || (t && t.status === "queued"); // a queued message is about to start
 async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason }
   let p = opts.snap || null; // catch-up already read the thread once for all of its runs
   const namedRun = () => ((p && p.runs) || []).find((x) => x.id === runId);
   let unread = null;
-  for (let i = 0; i < 3 && !opts.snap; i++) { // the projection can trail the shell update by a moment
+  for (let i = 0; i < (opts.looks ? 1 : 3) && !opts.snap; i++) { // the projection can trail the shell update by a moment
     unread = null;
     try { p = await threadSnap(ep, t.id); if (!p) unread = "thread gone"; } catch (err) { unread = `couldn't read thread: ${err.message}`; }
     const r = namedRun();
-    if (!opts.live || (!unread && (!runId || (r && (END[r.status] || r.status === "waiting"))))) break; await sleep(LAG_STEP_MS);
+    if (!opts.live || (!unread && (!runId || (r && !stillGoing(r))))) break;
+    rememberLook(t.id, runId); await sleep(LAG_STEP_MS);
   }
   if (!unread && runId && !namedRun()) unread = "T3's thread data doesn't show this run yet";
   if (unread) return { skip: unread, lookAgain: true };
-  if (opts.live && runId && (opts.looks || 0) < LAG_LOOKS && !END[namedRun().status] && namedRun().status !== "waiting") return { skip: `run status ${namedRun().status}`, lookAgain: true };
+  if (opts.live && runId && stillGoing(namedRun())) return { skip: `run status ${namedRun().status}`, lookAgain: true };
   const ended = (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
   const run = runId ? namedRun() : ended.at(-1);
   if (!run) return { skip: "no run" };
   if (!run.startedAt) return { skip: "run never started (removed from the queue)" };
-  const event = END[run.status] || (!isBusy(t) && END[t.status]); if (!event) return { skip: `run status ${run.status}` };
+  const event = END[run.status]; if (!event) return { skip: `run status ${run.status}` };
   const delegated = isSubTask(t);
   if (delegated && event !== "thread.failed") return { skip: "sub-task thread that didn't fail" };
   const items = p.turnItems || [], txt = (x) => x.text ?? x.content ?? (x.message && x.message.text);
   const said = x => x.type === "assistant_message" && typeof txt(x) === "string" && /\S/.test(txt(x));
-  const own = items.findLast(x => x.runId === run.id && said(x)), reply = own || items.findLast(said);
-  const filterReply = own || (!items.some((x) => x.runId) && (ended.at(-1) || {}).id === run.id ? reply : null); // T3 without run ids on items: the newest run's reply is the newest reply
-  const replyText = filterReply ? String(txt(filterReply)) : null; // the run's whole own reply, for listen.json filters only (never sent or saved)
+  const own = items.findLast(x => x.runId === run.id && said(x));
+  const reply = own || (!items.some((x) => x.runId) && (ended.at(-1) || {}).id === run.id ? items.findLast(said) : null); // T3 without run ids on items: the newest run's reply is the newest reply
+  const replyText = reply ? String(txt(reply)) : null; // the run's whole own reply, for listen.json filters only (never sent or saved)
   // an old run is counted even when its thread has since started another one; only a fresh finish is dropped for a thread that is going on
   if (opts.since && endedAt(run) < (event === "thread.failed" && opts.failedSince ? opts.failedSince : opts.since)) return { skip: "ended before the listener's last run",
     late: event !== "thread.failed" && opts.failedSince && endedAt(run) >= opts.failedSince ? { event, runId: run.id, threadId: t.id, title: t.title || t.id, projectId: t.projectId || null, completedAt: run.completedAt, replyText } : null };
@@ -1099,19 +1101,22 @@ function countLate(t, late, deferSave = false) {
   S.finished[late.runId] = { threadId: t.id, at: Date.now() };
   if (!deferSave) saveState();
 }
-const liveLooks = new Map();
+const newUnread = () => ({ from: Date.now() - 120000, unseenRuns: [], wholeWindow: false });
 function rememberLook(threadId, runId) {
-  const look = liveLooks.get(threadId) || { from: Date.now() - 120000, runs: new Set() };
-  look.runs.add(runId); liveLooks.set(threadId, look);
-  if (!S.unread[threadId]) { S.unread[threadId] = look.from; saveState(); }
+  const unread = S.unread[threadId] ||= newUnread();
+  if (!unread.unseenRuns.includes(runId)) { unread.unseenRuns.push(runId); saveState(); }
 }
-function endLook(threadId, runId, found) {
-  const look = liveLooks.get(threadId); if (!look || !look.runs.delete(runId) || look.runs.size) return;
-  liveLooks.delete(threadId); if (found && S.unread[threadId] === look.from) delete S.unread[threadId];
+function dropUnreadWhenDone(threadId) {
+  const unread = S.unread[threadId];
+  if (unread && !unread.unseenRuns.length && !unread.wholeWindow) delete S.unread[threadId];
+}
+function endLook(threadId, runId) {
+  const unread = S.unread[threadId]; if (!unread) return;
+  unread.unseenRuns = unread.unseenRuns.filter((id) => id !== runId); dropUnreadWhenDone(threadId);
 }
 const reporting = new Set(); // runs being reported right now: catch-up and the live stream run side by side
 async function reportEnd(ep, t, runId, opts = {}) {
-  if (runId && S.finished[runId]) return endLook(t.id, runId, true);
+  if (runId && S.finished[runId]) return endLook(t.id, runId);
   if (runId && reporting.has(runId)) return;
   if (runId) reporting.add(runId);
   try {
@@ -1130,8 +1135,8 @@ async function reportEnd(ep, t, runId, opts = {}) {
   const { e, skip, run, replyText, late, requests, lookAgain } = await buildEnd(ep, t, runId, opts);
   if (late) countLate(t, late, !!opts.deferSave);
   const looks = (opts.looks || 0) + 1;
-  if (lookAgain && opts.live && looks <= LAG_LOOKS && runSeen.has(t.id)) { rememberLook(t.id, runId); setTimeout(() => reportEnd(ep, t, runId, { ...opts, looks }).catch((err) => log("error:", err.message)), LAG_LOOK_MS).unref(); return; }
-  if (opts.live) endLook(t.id, runId, !lookAgain);
+  if (lookAgain && opts.live && looks <= LAG_LOOKS && runSeen.has(t.id)) { setTimeout(() => reportEnd(ep, t, runId, { ...opts, looks }).catch((err) => log("error:", err.message)), LAG_LOOK_MS).unref(); return; }
+  if (opts.live && !lookAgain) endLook(t.id, runId);
   if (!e) { if (VERBOSE || (lookAgain && opts.live)) log(`run end in "${clean(t.title)}" not reported: ${skip}`); return; }
   if (S.finished[e.runId]) return;
   if (e.event === "thread.failed" && !e.delegated) { const a = await armResume(ep, t.id, run); if (a) Object.assign(e, { usageLimit: true }, a); }
@@ -1154,12 +1159,13 @@ async function checkFinish(ep, t, prev) {
 }
 function pruneFinished() {
   const refTime = Number.isFinite(S.lastAlive) && S.lastAlive > 0 ? S.lastAlive : Date.now();
-  const deliveredCut = refTime - 6 * 36e5, pendingCut = Date.now() - 14 * 864e5;
+  const pendingCut = Date.now() - 14 * 864e5;
+  for (const [id, { from }] of Object.entries(S.unread)) if (!(from > pendingCut)) delete S.unread[id];
+  const deliveredCut = Math.min(refTime - 6 * 36e5, ...Object.values(S.unread).map((u) => u.from));
   for (const [k, v] of Object.entries(S.finished)) {
     const cut = (v && (v.e || v.parked)) ? pendingCut : deliveredCut;
     if (!v || !v.at || v.at < cut) delete S.finished[k];
   }
-  for (const [id, from] of Object.entries(S.unread)) if (!(from > pendingCut)) delete S.unread[id];
   const keep = Math.max(14 * 864e5, C.repeatFailureMs);
   for (const [k, r] of Object.entries(S.failRepeat)) if (!(C.repeatFailureMs > 0) || !(r.at > Date.now() - keep)) delete S.failRepeat[k];
 }
@@ -1276,17 +1282,20 @@ let catchUpChain = Promise.resolve();
 function missesLatestRun(snap, t) {
   if (!t.latestRunId) return false;
   const run = (snap.runs || []).find((r) => r.id === t.latestRunId);
-  return !run || (!isBusy(t) && !!run.startedAt && !END[run.status]);
+  return !run || (!isBusy(t) && !!run.startedAt && stillGoing(run));
 }
 async function reportEndsSince(ep, threads, since, failedSince) {
   for (let i = 0; i < threads.length; i += 6) {
     const chunk = threads.slice(i, i + 6);
     const snaps = await Promise.all(chunk.map((t) => threadSnap(ep, t.id).catch((err) => ({ __err: err }))));
     for (let j = 0; j < chunk.length; j++) {
-      const snap = snaps[j], { id, title } = chunk[j], from = Math.min(S.unread[id] || failedSince, failedSince);
-      if (!snap || snap.__err) { S.unread[id] = from; if (VERBOSE) log(`run end in "${clean(title)}" not reported yet: ${snap ? `couldn't read thread: ${snap.__err.message}` : "T3 returned no thread"}`); continue; }
-      if (missesLatestRun(snap, chunk[j]) || liveLooks.has(id)) S.unread[id] = from; else delete S.unread[id];
+      const snap = snaps[j], { id, title } = chunk[j], unread = S.unread[id] ||= newUnread();
+      const from = unread.from = Math.min(unread.from, failedSince); unread.wholeWindow = true;
+      if (!snap || snap.__err) { if (VERBOSE) log(`run end in "${clean(title)}" not reported yet: ${snap ? `couldn't read thread: ${snap.__err.message}` : "T3 returned no thread"}`); continue; }
       await reportEnd(ep, chunk[j], null, { since, failedSince: from, snap, deferSave: true });
+      const ended = new Set((snap.runs || []).filter((r) => !stillGoing(r)).map((r) => r.id));
+      unread.unseenRuns = unread.unseenRuns.filter((runId) => runId && !ended.has(runId));
+      unread.wholeWindow = missesLatestRun(snap, chunk[j]); dropUnreadWhenDone(id);
     }
     saveState();
   }
