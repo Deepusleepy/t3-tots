@@ -87,14 +87,14 @@ async function lookupThread(q, listed, loadArchived, { unique = false } = {}) {
   let hit = null, miss = null;
   try { hit = pickThread(listed, q); if (hit.id === q || (!unique && strongMatch(hit, q))) return hit; } catch (e) { if (!norm(q)) throw e; miss = e; }
   let archived;
-  try { archived = await loadArchived(); } catch (err) {
+  try { archived = await loadArchived(); if (!Array.isArray(archived)) throw new Error("T3 returned no list"); } catch (err) {
     if (unique) throw new Error(`ARCHIVE_UNREAD: T3's archived threads couldn't be checked, so "${q}" could mean more than one thread. Pass the full id of an active thread, or try again. (${String(err.message).slice(0, 160)})`);
     if (hit) return hit;
     throw archiveUnchecked(miss, err);
   }
   const seen = new Set(listed.map((t) => t.id));
   const combined = [...listed];
-  for (const t of archived || []) {
+  for (const t of archived) {
     if (seen.has(t.id)) continue;
     seen.add(t.id);
     combined.push(t);

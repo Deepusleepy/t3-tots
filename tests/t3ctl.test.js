@@ -360,9 +360,9 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-1");
     assert.equal(r.code, 0, r.out); assert.equal(sent[0].decision, "accept");
     reset("npm test"); r = await run("answer", "--thread", thread.id, "--decision", "decline", "extra", "words");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected "extra"/, "words that belong to no flag stop the command"); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected text/, "words that belong to no flag stop the command"); assert.deepEqual(sent, []);
     reset("npm test"); r = await run("send", "--thread", thread.id, "--prompt", "Fix", "the", "login", "bug");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected "the"/, "a prompt whose quotes were lost is not sent as its first word"); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected text/, "a prompt whose quotes were lost is not sent as its first word"); assert.deepEqual(sent, []);
     r = await ask("git status", "--decision", "acceptForSession");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^NEEDS_USER_APPROVAL/); assert.deepEqual(sent, []);
     r = await ask("git status && rm -rf ~", "--decision", "accept");
@@ -424,7 +424,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await run("send", "--thread", thread.id, "--prompt", "continue", "--wait", "--timeout", "1");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /delivered: started[\s\S]*timed out waiting for reply\nWRITE_STATE: sent \(the message was delivered: started; only the wait for a reply ended, so don't send it again\)\n$/, "a wait that ends is not a lost send");
     r = await run("send", "--thread", thread.id, "--prompt", "Fix", "the", "bug");
-    assert.match(r.out, /^USAGE: unexpected "the"[^\n]*\nWRITE_STATE: none \(nothing was sent\)\n$/);
+    assert.match(r.out, /^USAGE: unexpected text[^\n]*\nWRITE_STATE: none \(nothing was sent\)\n$/);
     r = await run("read", "--thread", "no-such-thread-anywhere");
     assert.equal(r.code, 1, r.out); assert.doesNotMatch(r.out, /WRITE_STATE/, "a read never prints it");
 

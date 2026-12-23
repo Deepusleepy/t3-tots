@@ -15,7 +15,7 @@ This file is complete for a webhook run: don't read t3-tots-rules or t3-phone-an
 ## A question (`request.opened` with `questions`)
 1. `answerable: false`, or no questions: one line telling the user to answer it in T3. Stop.
 2. One short briefing: what the thread is doing and what it asks about, in one or two sentences from `title`, `project`, `machine` and `context`. No options and no recommendation in it.
-3. Each question as its own card, one at a time, in order; the next one after the user answers. Card title: `header`. Option labels exactly as given, each `description` if it fits, several choices if `multiSelect`, a typed-answer choice only if `allowCustomAnswer`. Nothing pre-selected.
+3. Each question as its own card, one at a time, in order; the next one after the user answers. Card title: `header`. Option labels exactly as given, each `description` if it fits, several choices if `multiSelect` (at least `minSelections` of them, when given), a typed-answer choice only if `allowCustomAnswer`. Nothing pre-selected.
 4. Keep each pick by question `id`. When every required question has one (`required` is true unless it says false), answer once with the command under "Commands".
 Never reuse an earlier pick, and never answer a question the user didn't see.
 

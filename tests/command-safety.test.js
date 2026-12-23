@@ -14,7 +14,7 @@ async function withT3({ threads = [thread()], archived = [], tasks = [], project
   const t3 = await fakeT3({
     shell: () => ({ projects: [project], threads }), projection: () => projection(sent),
     onRpc: (tag, payload) => {
-      if (tag === "orchestration.getArchivedShellSnapshot") { archive.reads++; return archive.down ? { rpcFailure: "archive offline" } : { threads: archived }; }
+      if (tag === "orchestration.getArchivedShellSnapshot") { archive.reads++; return archive.down ? { rpcFailure: "archive offline" } : archive.odd ? {} : { threads: archived }; }
       if (tag === "scheduledTasks.subscribe") return { tasks };
       sent.push({ tag, ...payload });
       return reply(tag, payload);
@@ -38,6 +38,30 @@ test("flags: an unknown flag, a bad switch value or an empty value stops with US
   const results = await Promise.all(refused.map((a) => run(...a)));
   results.forEach((r, i) => { assert.equal(r.code, 1, `${refused[i].join(" ")}: ${r.out}`); assert.match(r.out, /^USAGE: /, refused[i].join(" ")); });
   assert.deepEqual(sent, []);
+}));
+
+test("commands: a wrong value, a repeated option or two actions at once stop with USAGE and send nothing", () => withT3({ tasks: [storedTask], projection: () => ({ runs: [{ id: "run-1", status: "queued" }] }) }, async ({ run, sent }) => {
+  const upsert = ["tasks", "--upsert", "--id", "task-1"], queue = ["queue", "--thread", "Alpha"], create = ["new", "--project", "p1", "--prompt", "hi"];
+  const refused = [
+    [...create, "--mode", "Plan"], [...upsert, "--mode", "plna"], [...create, "--runtime", "full"], [...create, "--wait", "--timeout", "soon"],
+    [...upsert, "--days", "1,2,"], [...upsert, "--days", "1, ,2"],
+    ["threads", "--limit", "abc"], ["files", "--thread", "Alpha", "--copy=false"],
+    [...upsert, "--prompt", "new", "--run", "task-1"], [...upsert, "--title", "z", "--delete", "task-1", "--yes"], ["tasks", "--enable", "x", "--disable", "x"],
+    ["tasks", "--id", "task-1", "--title", "Renamed"], ["tasks", "--run", "task-1", "--title", "z"],
+    [...queue, "--cancel", "run-1", "--resume"], [...queue, "--text", "hello"], [...queue, "--move", "run-1", "--first", "--before", "end"],
+    ["rename", "--thread", "Alpha", "--thread", "Beta", "--title", "Q"], ["tasks", "--delete", "task-1", "--yes=false", "--yes"],
+    ["send", "--thread", "Alpha", "--prompt", "one", "--prompt-file", "two.md"],
+  ];
+  for (let i = 0; i < refused.length; i += 6) await Promise.all(refused.slice(i, i + 6).map(async (a) => { const r = await run(...a); assert.equal(r.code, 1, `${a.join(" ")}: ${r.out}`); assert.match(r.out, /^USAGE: /, a.join(" ")); }));
+  assert.deepEqual(sent, []);
+}));
+
+test("commands: text left over after lost quotes is not repeated back", () => withT3({}, async ({ run, sent }) => {
+  const r = await run("send", "--thread", "Alpha", "--prompt", "password", "hunter2222x"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected text/); assert.doesNotMatch(r.out, /hunter2222x/); assert.deepEqual(sent, []);
+}));
+
+test("settle: an archived thread is settled without a stack trace", () => withT3({ threads: [], archived: [thread({ archivedAt: NOW })] }, async ({ run, sent }) => {
+  const r = await run("settle", "--thread", "thread-one-0001"); assert.equal(r.code, 0, r.out); assert.match(r.out, /^settled "Alpha"/); assert.equal(sent.length, 1);
 }));
 
 test("flags: a switch is on when bare or =true and off with =false", () => withT3({ projection: (sent) => ({ runs: sent.filter((x) => x.messageId).map((x) => ({ id: "r", status: "running", userMessageId: x.messageId })) }),
@@ -157,6 +181,8 @@ test("thread lookup: a write needs a name that is unique across active and archi
   archive.reads = 0; archive.down = true;
   r = await run("rename", "--title", "x", "--thread", "abcdefgh-active"); assert.equal(r.code, 0, r.out); assert.equal(sent.pop().threadId, "abcdefgh-active"); assert.equal(archive.reads, 0);
   r = await run("rename", "--title", "x", "--thread", "Release"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^ARCHIVE_UNREAD: .*full id/); assert.deepEqual(sent, []);
+  archive.down = false; archive.odd = true;
+  r = await run("rename", "--title", "x", "--thread", "Release"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^ARCHIVE_UNREAD/); assert.deepEqual(sent, []);
   for (const read of [["read"], ["queue"], ["model"]]) { r = await run(...read, "--thread", "Release"); assert.equal(r.code, 0, `${read}: ${r.out}`); }
 }));
 
@@ -185,6 +211,14 @@ for (const status of ["cancelled", "expired"]) test(`answer: a request that ends
   const r = await run("answer", "--thread", "Alpha", "--pick", "A");
   assert.equal(r.code, 1, r.out); assert.match(r.out, new RegExp(`^NOT_ANSWERED: .*${status}`)); assert.doesNotMatch(r.out, /^answered/m); assert.equal(sent.length, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, "answered-here.json"), "utf8")), {});
+}));
+
+test("answer: another decision that got in first is reported, and nothing is sent on top of it", () => withT3({
+  projection: (sent) => ({ runtimeRequests: [{ id: "req-1", kind: "command_execution", status: sent.length ? "resolved" : "pending", createdAt: NOW, ...(sent.length ? { decision: "accept" } : {}) }],
+    turnItems: [{ type: "approval_request", requestId: "req-1", prompt: "rm -rf build" }] }),
+}, async ({ run, sent }) => {
+  const r = await run("answer", "--thread", "Alpha", "--decision", "decline", "--redirect");
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /^NOT_ANSWERED: .*accept/); assert.equal(sent.length, 1);
 }));
 
 test("answer --answers-file: reads the JSON from a file, in the encodings Windows writes", () => withT3(questionT3({ options: [opt("two words")] }), async ({ run, sent, tmp }) => {

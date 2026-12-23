@@ -67,12 +67,33 @@ const FLAGS = {
   subtasks: "thread= all", "subagent-stop": "thread= subagent=", watch: "thread= state= stall-min= json",
   record: "started=", computer: "tools= from=", skills: "from= to= only= dry-run force",
 };
+const usage = (why) => { throw new Error(`USAGE: ${why}. Run t3ctl with no arguments for usage.`); };
+const WHOLE = [/^[1-9]\d*$/, "a whole number above 0"];
+const VALUES = {
+  mode: [/^(plan|default)$/, "plan or default"], runtime: [/^(approval-required|auto-accept-edits|auto|full-access)$/, "approval-required, auto-accept-edits, auto or full-access"], copy: [/^(yes|no)$/, "yes or no"],
+  days: [/^\s*[0-6]\s*(,\s*[0-6]\s*)*$/, "days 0-6 (0 = Sunday), comma separated"], limit: WHOLE, last: WHOLE, turn: WHOLE, chars: WHOLE, number: WHOLE, timeout: WHOLE, "stall-min": WHOLE,
+};
+const ONE_OF = { new: [["prompt", "prompt-file"]], send: [["prompt", "prompt-file"]], tasks: [["prompt", "prompt-file"]], queue: [["before", "first"]], answer: [["pick", "text", "answers", "answers-file", "decision"]] };
+const ACTIONS = {
+  tasks: { upsert: "id project title prompt prompt-file every at days thread model effort provider runtime mode worktree disabled", enable: "", disable: "", run: "", delete: "yes" },
+  queue: { resume: "", edit: "text", move: "before first", steer: "", cancel: "" },
+};
+function checkOptions(cmd, o) {
+  if (o.repeated.length) usage(`--${o.repeated[0]} is given more than once`);
+  for (const [k, v] of Object.entries(o)) if (Object.hasOwn(VALUES, k) && !VALUES[k][0].test(v)) usage(`--${k} must be ${VALUES[k][1]}`);
+  const given = (names) => names.filter((k) => o[k] !== undefined && o[k] !== false), dashed = (names) => names.map((k) => `--${k}`).join(", ");
+  for (const names of ONE_OF[cmd] || []) if (given(names).length > 1) usage(`give only one of ${dashed(names)}`);
+  if (!ACTIONS[cmd]) return;
+  const actions = Object.keys(ACTIONS[cmd]), [action, second] = given(actions);
+  if (second) usage(`give only one of ${dashed(actions)}`);
+  for (const [name, options] of Object.entries(ACTIONS[cmd])) for (const k of given(options.split(" "))) if (action !== name) usage(`--${k} only goes with --${name}`);
+}
 function parseFlags(cmd, argv) {
-  const usage = (why) => { throw new Error(`USAGE: ${why}. Run t3ctl with no arguments for usage.`); };
-  const known = FLAGS[cmd].split(" "), o = {}, stray = []; Object.defineProperty(o, "stray", { value: stray });
+  const known = FLAGS[cmd].split(" "), o = {}, stray = [], repeated = []; Object.defineProperties(o, { stray: { value: stray }, repeated: { value: repeated } });
   for (let i = 0; i < argv.length; i++) {
     if (!argv[i].startsWith("--")) { stray.push(argv[i]); continue; }
     const [, k, given] = argv[i].match(/^--([^=]*)(?:=([\s\S]*))?$/);
+    if (Object.hasOwn(o, k)) repeated.push(k);
     if (known.includes(k)) {
       if (![undefined, "true", "false"].includes(given)) usage(`--${k} is on or off: use --${k}, --${k}=true or --${k}=false`);
       o[k] = given !== "false";
@@ -143,7 +164,7 @@ function pickProject(all, q) {
 async function findThread(q, s = null, loadArchived = null, unique = false) {
   if (!q) throw new Error("--thread <id|title> is required");
   const sh = s || await shell();
-  const getArchived = loadArchived || (async () => ((await rpc("orchestration.getArchivedShellSnapshot", {})) || {}).threads || []);
+  const getArchived = loadArchived || (async () => ((await rpc("orchestration.getArchivedShellSnapshot", {})) || {}).threads);
   return lookupThread(q, [...sh.threads, ...(sh.archivedThreads || [])], getArchived, { unique });
 }
 const findThreadToChange = (q, s = null) => findThread(q, s, null, true);
@@ -490,7 +511,6 @@ async function respond(t, requestId, body) { // mark first: t3listen may see the
   try { await dispatch("runtime-request.respond", t.id, { requestId, ...body }); } catch (e) { markHere(requestId, false); throw e; }
 }
 async function answer(o) {
-  if (["pick", "text", "answers", "answers-file", "decision"].filter((k) => o[k] !== undefined).length > 1) throw new Error("USAGE: give one of --pick, --text, --answers, --answers-file or --decision");
   const t = await findThreadToChange(o.thread);
   if (o.decision) {
     const r = await pickRequest(t, o, true); const d = String(o.decision);
@@ -499,7 +519,7 @@ async function answer(o) {
     if (d !== "decline" && d !== "cancel" && o["user-approved"] === true && !o.request) throw new Error("USAGE: accepting needs --request <id>, with the id from the card or event the user said yes to, so their yes can't land on a request that opened since. Nothing was sent.");
     if (!approvalAllowed(d, o["user-approved"])) throw new Error(`NEEDS_USER_APPROVAL: --decision ${d} lets "${t.title}" run: ${r.approval.prompt || r.approval.requestKind}. Show it to the user. After their yes for this request, add --user-approved. To keep the thread moving without them, use --decision decline --redirect.`);
     await respond(t, r.requestId, { decision: d });
-    await confirm(t, r, `decision=${d}`);
+    await confirm(t, r, `decision=${d}`, d);
     if (o.redirect) await redirect(t, r);
     return;
   }
@@ -535,12 +555,16 @@ async function* pollThread(id, ms) {
     await new Promise(resolve => setTimeout(resolve, 500));
   }
 }
-async function confirm(t, r, what) {
+async function confirm(t, r, what, decision = null) {
   for await (const p of pollThread(t.id, 5000)) {
     const now = (p.runtimeRequests || []).find((x) => x.id === r.requestId);
     if (now && now.status !== "pending" && now.status !== "resolved") {
       markHere(r.requestId, false);
       throw new Error(`NOT_ANSWERED: the request in "${clean(t.title)}" was ${now.status}, so the answer wasn't used. Look at the thread before doing anything else.`);
+    }
+    if (now && now.status === "resolved" && decision && now.decision && now.decision !== decision) {
+      markHere(r.requestId, false);
+      throw new Error(`NOT_ANSWERED: the request in "${clean(t.title)}" was already closed with ${clean(now.decision)}, so ${decision} wasn't used. Look at the thread before doing anything else.`);
     }
     if (now && now.status === "resolved") { console.log(`answered "${clean(t.title)}": ${clean(what)}  (request ${now.status})`);
       const left = pendingOf(p).filter((x) => x.requestId !== r.requestId); // leftovers block the thread just as much
@@ -610,7 +634,6 @@ function scheduleOf(o, stored) {
   if (!timeOfDay) throw new Error("give --every 30m or --at HH:MM");
   if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(timeOfDay)) throw new Error("--at must be HH:MM (24h)");
   const weekdays = o.days ? o.days.split(",").map(Number) : fixed.weekdays;
-  if (weekdays && weekdays.some((x) => !Number.isInteger(x) || x < 0 || x > 6)) throw new Error("--days are 0-6 (0 = Sunday), comma separated");
   return { type: "fixed_time", timeOfDay, ...(weekdays ? { weekdays } : {}) };
 }
 async function saveTask(o) {
@@ -626,7 +649,7 @@ async function saveTask(o) {
   const r = await rpc("scheduledTasks.upsert", { ...(stored ? { id: stored.id, requireExisting: true } : {}), commandId: uuid(), title, prompt, enabled, schedule, projectId, threadId: th ? th.id : base.threadId,
     workspaceStrategy: stored && !o.worktree ? stored.workspaceStrategy : workspaceOf(o),
     modelSelection: stored ? changeModel(o, stored.modelSelection, s) : modelSel(o, project.defaultModelSelection || recentSel(s, projectId) || recentSel(s), s),
-    runtimeMode: o.runtime || base.runtimeMode, interactionMode: !o.mode ? base.interactionMode : o.mode === "plan" ? "plan" : "default", createdBy: base.createdBy, creationSource: base.creationSource });
+    runtimeMode: o.runtime || base.runtimeMode, interactionMode: o.mode || base.interactionMode, createdBy: base.createdBy, creationSource: base.creationSource });
   console.log(`saved task ${(r.task || r).id || "?"}  "${clean(title)}"  enabled=${enabled}  ${JSON.stringify(schedule)}`);
 }
 async function runTask(id) {
@@ -942,7 +965,8 @@ const main = async () => {
   const o = parseFlags(cmd, process.argv.slice(3));
   // A word that belongs to no flag means quoting was lost on the way ("--prompt Fix the bug" would send just "Fix"). Nothing is sent.
   const extra = cmd === "skills" ? o.stray.slice(1) : o.stray;
-  if (extra.length && CMDS.concat("skills").includes(cmd)) die("USAGE", `unexpected "${String(extra[0]).slice(0, 40)}": a value with spaces must be quoted as one argument, or use --prompt-file. Nothing was sent.`);
+  if (extra.length && CMDS.concat("skills").includes(cmd)) die("USAGE", `unexpected text after the options: a value with spaces must be quoted as one argument, or use --prompt-file. Nothing was sent.`);
+  checkOptions(cmd, o);
   if (cmd === "computer") return computerCmd(process.argv[3], o);
   if (cmd === "skills") return skillsCmd(o.stray[0] || "list", o);
   if (cmd === "record") return recordCmd(o);
@@ -961,7 +985,7 @@ const main = async () => {
     const title = o.title || prompt.slice(0, 60);
     const attachments = await uploadImages(o.attach);
     const res = await rpc("orchestration.launchThread", { commandId: uuid(), ...(attachments.length ? { threadId: `thread:project:${p.id}:${uuid()}` } : {}), creationSource: "web", projectId: p.id, title, generateTitle: !o.title,
-      modelSelection: sel, runtimeMode: o.runtime || "full-access", interactionMode: o.mode === "plan" ? "plan" : "default", workspaceStrategy: workspaceOf(o),
+      modelSelection: sel, runtimeMode: o.runtime || "full-access", interactionMode: o.mode || "default", workspaceStrategy: workspaceOf(o),
       initialMessage: { messageId: uuid(), text: prompt, attachments } });
     try { addStarted(res.threadId); } catch (e) { console.log(`note: couldn't record the new thread for auto-resume (${e.message}); fix with: t3ctl record --started ${res.threadId}`); }
     console.log(`thread ${res.threadId}  project=${clean(p.title)}  model=${JSON.stringify(sel)}`); DELIVERED = `thread ${res.threadId} was started`;
@@ -1005,7 +1029,7 @@ const main = async () => {
     if (want && (t.activeRunId || threadWaitingBg(t))) throw new Error(`THREAD_RUNNING: "${clean(t.title)}" is still running. Stop it first (t3ctl stop --thread ${t.id}), then archive it.`);
     if (!!t.archivedAt === want) { console.log(`"${clean(t.title)}" is already ${want ? "archived" : "not archived"}`); return; }
     await dispatch(want ? "thread.archive" : "thread.unarchive", t.id); console.log(`${want ? "archived" : "unarchived"} "${clean(t.title)}"`); }
-  else if (cmd === "settle" || cmd === "unsettle") { const t = await findThreadToChange(o.thread); await dispatch(cmd === "settle" ? "thread.settle" : "thread.unsettle", t.id, cmd === "unsettle" ? { reason: "user" } : {}); const n = (await shell()).threads.find((x) => x.id === t.id); console.log(`${cmd}d "${clean(t.title)}"  settledAt=${n.settledAt}  settledOverride=${n.settledOverride}`); }
+  else if (cmd === "settle" || cmd === "unsettle") { const t = await findThreadToChange(o.thread); await dispatch(cmd === "settle" ? "thread.settle" : "thread.unsettle", t.id, cmd === "unsettle" ? { reason: "user" } : {}); const n = (await shell()).threads.find((x) => x.id === t.id) || {}; console.log(`${cmd}d "${clean(t.title)}"  settledAt=${n.settledAt || "-"}  settledOverride=${n.settledOverride || "-"}`); }
   else if (cmd === "rename") { const t = await findThreadToChange(o.thread); if (!o.title) throw new Error("--title required"); await dispatch("thread.metadata.update", t.id, { title: String(o.title) }); console.log(`renamed "${clean(t.title)}" -> "${clean(o.title)}"`); }
   else if (cmd === "interrupt") {
     const t = await findThreadToChange(o.thread);

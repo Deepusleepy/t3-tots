@@ -138,6 +138,9 @@ Scripts print these words. Relay them in plain words, not as errors. This is the
 | `NOT_PENDING`, `NOT_ANSWERABLE` | Question already closed, or its run ended (offer a follow-up instead) |
 | `WRITE_STATE: none`, `WRITE_STATE: unknown` | Last line of a failed write command. `none`: no change left for T3. `unknown`: one left and may have happened, so read the thread before doing anything again, and never repeat it another way while unsure |
 | `WRITE_STATE: sent` | Message delivered; only the wait ended. Never send it again |
+| `NOT_ANSWERED` | The request closed another way first, so the answer wasn't used. Look at the thread before anything else |
+| `ARCHIVE_UNREAD` | Archived threads couldn't be checked, so the name may fit more than one. Retry once, or pass the full id |
+| `TASK_FAILED` | The scheduled task didn't start. Relay T3's reason |
 | `NEEDS_USER_APPROVAL` | `t3ctl answer` won't accept that approval on its own. Nothing was sent. Show it to the user, and after their yes for that request rerun with `--request <id> --user-approved` |
 | `SENT_UNCONFIRMED` | Check pending requests and the thread. Do not repeat an answer or send the follow-up again. |
 | `REDIRECTED`, `REDIRECT_NOT_DELIVERED` | Approval declined; note it for the user's report. If follow-up failed, don't rerun `answer`; run the printed `t3ctl send ... --prompt-file` command |
