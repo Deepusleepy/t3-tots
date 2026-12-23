@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 42228,
-   "sha256": "d6689962282fe34162ed0b61831d8bdfdc75f8e1d31fc150b4d1291f3792e609",
+   "bytes": 43824,
+   "sha256": "78ab665c2310351c14a01772938451c4e7189553ffc237e5ca416463d816d028",
    "targets": [
     "macos",
     "linux",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 67706,
-   "sha256": "2f4734b87f802d59071f8c0089206277bcca4d37909654eb05489b3daed90081"
+   "sha256": "5aa0e16d29f4190ecddce48911a35a1c9af3e289103d210b79fd800f4930b5ef"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

@@ -361,6 +361,56 @@ class T3qTest(unittest.TestCase):
         self.assertRegex(out, r"ESTIMATES: 1\.0M tokens .* \$2\.50")
         self.assertIn("9 malformed usage record", out)
 
+    def write_usage_scan(self, base, changes=None):
+        with open(os.path.join(self.dir, "usage-model-rates.json"), "w", encoding="utf-8") as f:
+            json.dump({"document": {m: {"input_cost_per_token": cost, "output_cost_per_token": 0} for m, cost in (("cheap", 1e-6), ("dear", 10e-6))}}, f)
+        path = os.path.join(self.dir, "usage-scan-cache-v21.json")
+        with open(path, "w", encoding="utf-8") as f: json.dump(base, f)
+        if changes is not None:
+            with open(path + ".changes", "w", encoding="utf-8") as f: f.write(changes if isinstance(changes, str) else json.dumps(changes))
+
+    @staticmethod
+    def usage_file(key, millions, model=0):
+        return {"p": "codex", "r": [[int(NOW.timestamp() * 1000), model, 0, millions * 1_000_000, 0, 0, 0, 0, key, None, 0]], "t": []}
+
+    def test_usage_counts_recent_scans_t3_saved_beside_the_main_cache(self):
+        make_db(self.dir)
+        old, grown, new = self.usage_file("a", 1), self.usage_file("b", 5), self.usage_file("c", 2, model=1)
+        self.write_usage_scan({"baseId": "one", "models": ["cheap"], "files": {"a": old, "b": self.usage_file("b", 1)}},
+                              {"baseId": "one", "models": ["cheap", "dear"], "files": {"b": grown, "c": new}})
+        out = run(self.dir, "usage")
+        self.assertRegex(out, r"ESTIMATES: 8\.0M tokens .* \$26\.00")
+        self.assertRegex(out, r"dear: 2\.0M tok \S+ \$20\.00")
+
+    def test_usage_reads_each_saved_file_with_its_own_model_list(self):
+        make_db(self.dir)
+        self.write_usage_scan({"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}},
+                              {"baseId": "one", "models": ["dear"], "files": {"b": self.usage_file("b", 1)}})
+        out = run(self.dir, "usage")
+        self.assertRegex(out, r"cheap: 1\.0M tok \S+ \$1\.00"); self.assertRegex(out, r"dear: 1\.0M tok \S+ \$10\.00")
+
+    def test_usage_drops_files_the_saved_order_leaves_out(self):
+        make_db(self.dir)
+        self.write_usage_scan({"baseId": "one", "models": ["cheap"], "files": {n: self.usage_file(n, 1) for n in "abc"}},
+                              {"baseId": "one", "models": ["cheap"], "files": {"d": self.usage_file("d", 4)}, "order": [[0, 1], [2, 2]]})
+        self.assertRegex(run(self.dir, "usage"), r"ESTIMATES: 6\.0M tokens")
+
+    def test_usage_ignores_changes_saved_for_an_older_cache(self):
+        make_db(self.dir)
+        self.write_usage_scan({"baseId": "two", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}},
+                              {"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 9)}})
+        self.assertRegex(run(self.dir, "usage"), r"ESTIMATES: 1\.0M tokens")
+
+    def test_usage_says_when_recent_scans_cannot_be_read(self):
+        make_db(self.dir)
+        base = {"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}}
+        for changes in ('{"baseId":', '[]', '{"baseId":"one","files":null}', {"baseId": "one", "models": [], "files": {}, "order": [[0, 99]]}):
+            with self.subTest(changes=changes):
+                self.write_usage_scan(base, changes)
+                out, code = run(self.dir, "usage", rc=True)
+                self.assertEqual(code, 0, out)
+                self.assertRegex(out, r"ESTIMATES: 1\.0M tokens"); self.assertIn("recent usage may be missing", out)
+
     def test_usage_negative_model_index_does_not_bill_last_model(self):
         make_db(self.dir)
         rates = {"expensive": {"input_cost_per_token": 10e-6, "output_cost_per_token": 0}}

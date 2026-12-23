@@ -524,6 +524,32 @@ def speed_rates(entry, speed):
     if speed == 2: return token_rates(entry, "_ultrafast", std) or std
     return std
 
+def read_usage_scan(path):
+    try:
+        with open(path, encoding="utf-8") as f: scan = json.load(f)
+    except (OSError, ValueError): return None
+    ok = isinstance(scan, dict) and isinstance(scan.get("files"), dict) and isinstance(scan.get("models", []), list)
+    return scan if ok else None
+
+def in_saved_order(names, ranges):
+    if ranges is None: return names
+    try: spans = [(start, count) for start, count in ranges]
+    except (TypeError, ValueError): return None
+    if any(type(n) is not int for span in spans for n in span) or any(a < 0 or n <= 0 or a + n > len(names) for a, n in spans): return None
+    return [name for a, n in spans for name in names[a:a + n]]
+
+def merged_usage_files(base, changes_path):
+    """[(file, model names)], with T3's newer scans laid over the main cache, and whether those could be read."""
+    models = lambda scan: [m if isinstance(m, str) else str(i) for i, m in enumerate(scan.get("models", []))]
+    base_models = models(base); files = {name: (f, base_models) for name, f in base["files"].items()}
+    if base.get("baseId") is None or not os.path.exists(changes_path): return list(files.values()), True
+    changes = read_usage_scan(changes_path)
+    if changes is None: return list(files.values()), False
+    if changes.get("baseId") != base["baseId"]: return list(files.values()), True
+    changed_models = models(changes); files.update((name, (f, changed_models)) for name, f in changes["files"].items())
+    names = in_saved_order(list(files), changes.get("order"))
+    return [files[name] for name in (files if names is None else names)], names is not None
+
 def usage():
     import glob, collections, math
     DAYS = env_int("T3_DAYS", 7)
@@ -533,18 +559,18 @@ def usage():
     caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=_cache_ver)  # v5 > v4 > unversioned
     if not caches: print("NO_USAGE_CACHE in", tilde(D), "- open T3's Usage view once so it builds the cache."); sys.exit(0)
     src = caches[-1]
-    try:
-        with open(src, encoding="utf-8") as f: u = json.load(f)
-    except (OSError, ValueError):
-        u = None
-    if not isinstance(u, dict) or not isinstance(u.get("files"), dict) or not isinstance(u.get("models", []), list):
+    u = read_usage_scan(src)
+    if u is None:
         print("NO_USAGE_CACHE: unreadable cache. Open T3's Usage view to refresh it.")
         sys.exit(1)
     try:
         with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
-    print("cache updated", loc(dt.datetime.fromtimestamp(os.path.getmtime(src), dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
-    models = [m if isinstance(m, str) else str(i) for i, m in enumerate(u.get("models", []))]
+    changes_path = src + ".changes"
+    files, complete = merged_usage_files(u, changes_path)
+    updated = max(os.path.getmtime(p) for p in (src, changes_path) if os.path.exists(p))
+    print("cache updated", loc(dt.datetime.fromtimestamp(updated, dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
+    if not complete: print("note: T3's newest scans couldn't be read, so recent usage may be missing. Open T3's Usage view to refresh it.")
     cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"
@@ -552,15 +578,14 @@ def usage():
         for k in (m, f"{prov}/{m}", m.split("@")[0], "-".join(m.split("-")[:-1])):
             if k in rates and token_rates(rates[k]): return rates[k]
     seen = set(); seen_add = seen.add
-    buckets = {}  # (prov, mi, pmi, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses pmi=-2, spd=-2
-    models_len = len(models)
+    buckets = {}  # (prov, model, priced as, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses spd=-2
     malformed = 0
     day_cache = {}
-    for f in u["files"].values():
+    for f, models in files:
         if not isinstance(f, dict) or not isinstance(f.get("p", "?"), str):
             malformed += 1
             continue
-        prov = f.get("p", "?")
+        prov = f.get("p", "?"); models_len = len(models)
         for group in (f.get("r"), f.get("t")):
             if group is None: continue
             if not isinstance(group, list):
@@ -597,10 +622,11 @@ def usage():
                     if key in seen: continue
                     seen_add(key)
                 if type(rep) in (int, float):
-                    pmi = spd = -2
+                    spd = -2
                 else:
                     rep = 0.0
-                bk = (prov, mi, pmi, spd, hk)
+                m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
+                bk = (prov, m, models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m, spd, hk)
                 b = buckets.get(bk)
                 if b is None: buckets[bk] = [inp, cr, cw, out, rep]
                 else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
@@ -608,13 +634,11 @@ def usage():
     agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}
     agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
     unpriced = collections.Counter(); rate_cache = {}
-    for (prov, mi, pmi, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
-        m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
+    for (prov, m, priced_as, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
         if m == "<synthetic>": continue
-        if pmi == -2 and spd == -2:
+        if spd == -2:
             cost = rep_cost
         else:
-            priced_as = models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m
             rk = (priced_as, m, prov, spd)
             rt = rate_cache.get(rk)
             if rt is None and rk not in rate_cache:
