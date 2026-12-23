@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 138341,
-   "sha256": "e609724bc2c3ae48fafbeb7dc0ff4e9a98d04fb6288bed1e9e0dc20a49c2c3de",
+   "bytes": 146699,
+   "sha256": "ca4f085f001a5d44b6ca325606bec6c288bf487a788a71398aae52e70184986e",
    "targets": [
     "macos",
     "linux",
@@ -284,7 +284,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 67706,
-   "sha256": "46e5d6a08630d56b600af7b904d2f43231bdfef32450ab2da8c78f3d2642d1e7"
+   "sha256": "91ce1ac942ec7f53fe23cefd776280666ad47adf7f65522e4c03c5b21dd0b933"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -297,8 +297,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 12719,
-   "sha256": "318d999a68d8cac5244a3ef5f38ae5ace478b6ab09f4ad5b210e2c3da58768de"
+   "bytes": 13022,
+   "sha256": "3d7146c53e363922879bbb6c910db3856530167372a6a7aa5e2c9b55ea7306cb"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",
