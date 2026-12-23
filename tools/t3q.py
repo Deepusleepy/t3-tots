@@ -529,7 +529,7 @@ def in_saved_order(names, ranges):
     return ordered if len(set(ordered)) == len(ordered) else None
 
 def merged_usage_files(base, changes_path):
-    """[(file, model names)], with T3's newer scans laid over the main cache, and what became of those: "none", "merged" or "unreadable"."""
+    """[(file, model names)], with T3's newer scans laid over the main cache, and what became of those: "none", "merged", "unordered" or "unreadable"."""
     models = lambda scan: [m if isinstance(m, str) else str(i) for i, m in enumerate(scan.get("models", []))]
     base_models = models(base); files = {name: (f, base_models) for name, f in base["files"].items()}
     if base.get("baseId") is None or not os.path.exists(changes_path): return list(files.values()), "none"
@@ -538,7 +538,7 @@ def merged_usage_files(base, changes_path):
     if changes.get("baseId") != base["baseId"]: return list(files.values()), "none"
     changed_models = models(changes); files.update((name, (f, changed_models)) for name, f in changes["files"].items())
     names = in_saved_order(list(files), changes.get("order"))
-    return [files[name] for name in (files if names is None else names)], "unreadable" if names is None else "merged"
+    return [files[name] for name in (files if names is None else names)], "unordered" if names is None else "merged"
 
 def usage():
     import glob, collections, math
@@ -558,9 +558,10 @@ def usage():
     except Exception: rates = {}
     changes_path = src + ".changes"
     files, newer = merged_usage_files(u, changes_path)
-    updated = max(os.path.getmtime(p) for p in ((src, changes_path) if newer == "merged" else (src,)))
+    updated = max(os.path.getmtime(p) for p in ((src, changes_path) if newer in ("merged", "unordered") else (src,)))
     print("cache updated", loc(dt.datetime.fromtimestamp(updated, dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
     if newer == "unreadable": print("note: T3's newest scans couldn't be read, so recent usage may be missing. Open T3's Usage view to refresh it.")
+    if newer == "unordered": print("note: T3's list of which scans still count couldn't be read, so totals may include old usage. Open T3's Usage view to refresh it.")
     cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"

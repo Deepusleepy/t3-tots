@@ -391,13 +391,25 @@ class T3qTest(unittest.TestCase):
     def test_usage_says_when_recent_scans_cannot_be_read(self):
         make_db(self.dir)
         base = {"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}}
-        for changes in ('{"baseId":', '[]', '{"baseId":"one","files":null}', {"baseId": "one", "models": [], "files": {}, "order": [[0, 99]]},
-                        {"baseId": "one", "models": [], "files": {}, "order": {}}, {"baseId": "one", "models": [], "files": {}, "order": [[0, 1], [0, 1]]}):
+        for changes in ('{"baseId":', '[]', '{"baseId":"one","files":null}'):
             with self.subTest(changes=changes):
                 self.write_usage_scan(base, changes)
                 out, code = run(self.dir, "usage", rc=True)
                 self.assertEqual(code, 0, out)
                 self.assertRegex(out, r"ESTIMATES: 1\.0M tokens"); self.assertIn("recent usage may be missing", out)
+
+    def test_usage_counts_recent_scans_whose_order_cannot_be_read_and_says_so(self):
+        make_db(self.dir)
+        base = {"baseId": "one", "models": ["cheap"], "files": {"a": self.usage_file("a", 1)}}
+        cache = os.path.join(self.dir, "usage-scan-cache-v21.json")
+        for order in ([[0, 99]], {}, [[0, 1], [0, 1]]):
+            with self.subTest(order=order):
+                self.write_usage_scan(base, {"baseId": "one", "models": ["cheap"], "files": {"b": self.usage_file("b", 2)}, "order": order})
+                os.utime(cache, (NOW.timestamp() - 3 * 86400,) * 2); os.utime(cache + ".changes", (NOW.timestamp(),) * 2)
+                with_order = run(self.dir, "usage")
+                self.assertRegex(with_order, r"ESTIMATES: 3\.0M tokens"); self.assertIn("may include old usage", with_order)
+                os.utime(cache, (NOW.timestamp(),) * 2)
+                self.assertEqual(with_order.splitlines()[0], run(self.dir, "usage").splitlines()[0])
 
     def test_usage_by_day_keeps_the_newest_days(self):
         make_db(self.dir)

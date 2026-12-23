@@ -64,7 +64,7 @@ def _sensitive_part(part):
 
 class Scanner:
     def __init__(s, a, root=""):
-        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.cloud_only=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
+        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.cloud_only=0; s.went_online=set(); s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
         s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()
         s.min_expand=min(a.min_gb*1e9, 0.2e9)
         try: rst=os.stat(root) if root else os.stat(".")
@@ -167,10 +167,12 @@ def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
             node["children"].append({"path":k,"gb":round(kt/1e9,2),"category":category(k),"leaf":True})
     return node
 
+ONLINE_ONLY = object()
+
 def hash_file(p, n=None):
     h=hashlib.blake2b(digest_size=16)
     try:
-        if cloud_only(os.stat(p,follow_symlinks=False)): return None
+        if cloud_only(os.stat(p,follow_symlinks=False)): return ONLINE_ONLY
         with open(p,"rb") as f:
             if n: h.update(f.read(n))
             else:
@@ -183,9 +185,14 @@ def one_path_per_file(sc, paths):
     for p in sorted(paths):
         try: st=os.stat(p,follow_symlinks=False)
         except OSError: continue
-        if cloud_only(st): sc.cloud_only+=1; continue
+        if cloud_only(st): sc.went_online.add(p); continue
         by_file.setdefault((st.st_dev,st.st_ino) if st.st_ino else p,p)
     return list(by_file.values())
+
+def withdraw_online_only(sc):
+    sc.cloud_only+=len(sc.went_online)
+    for p in sc.went_online: sc.big.pop(p,None)
+    sc.stale=[x for x in sc.stale if not any(p.startswith(x["path"]+os.sep) for p in sc.went_online)]
 
 def dupes(sc, jobs=4):
     groups=[]
@@ -196,8 +203,10 @@ def dupes(sc, jobs=4):
     try:
         def hash_many(paths, n=None):
             if ex is not None and len(paths)>=2:
-                return list(ex.map(lambda p: hash_file(p,n), paths))
-            return [hash_file(p,n) for p in paths]
+                hashes=list(ex.map(lambda p: hash_file(p,n), paths))
+            else: hashes=[hash_file(p,n) for p in paths]
+            sc.went_online.update(p for p,h in zip(paths,hashes) if h is ONLINE_ONLY)
+            return [None if h is ONLINE_ONLY else h for h in hashes]
         partial_items=[(size,p) for size,ps in candidates for p in ps]
         partial_hashes=hash_many([p for _,p in partial_items], 1<<16)
         by_partial={}
@@ -224,16 +233,19 @@ def scan_one(root,a):
     t0=time.time()
     total,app,nw,kids,_,_,_=sc.walk(root,dev)
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
+    seconds=round(time.time()-t0,1)
+    duplicates=dupes(sc, a.jobs)[:100] if a.dupes else None
+    withdraw_online_only(sc)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),
          "unaccounted_gb":round((du.used-total)/1e9,1),
          "note":"unaccounted = other dirs on same volume, permission-denied, snapshots, system-managed (pagefile/hiberfil/APFS/VM), other mounts",
-         "seconds":round(time.time()-t0,1),"errors":sc.errors,"symlinks_skipped":sc.symlinks,"other_users_skipped":len(sc.other_users),
+         "seconds":seconds,"errors":sc.errors,"symlinks_skipped":sc.symlinks,"other_users_skipped":len(sc.other_users),
          "hardlinks_counted_once":sc.hardlink_dupes,"cloud_only_skipped":sc.cloud_only,
          "sparse_files":[{"path":p,"apparent_gb":round(x/1e9,2),"alloc_gb":round(y/1e9,2)} for p,(x,y) in list(sc.sparse.items())[:20]],
          "tree":tree,"stale_artifacts":sorted(sc.stale,key=lambda x:-x["gb"])[:200],
          "big_old_files":sorted(sc.big.values(),key=lambda x:-x["gb"])[:100]}
-    if a.dupes: res["duplicates"]=dupes(sc, a.jobs)[:100]; res["cloud_only_skipped"]=sc.cloud_only
+    if a.dupes: res["duplicates"]=duplicates
     return res
 
 def main():

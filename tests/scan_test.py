@@ -94,6 +94,24 @@ class CleanupSuggestions(unittest.TestCase):
         self.assertEqual([p for p in opened if pathlib.Path(p).parent.name == "cloud"], [])
         self.assertEqual((r["duplicates"], r["cloud_only_skipped"]), ([], 1))
 
+    def test_a_file_found_in_the_cloud_while_comparing_is_no_longer_offered(self):
+        self.add("app/package.json", size=10); self.add("app/build/remote/a.bin"); self.add("app/build/b.bin"); self.add("copy/c.bin")
+        for name, moves_at in (("the first check", 1), ("the partial read", 2), ("the full read", 3)):
+            with self.subTest(moved_before=name):
+                class MovedLater(CloudFolder):
+                    checks = 0
+                    def scandir(self, path): return CloudFolder(self.real, None, {}).scandir(path)
+                    def stat(self, path, **k):
+                        if pathlib.Path(path).name == "a.bin": self.checks += 1
+                        return super().stat(path, **k) if self.checks >= moves_at else self.real.stat(path, **k)
+                self.scan.os = MovedLater(os, "remote", {"st_file_attributes": 0x401420})
+                try: r = self.results(dupes=True)
+                finally: self.scan.os = os
+                self.assertEqual(r["stale_artifacts"], [])
+                self.assertEqual(sorted(pathlib.Path(x["path"]).name for x in r["big_old_files"]), ["b.bin", "c.bin"])
+                self.assertEqual([sorted(pathlib.Path(p).name for p in g["paths"]) for g in r["duplicates"]], [["b.bin", "c.bin"]])
+                self.assertEqual(r["cloud_only_skipped"], 1)
+
     def test_files_that_are_only_in_the_cloud_are_never_opened_or_offered(self):
         for flags in ({"st_file_attributes": 0x401020}, {"st_file_attributes": 0x401420}, {"st_file_attributes": 0x1020}, {"st_flags": 0x40000000}):
             with self.subTest(flags=flags):
