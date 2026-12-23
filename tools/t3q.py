@@ -57,8 +57,12 @@ def clean_line(s):
     hre = globals().get("_HOME_RE")
     t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
     return " ".join(t.split())
+def up_to_a_space(s, n):
+    space = re.compile(r"\s").search(s, n)
+    return s[:space.start()] if space else s
 def flat(s, n):
-    s = clean_line(s)
+    s = s or ""; head = clean_line(up_to_a_space(s, 2048)) if len(s) > 2048 else ""
+    s = head if len(head) > n + 512 else clean_line(s)
     return s if len(s) <= n else s[:n] + "…"
 def message_preview(msg):
     text = clean_line(msg)
@@ -102,14 +106,8 @@ if CMD != "usage":
     if not os.path.exists(P): print("NO_T3_DATA at", tilde(D), "- T3 Code has not run on this computer yet (or T3CODE_HOME points elsewhere)."); sys.exit(0)
     db = sqlite3.connect(pathlib.Path(P).resolve().as_uri() + "?mode=ro", uri=True)
 q = lambda s, a=(): db.execute(s, a).fetchall()
-# Older T3 builds kept approvals in their own table; newer ones keep them in runtime_requests (already counted)
-APPROVALS = "0"
 ASKS_USER = "x.status='pending' and x.kind not in ('dynamic_tool_call','auth_refresh')"
 ANSWERABLE = ASKS_USER + " and coalesce(json_extract(x.payload_json,'$.responseCapability.type'),'')<>'not_resumable'"
-def legacy_approvals():
-    global APPROVALS
-    if CMD != "usage" and q("select 1 from sqlite_master where type='table' and name='projection_pending_approvals'"):
-        APPROVALS = "(select count(*) from projection_pending_approvals a where a.thread_id=t.thread_id and a.status='pending')"
 
 def _chunks(seq, n=400):
     for i in range(0, len(seq), n):
@@ -134,10 +132,9 @@ def _thread_details_grouped(tids, with_pend_list=False):
         else:
             pend = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
         ans = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ANSWERABLE} group by thread_id", part))
-        appr = {} if APPROVALS == "0" else dict(q(f"select thread_id, count(*) from projection_pending_approvals a where a.thread_id in ({ph}) and a.status='pending' group by thread_id", part))
         last = dict(q(f"select thread_id, role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from (select thread_id, role, payload_json, row_number() over (partition by thread_id order by created_at desc) rn from {MS} where thread_id in ({ph})) where rn=1", part))
         for tid in part:
-            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), appr.get(tid, 0), last.get(tid), settled[tid])
+            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), last.get(tid), settled[tid])
     return out
 
 def _thread_details(tids, indexed, with_pend_list=False):
@@ -151,7 +148,6 @@ def _thread_details(tids, indexed, with_pend_list=False):
          (select {RUNST} from {RU} r where r.thread_id=t.thread_id order by ordinal desc limit 1),
          {pend_expr},
          (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ANSWERABLE}),
-         {APPROVALS},
          (select role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from {MS} m where m.thread_id=t.thread_id order by created_at desc limit 1),
          {SETTLED}
          from {TH} t where t.thread_id in ({ph})""", part):
@@ -179,7 +175,7 @@ def overview():
     for tid, proj, title, upd, src in mine:
         det = details.get(tid)
         if det is None: continue
-        run, pend, blocks, _, last, settled = det
+        run, pend, blocks, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         st = "needs you" if blocks else "running" if run in LIVE else "needs you" if pend or run in ("waiting", "queue held") else "settled" if settled \
             else "needs you" if role == "assistant" and asks_you(text) else (run or "idle")
@@ -195,27 +191,25 @@ def waiting():
      from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
-     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
-     {APPROVALS}
+     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1)
     from active t left join projection_projects p on p.project_id=t.project_id
     where t.act >= ? order by t.act desc""", (since(DAYS),))
-    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5] or r[6]]
+    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5]]
     details = _thread_details([r[0] for r in keep], indexed, with_pend_list=True)
     n = 0
-    for tid, proj, title, upd, src, _, _ in keep:
+    for tid, proj, title, upd, src, _ in keep:
         det = details.get(tid)
         if det is None: continue
-        run, pend, blocks, appr, last, settled = det
+        run, pend, blocks, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         asks = role == "assistant" and asks_you(text) and not settled
-        if run in LIVE and not (blocks or appr): continue
-        if run not in LIVE and not (pend or appr or run in ("waiting", "queue held") or asks): continue
+        if run in LIVE and not blocks: continue
+        if run not in LIVE and not (pend or run in ("waiting", "queue held") or asks): continue
         n += 1
         why = []
         if pend:
             for k in pend.split(","):
                 kind, _, at = k.partition("@"); why.append(f"pending {kind} since {loc(at)}" + (" (stale >24h)" if ago_h(at) > 24 else ""))
-        if appr: why.append(f"{appr} pending approval(s)")
         if run == "queue held": why.append(f"queue held: a message waits to start (resume: t3ctl queue --thread '{tid}' --resume, or cancel it)")
         if asks and not why: why.append("last reply asks you a question or hands a decision back")
         print(f"\n## [{proj}] {title}\nid {tid} | last activity {loc(upd)}{' | settled' if settled else ''} | " + "; ".join(why))
@@ -372,12 +366,6 @@ def _dir_size(root, workers=4):
         local, more = scan_dir(subdirs[0])
         tot += local; subdirs = more
     if not subdirs: return tot
-    if workers <= 1:
-        stack = subdirs
-        while stack:
-            local, more = scan_dir(stack.pop())
-            tot += local; stack.extend(more)
-        return tot
     q_dirs = queue.SimpleQueue()
     for d in subdirs: q_dirs.put(d)
     lock = threading.Lock(); in_flight = [len(subdirs)]; totals = [tot]
@@ -524,6 +512,34 @@ def speed_rates(entry, speed):
     if speed == 2: return token_rates(entry, "_ultrafast", std) or std
     return std
 
+def read_usage_scan(path):
+    try:
+        with open(path, encoding="utf-8") as f: scan = json.load(f)
+    except (OSError, ValueError): return None
+    ok = isinstance(scan, dict) and isinstance(scan.get("files"), dict) and isinstance(scan.get("models", []), list)
+    return scan if ok else None
+
+def in_saved_order(names, ranges):
+    if ranges is None: return names
+    if not isinstance(ranges, list): return None
+    try: spans = [(start, count) for start, count in ranges]
+    except (TypeError, ValueError): return None
+    if any(type(n) is not int for span in spans for n in span) or any(a < 0 or n <= 0 or a + n > len(names) for a, n in spans): return None
+    ordered = [name for a, n in spans for name in names[a:a + n]]
+    return ordered if len(set(ordered)) == len(ordered) else None
+
+def merged_usage_files(base, changes_path):
+    """[(file, model names)], with T3's newer scans laid over the main cache, and what became of those: "none", "merged", "unordered" or "unreadable"."""
+    models = lambda scan: [m if isinstance(m, str) else str(i) for i, m in enumerate(scan.get("models", []))]
+    base_models = models(base); files = {name: (f, base_models) for name, f in base["files"].items()}
+    if base.get("baseId") is None or not os.path.exists(changes_path): return list(files.values()), "none"
+    changes = read_usage_scan(changes_path)
+    if changes is None: return list(files.values()), "unreadable"
+    if changes.get("baseId") != base["baseId"]: return list(files.values()), "none"
+    changed_models = models(changes); files.update((name, (f, changed_models)) for name, f in changes["files"].items())
+    names = in_saved_order(list(files), changes.get("order"))
+    return [files[name] for name in (files if names is None else names)], "unordered" if names is None else "merged"
+
 def usage():
     import glob, collections, math
     DAYS = env_int("T3_DAYS", 7)
@@ -533,18 +549,19 @@ def usage():
     caches = sorted(glob.glob(os.path.join(D, "usage-scan-cache*.json")), key=_cache_ver)  # v5 > v4 > unversioned
     if not caches: print("NO_USAGE_CACHE in", tilde(D), "- open T3's Usage view once so it builds the cache."); sys.exit(0)
     src = caches[-1]
-    try:
-        with open(src, encoding="utf-8") as f: u = json.load(f)
-    except (OSError, ValueError):
-        u = None
-    if not isinstance(u, dict) or not isinstance(u.get("files"), dict) or not isinstance(u.get("models", []), list):
+    u = read_usage_scan(src)
+    if u is None:
         print("NO_USAGE_CACHE: unreadable cache. Open T3's Usage view to refresh it.")
         sys.exit(1)
     try:
         with open(os.path.join(D, "usage-model-rates.json"), encoding="utf-8") as f: rates = json.load(f).get("document", {})
     except Exception: rates = {}
-    print("cache updated", loc(dt.datetime.fromtimestamp(os.path.getmtime(src), dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
-    models = [m if isinstance(m, str) else str(i) for i, m in enumerate(u.get("models", []))]
+    changes_path = src + ".changes"
+    files, newer = merged_usage_files(u, changes_path)
+    updated = max(os.path.getmtime(p) for p in ((src, changes_path) if newer in ("merged", "unordered") else (src,)))
+    print("cache updated", loc(dt.datetime.fromtimestamp(updated, dt.timezone.utc).isoformat()), "| files:", os.path.basename(src), "+", "usage-model-rates.json" if rates else "(no rates file - costs unavailable)")
+    if newer == "unreadable": print("note: T3's newest scans couldn't be read, so recent usage may be missing. Open T3's Usage view to refresh it.")
+    if newer == "unordered": print("note: T3's list of which scans still count couldn't be read, so totals may include old usage. Open T3's Usage view to refresh it.")
     cut = (dt.datetime.now() - dt.timedelta(days=DAYS)).timestamp() * 1000
     if os.environ.get("T3_WEEK") == "1":  # calendar week, Monday 00:00 local
         n = dt.datetime.now(); cut = (n - dt.timedelta(days=n.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000; DAYS = "this week,"
@@ -552,15 +569,14 @@ def usage():
         for k in (m, f"{prov}/{m}", m.split("@")[0], "-".join(m.split("-")[:-1])):
             if k in rates and token_rates(rates[k]): return rates[k]
     seen = set(); seen_add = seen.add
-    buckets = {}  # (prov, mi, pmi, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses pmi=-2, spd=-2
-    models_len = len(models)
+    buckets = {}  # (prov, model, priced as, spd, hk) -> [inp, cr, cw, out, rep_cost]; rep_cost uses spd=-2
     malformed = 0
     day_cache = {}
-    for f in u["files"].values():
+    for f, models in files:
         if not isinstance(f, dict) or not isinstance(f.get("p", "?"), str):
             malformed += 1
             continue
-        prov = f.get("p", "?")
+        prov = f.get("p", "?"); models_len = len(models)
         for group in (f.get("r"), f.get("t")):
             if group is None: continue
             if not isinstance(group, list):
@@ -597,10 +613,11 @@ def usage():
                     if key in seen: continue
                     seen_add(key)
                 if type(rep) in (int, float):
-                    pmi = spd = -2
+                    spd = -2
                 else:
                     rep = 0.0
-                bk = (prov, mi, pmi, spd, hk)
+                m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
+                bk = (prov, m, models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m, spd, hk)
                 b = buckets.get(bk)
                 if b is None: buckets[bk] = [inp, cr, cw, out, rep]
                 else: b[0] += inp; b[1] += cr; b[2] += cw; b[3] += out; b[4] += rep
@@ -608,13 +625,11 @@ def usage():
     agg = {k: collections.defaultdict(lambda: [0, 0, 0, 0, 0.0]) for k in ("model", "provider", "day")}
     agg_m, agg_p, agg_d = agg["model"], agg["provider"], agg["day"]
     unpriced = collections.Counter(); rate_cache = {}
-    for (prov, mi, pmi, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
-        m = models[mi] if type(mi) is int and 0 <= mi < models_len else str(mi)
+    for (prov, m, priced_as, spd, hk), (inp, cr, cw, out, rep_cost) in buckets.items():
         if m == "<synthetic>": continue
-        if pmi == -2 and spd == -2:
+        if spd == -2:
             cost = rep_cost
         else:
-            priced_as = models[pmi] if type(pmi) is int and 0 <= pmi < models_len else m
             rk = (priced_as, m, prov, spd)
             rt = rate_cache.get(rk)
             if rt is None and rk not in rate_cache:
@@ -632,15 +647,16 @@ def usage():
     print(f"{DAYS if isinstance(DAYS, str) else f'last {DAYS} days,'} all figures ESTIMATES: {T(sum(tot[:4]))} tokens (input {T(tot[0])}, cache read {T(tot[1])}, cache write {T(tot[2])}, output {T(tot[3])}) ≈ ${tot[4]:,.2f}")
     for k in ("provider", "model", "day"):
         items = sorted(agg[k].items(), key=(lambda x: x[0]) if k == "day" else (lambda x: -x[1][4]))
-        print(f"\nby {k}:"); [print(f"  {n}: {T(sum(a[:4]))} tok ≈ ${a[4]:,.2f}") for n, a in items[:15]]
+        print(f"\nby {k}:"); [print(f"  {n}: {T(sum(a[:4]))} tok ≈ ${a[4]:,.2f}") for n, a in (items[-15:] if k == "day" else items[:15])]
     if unpriced: print("\nunpriced models (tokens, no rate found):", ", ".join(f"{m} {T(n)}" for m, n in unpriced.most_common(8)))
     print("\nnote: API-list-price estimate; subscriptions (Max/Pro/Plus) do not bill per token. T3's Usage view has the exact figures, including custom prices.")
 
 CMDS = {"overview": overview, "waiting": waiting, "thread": thread, "projects": projects, "health": health, "usage": usage}
-try: legacy_approvals(); CMDS[CMD]()
+try: CMDS[CMD]()
 except sqlite3.OperationalError as e:
     msg = str(e)
     if "locked" in msg or "busy" in msg: print("T3_DB_BUSY: T3's database is busy; try again in a few seconds.")
     else: print("T3_SCHEMA_CHANGED:", msg, "- this T3 Code version stores data differently; update the T3 Tots tools or report it.")
     sys.exit(1)
+except sqlite3.DatabaseError as e: print("T3_DB_UNREADABLE:", str(e), "- T3's database file is damaged or isn't a database."); sys.exit(1)
 except KeyboardInterrupt: pass

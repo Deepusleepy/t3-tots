@@ -58,6 +58,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | Word | Meaning and next step |
 |---|---|
 | `NODE_TOO_OLD`, `PYTHON_TOO_OLD` | Upgrade Node/Python (t3-getting-started lists per-OS commands) |
+| `T3_DB_UNREADABLE` | T3's database file is damaged; tell the user and don't touch the file. `t3ctl` may still answer |
 | `T3_SCHEMA_CHANGED` | T3 Code changed its database; update T3 Tots tools (t3-install-tools) and use `t3ctl` meanwhile |
 | `T3_DB_BUSY`, `NO_USAGE_CACHE` | Retry in a few seconds, or ask the user to open T3's Usage view once |
 | `BAD_SETTING`, `USAGE` | Invalid number setting or missing flag value (`--key=value` if starting with `--`). Nothing ran |
