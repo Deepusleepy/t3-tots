@@ -207,7 +207,7 @@ async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}), onRe
   fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
   const run = (...a) => new Promise((r) => cp.execFile(process.execPath, [path.join(tmp, "t3ctl"), ...a], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
     (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
-  return { tmp, run, close: () => srv.close() };
+  return { tmp, run, close: () => { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); } };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 module.exports = { startFake, fakeT3, copyTools, sleep };
