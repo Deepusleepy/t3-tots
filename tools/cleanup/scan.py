@@ -11,7 +11,7 @@ ARTIFACTS = {"node_modules","target",".venv","venv","__pycache__",".next",".nuxt
              ".gradle",".dart_tool","Pods","DerivedData",".turbo",".parcel-cache",".pytest_cache",
              ".mypy_cache",".tox","cmake-build-debug","Library"}  # Library only counts under Unity proj
 MARKERS = {"node_modules":"package.json","target":("Cargo.toml","pom.xml"),".venv":None,"venv":None,
-           ".next":"package.json",".nuxt":"package.json","dist":"package.json","build":None,
+           ".next":"package.json",".nuxt":"package.json","dist":"package.json","build":("package.json","build.gradle","build.gradle.kts","CMakeLists.txt","pyproject.toml","setup.py","pubspec.yaml","meson.build","Makefile"),
            ".gradle":None,"Pods":"Podfile","Library":"ProjectSettings"}
 CATEGORIES = [  # substring (lowercased, '/'-normalized) -> category
  ("docker","Docker/containers"),("containerd","Docker/containers"),("ext4.vhdx","WSL disk"),
@@ -34,6 +34,9 @@ SYSTEM_SKIP = {"/proc","/sys","/dev","/run","/System/Volumes/VM"}
 ACCOUNT_PARENTS = {"users","home"}
 SHARED_ACCOUNT_DIRS = {"shared","public"}
 STALE_MIN_BYTES = 0.1e9
+WINDOWS_OPENING_DOWNLOADS = 0x1000|0x40000|0x400000  # FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+MACOS_DATALESS = 0x40000000
+def cloud_only(st): return bool(getattr(st,"st_file_attributes",0)&WINDOWS_OPENING_DOWNLOADS or getattr(st,"st_flags",0)&MACOS_DATALESS)
 def other_user_home(path, home, osp=os.path):
     """True for another account's home: a folder directly under a users folder that is not ours and does not hold ours."""
     fold=lambda p: osp.normpath(p).lower() if osp.sep=="\\" else osp.normpath(p)
@@ -58,12 +61,10 @@ def _sensitive_part(part):
     if not part.islower():
         part = _CAMEL_2.sub(r"\1_\2", _CAMEL_1.sub(r"\1_\2", part))
     return bool(_SENSITIVE.search(part))
-def sensitive_path(rel):  # --dupes never opens or hashes a file whose path (below the scan root) has a sensitive part
-    return any(_sensitive_part(part) for part in re.split(r"[\\/]+", rel) if part)
 
 class Scanner:
     def __init__(s, a, root=""):
-        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
+        s.a=a; s.root=root; s.errors=0; s.symlinks=0; s.hardlink_dupes=0; s.cloud_only=0; s.went_online=set(); s.sparse={}; s.other_users=set(); s.home=os.path.realpath(os.path.expanduser("~"))
         s.big={}; s.stale=[]; s.files_for_dupes={}; s.now=time.time()
         s.min_expand=min(a.min_gb*1e9, 0.2e9)
         try: rst=os.stat(root) if root else os.stat(".")
@@ -86,11 +87,11 @@ class Scanner:
         return result
 
     def _walk_dir(s, path, dev, d, in_sensitive):
-        subdirs = []
+        subdirs = []; idle = []
         reg_tot=reg_app=htot=happ=0; newest=0; keep_kids=d<=s.a.max_depth; kids={} if keep_kids else None; hlinks={}
         try: it=os.scandir(path)
         except OSError: s.errors+=1; return 0,0,0,kids,hlinks,0,0
-        dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; now=s.now; min_exp=s.min_expand
+        dupes_on=s.a.dupes; dupe_min=s.a.dupe_min_mb*1e6; big_min=s.a.big_mb*1e6; old_sec=s.a.old_days*86400; stale_sec=s.a.stale_days*86400; now=s.now; min_exp=s.min_expand
         has_blocks=s.has_blocks; has_win_attrs=s.has_win_attrs
         check_accounts=os.path.basename(os.path.normpath(path)).lower() in ACCOUNT_PARENTS
         with it:
@@ -99,7 +100,10 @@ class Scanner:
                     if e.is_symlink(): s.symlinks+=1; continue
                     st=e.stat(follow_symlinks=False)
                 except OSError: s.errors+=1; continue
-                if has_win_attrs and (st.st_file_attributes & 0x400): s.symlinks+=1; continue
+                if has_win_attrs and (st.st_file_attributes & 0x400):
+                    if cloud_only(st): s.cloud_only+=1
+                    else: s.symlinks+=1
+                    continue
                 mode=st.st_mode
                 if stat.S_ISDIR(mode):
                     if (st.st_dev and dev and st.st_dev!=dev) or e.path in SYSTEM_SKIP: continue
@@ -107,6 +111,7 @@ class Scanner:
                     subdirs.append((e.path, e.name))
                 elif stat.S_ISREG(mode):
                     sz=st.st_size; al=st.st_blocks*512 if has_blocks else sz; newest=max(newest,st.st_mtime)
+                    if cloud_only(st): s.cloud_only+=1; continue
                     if st.st_nlink>1 and st.st_ino:
                         key=(st.st_dev,st.st_ino)
                         if key in hlinks: s.hardlink_dupes+=1; continue
@@ -120,11 +125,11 @@ class Scanner:
                         s.files_for_dupes.setdefault(sz,set()).add(e.path)
         for child_path, name in subdirs:
             child_sens=in_sensitive or (dupes_on and _sensitive_part(name))
-            stale_idx=len(s.stale)
+            stale_idx=len(s.stale); cloud_before=s.cloud_only
             t,ap,nw,ck,ch,c_htot,c_happ=yield s._walk_dir(child_path, dev, d+1, child_sens)
-            if name in ARTIFACTS and t>=STALE_MIN_BYTES and is_stale_artifact(child_path, nw, s.a.stale_days, now):
+            if name in ARTIFACTS and has_project_beside(name, path):
                 del s.stale[stale_idx:]
-                s.stale.append({"path":child_path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
+                if t>=STALE_MIN_BYTES and s.cloud_only==cloud_before: idle.append({"path":child_path,"gb":round(t/1e9,2),"idle_days":int((now-nw)/86400)})
             if keep_kids: kids[child_path]=(t,ap,nw,ck if t>=min_exp else None)
             reg_tot+=t-c_htot; reg_app+=ap-c_happ; newest=max(newest,nw)
             if ch:
@@ -135,6 +140,7 @@ class Scanner:
                 for hk,hv in ch.items():
                     if hk in hlinks: s.hardlink_dupes+=1
                     else: hlinks[hk]=hv; htot+=hv[0]; happ+=hv[1]
+        if now-newest>stale_sec: s.stale+=idle
         if not newest:
             try: newest=os.stat(path).st_mtime
             except OSError: pass
@@ -146,14 +152,9 @@ def category(p):
         if k in q: return c
     return None
 
-def is_stale_artifact(p, newest, days, now):
-    n=os.path.basename(p); par=os.path.dirname(p)
-    if n not in ARTIFACTS: return False
-    m=MARKERS.get(n)
-    if m:
-        ms=m if isinstance(m,tuple) else (m,)
-        if not any(os.path.exists(os.path.join(par,x)) for x in ms): return False
-    return now-newest>days*86400
+def has_project_beside(name, folder):
+    m=MARKERS.get(name)
+    return not m or any(os.path.exists(os.path.join(folder,x)) for x in (m if isinstance(m,tuple) else (m,)))
 
 def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
     node={"path":path,"gb":round(t/1e9,2),"apparent_gb":round(ap/1e9,2),
@@ -166,9 +167,12 @@ def build_tree(sc, path, t, ap, nw, kids, d, root_total, a):
             node["children"].append({"path":k,"gb":round(kt/1e9,2),"category":category(k),"leaf":True})
     return node
 
+ONLINE_ONLY = object()
+
 def hash_file(p, n=None):
     h=hashlib.blake2b(digest_size=16)
     try:
+        if cloud_only(os.stat(p,follow_symlinks=False)): return ONLINE_ONLY
         with open(p,"rb") as f:
             if n: h.update(f.read(n))
             else:
@@ -176,16 +180,33 @@ def hash_file(p, n=None):
     except OSError: return None
     return h.hexdigest()
 
+def one_path_per_file(sc, paths):
+    by_file={}
+    for p in sorted(paths):
+        try: st=os.stat(p,follow_symlinks=False)
+        except OSError: continue
+        if cloud_only(st): sc.went_online.add(p); continue
+        by_file.setdefault((st.st_dev,st.st_ino) if st.st_ino else p,p)
+    return list(by_file.values())
+
+def withdraw_online_only(sc):
+    sc.cloud_only+=len(sc.went_online)
+    for p in sc.went_online: sc.big.pop(p,None)
+    sc.stale=[x for x in sc.stale if not any(p.startswith(x["path"]+os.sep) for p in sc.went_online)]
+
 def dupes(sc, jobs=4):
     groups=[]
-    candidates=[(size,sorted(ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2]
+    same_size=((size,one_path_per_file(sc,ps)) for size,ps in sc.files_for_dupes.items() if len(ps)>=2)
+    candidates=[(size,ps) for size,ps in same_size if len(ps)>=2]
     if not candidates: return groups
     ex=ThreadPoolExecutor(jobs) if jobs>1 else None
     try:
         def hash_many(paths, n=None):
             if ex is not None and len(paths)>=2:
-                return list(ex.map(lambda p: hash_file(p,n), paths))
-            return [hash_file(p,n) for p in paths]
+                hashes=list(ex.map(lambda p: hash_file(p,n), paths))
+            else: hashes=[hash_file(p,n) for p in paths]
+            sc.went_online.update(p for p,h in zip(paths,hashes) if h is ONLINE_ONLY)
+            return [None if h is ONLINE_ONLY else h for h in hashes]
         partial_items=[(size,p) for size,ps in candidates for p in ps]
         partial_hashes=hash_many([p for _,p in partial_items], 1<<16)
         by_partial={}
@@ -212,16 +233,19 @@ def scan_one(root,a):
     t0=time.time()
     total,app,nw,kids,_,_,_=sc.walk(root,dev)
     tree=build_tree(sc,root,total,app,nw,kids,0,total,a)
+    seconds=round(time.time()-t0,1)
+    duplicates=dupes(sc, a.jobs)[:100] if a.dupes else None
+    withdraw_online_only(sc)
     res={"root":root,"disk_total_gb":round(du.total/1e9,1),"disk_used_gb":round(du.used/1e9,1),
          "disk_free_gb":round(du.free/1e9,1),"scanned_gb":round(total/1e9,1),
          "unaccounted_gb":round((du.used-total)/1e9,1),
          "note":"unaccounted = other dirs on same volume, permission-denied, snapshots, system-managed (pagefile/hiberfil/APFS/VM), other mounts",
-         "seconds":round(time.time()-t0,1),"errors":sc.errors,"symlinks_skipped":sc.symlinks,"other_users_skipped":len(sc.other_users),
-         "hardlinks_counted_once":sc.hardlink_dupes,
+         "seconds":seconds,"errors":sc.errors,"symlinks_skipped":sc.symlinks,"other_users_skipped":len(sc.other_users),
+         "hardlinks_counted_once":sc.hardlink_dupes,"cloud_only_skipped":sc.cloud_only,
          "sparse_files":[{"path":p,"apparent_gb":round(x/1e9,2),"alloc_gb":round(y/1e9,2)} for p,(x,y) in list(sc.sparse.items())[:20]],
          "tree":tree,"stale_artifacts":sorted(sc.stale,key=lambda x:-x["gb"])[:200],
          "big_old_files":sorted(sc.big.values(),key=lambda x:-x["gb"])[:100]}
-    if a.dupes: res["duplicates"]=dupes(sc, a.jobs)[:100]
+    if a.dupes: res["duplicates"]=duplicates
     return res
 
 def main():

@@ -33,6 +33,7 @@ async function startFake(given = {}) {
   copyTools(dir);
   fs.writeFileSync(path.join(dir, "token"), "test-fixture");
   const posts = [], commands = [], projects = [{ id: "p1", title: "proj" }, { id: "p2", title: "other" }], extraHooks = [], threads = new Map(), projections = new Map(), sockets = new Set(), allSockets = new Set(), threadReads = new Map();
+  let readStatus = () => 200;
   let readDelay = () => 0; // ms to hold a thread read, to stand in for a large thread
   let hookStatus = () => 200, hits = 0, silent = false; // hookStatus returns a status, or { status, body, headers } for a custom refusal
   const hook = http.createServer((req, res) => {
@@ -48,6 +49,7 @@ async function startFake(given = {}) {
     if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects, threads: [...threads.values()] }));
     const m = u.match(/^\/api\/orchestration\/threads\/(.+)$/);
     if (m) threadReads.set(m[1], (threadReads.get(m[1]) || 0) + 1);
+    if (m && readStatus(m[1]) !== 200) { res.statusCode = readStatus(m[1]); return res.end("{}"); }
     if (m && projections.has(m[1])) {
       const send = () => res.end(JSON.stringify({ projection: { thread: threads.get(m[1]), ...projections.get(m[1]) } }));
       const delay = readDelay(m[1]);
@@ -108,6 +110,7 @@ async function startFake(given = {}) {
     reads(id) { return threadReads.get(id) || 0; },
     setHookStatus(fn) { hookStatus = fn; },
     setReadDelay(fn) { readDelay = fn; },
+    setReadStatus(fn) { readStatus = fn; },
     setThread(t, projection) { threads.set(t.id, { updatedAt: new Date().toISOString(), projectId: "p1", ...t }); if (projection) projections.set(t.id, projection); },
     push(values) { for (const s of sockets) s.sock.write(frame({ _tag: "Chunk", requestId: s.sub, values })); },
     update(t, projection) { f.setThread(t, projection); f.push([{ kind: "thread.updated", thread: threads.get(t.id) }]); },
@@ -139,5 +142,50 @@ async function startFake(given = {}) {
   };
   return f;
 }
+async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-fake-"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3ctl"), path.join(tmp, "t3ctl"));
+  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
+  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
+  const srv = http.createServer((req, res) => {
+    const u = decodeURIComponent(req.url);
+    if (u === "/api/orchestration/shell") return res.end(JSON.stringify(shell()));
+    if (u.startsWith("/api/orchestration/threads/")) {
+      const data = projection(u.slice("/api/orchestration/threads/".length));
+      if (data !== undefined) res.end(JSON.stringify({ projection: data }));
+      return;
+    }
+    if (u === "/upload") return req.resume().on("end", () => res.writeHead(204).end());
+    res.statusCode = 404; res.end("{}");
+  });
+  srv.on("upgrade", (req, sock) => {
+    const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    let buf = Buffer.alloc(0);
+    sock.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 2) {
+        let len = buf[1] & 127, off = 2; if (len === 126) { len = buf.readUInt16BE(2); off = 4; }
+        if (buf.length < off + 4 + len) return;
+        const op = buf[0] & 15, mask = buf.subarray(off, off + 4), body = Buffer.from(buf.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]);
+        buf = buf.subarray(off + 4 + len);
+        if (op === 8) return sock.end();
+        if (op !== 1) continue;
+        const m = JSON.parse(body.toString("utf8"));
+        Promise.resolve(onRpc(m.tag, m.payload)).then((value) => {
+          const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
+          const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
+          sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
+        });
+      }
+    });
+    sock.on("error", () => {});
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
+  const run = (...a) => new Promise((r) => cp.execFile(process.execPath, [path.join(tmp, "t3ctl"), ...a], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
+    (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
+  return { tmp, run, close: () => srv.close() };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-module.exports = { startFake, copyTools, sleep };
+module.exports = { startFake, fakeT3, copyTools, sleep };

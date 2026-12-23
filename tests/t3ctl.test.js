@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("path");
 const t = require(path.join(__dirname, "..", "tools", "t3ctl"));
+const { fakeT3 } = require("./fake-t3");
 
 test("a slow writer keeps its lock, then a crashed writer's lock can be recovered", () => {
   const fs = require("node:fs"), dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "t3-lock-"));
@@ -182,9 +183,9 @@ test("threadLine: a held queue shows as queue held, not the last run status", ()
   assert.equal(t.threadLine(th0, { runs: [] }), "x  cancelled  Snig");
   assert.equal(t.threadLine({ ...th0, settledAt: "2026-01-01T00:00:00Z" }, null), "x  cancelled (settled)  Snig");
 });
-test("args: --key=value keeps a value that starts with --", () => {
-  assert.deepEqual(t.args(["--text=--force is fine", "--thread", "x", "--json"]), { text: "--force is fine", thread: "x", json: true });
-  assert.deepEqual(t.args(["--limit", "0"]), { limit: "0" });
+test("parseFlags: --key=value keeps a value that starts with --", () => {
+  assert.deepEqual(t.parseFlags("answer", ["--text=--force is fine", "--thread", "x", "--redirect"]), { text: "--force is fine", thread: "x", redirect: true });
+  assert.deepEqual(t.parseFlags("threads", ["--limit", "0"]), { limit: "0" });
 });
 
 test("usage names --timeout for new and send", () => {
@@ -196,13 +197,10 @@ test("usage names --timeout for new and send", () => {
   assert.match(src, /"usage: new [^"]*--timeout seconds/); assert.match(src, /"usage: send [^"]*--timeout seconds/);
 });
 
-test("missingValue: a flag that needs a value but gets none is caught (--from --to dir)", () => {
-  assert.equal(t.missingValue(t.args(["--from", "--to", "dir"]), "skills"), "from");
-  assert.equal(t.missingValue(t.args(["--thread"]), "read"), "thread");
-  assert.equal(t.missingValue(t.args(["--cancel"]), "queue"), "cancel");
-  assert.equal(t.missingValue(t.args(["--cancel", "--thread", "x"]), "resume-at-reset"), undefined);
-  assert.equal(t.missingValue(t.args(["--json", "--force", "--dry-run", "--main", "--wait"]), "threads"), undefined);
-  assert.equal(t.missingValue(t.args(["--from=--odd", "--to", "d"]), "skills"), undefined);
+test("parseFlags: a flag that needs a value but gets none is caught (--from --to dir); --cancel takes one only for queue", () => {
+  for (const [cmd, flag, ...rest] of [["skills", "--from", "--to", "dir"], ["read", "--thread"], ["queue", "--cancel"]]) assert.throws(() => t.parseFlags(cmd, [flag, ...rest]), new RegExp(`^Error: USAGE: ${flag} needs a value`));
+  assert.deepEqual(t.parseFlags("resume-at-reset", ["--cancel", "--thread", "x"]), { cancel: true, thread: "x" });
+  assert.deepEqual(t.parseFlags("skills", ["--from=--odd", "--to", "d"]), { from: "--odd", to: "d" });
 });
 test("a flag with no value exits 1 with usage before doing anything", () => {
   const { spawnSync } = require("child_process");
@@ -362,9 +360,9 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await ask("rm -rf build", "--decision", "accept", "--user-approved", "--request", "req-1");
     assert.equal(r.code, 0, r.out); assert.equal(sent[0].decision, "accept");
     reset("npm test"); r = await run("answer", "--thread", thread.id, "--decision", "decline", "extra", "words");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected "extra"/, "words that belong to no flag stop the command"); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected text/, "words that belong to no flag stop the command"); assert.deepEqual(sent, []);
     reset("npm test"); r = await run("send", "--thread", thread.id, "--prompt", "Fix", "the", "login", "bug");
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected "the"/, "a prompt whose quotes were lost is not sent as its first word"); assert.deepEqual(sent, []);
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: unexpected text/, "a prompt whose quotes were lost is not sent as its first word"); assert.deepEqual(sent, []);
     r = await ask("git status", "--decision", "acceptForSession");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /^NEEDS_USER_APPROVAL/); assert.deepEqual(sent, []);
     r = await ask("git status && rm -rf ~", "--decision", "accept");
@@ -426,7 +424,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await run("send", "--thread", thread.id, "--prompt", "continue", "--wait", "--timeout", "1");
     assert.equal(r.code, 1, r.out); assert.match(r.out, /delivered: started[\s\S]*timed out waiting for reply\nWRITE_STATE: sent \(the message was delivered: started; only the wait for a reply ended, so don't send it again\)\n$/, "a wait that ends is not a lost send");
     r = await run("send", "--thread", thread.id, "--prompt", "Fix", "the", "bug");
-    assert.match(r.out, /^USAGE: unexpected "the"[^\n]*\nWRITE_STATE: none \(nothing was sent\)\n$/);
+    assert.match(r.out, /^USAGE: unexpected text[^\n]*\nWRITE_STATE: none \(nothing was sent\)\n$/);
     r = await run("read", "--thread", "no-such-thread-anywhere");
     assert.equal(r.code, 1, r.out); assert.doesNotMatch(r.out, /WRITE_STATE/, "a read never prints it");
 
@@ -455,51 +453,6 @@ test("tools updates never overwrite the data files t3ctl keeps next to itself", 
   for (const del of fetcher.match(/rm -rf "[^"]+"|Remove-Item -Recurse -Force \$\w+/g)) assert.match(del, /\$T\b/, `installer deletes only its staging folder: ${del}`);
 });
 
-async function fakeT3({ shell, projection = () => ({}), onRpc = () => ({}) }) {
-  const fs = require("fs"), os = require("os"), http = require("http"), crypto = require("crypto"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-fake-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3ctl"), path.join(tmp, "t3ctl"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify(shell()));
-    if (u.startsWith("/api/orchestration/threads/")) {
-      const data = projection(u.slice("/api/orchestration/threads/".length));
-      if (data !== undefined) res.end(JSON.stringify({ projection: data }));
-      return;
-    }
-    res.statusCode = 404; res.end("{}");
-  });
-  srv.on("upgrade", (req, sock) => {
-    const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    let buf = Buffer.alloc(0);
-    sock.on("data", (d) => {
-      buf = Buffer.concat([buf, d]);
-      while (buf.length >= 2) {
-        let len = buf[1] & 127, off = 2; if (len === 126) { len = buf.readUInt16BE(2); off = 4; }
-        if (buf.length < off + 4 + len) return;
-        const op = buf[0] & 15, mask = buf.subarray(off, off + 4), body = Buffer.from(buf.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]);
-        buf = buf.subarray(off + 4 + len);
-        if (op === 8) return sock.end();
-        if (op !== 1) continue;
-        const m = JSON.parse(body.toString("utf8"));
-        Promise.resolve(onRpc(m.tag, m.payload)).then((value) => {
-          const exit = value && value.rpcFailure ? { _tag: "Failure", cause: { message: value.rpcFailure } } : { _tag: "Success", value };
-          const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
-          sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
-        });
-      }
-    });
-    sock.on("error", () => {});
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (...a) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3ctl"), ...a], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
-    (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
-  return { tmp, run, close: () => srv.close() };
-}
 test("attachments: an invalid later image stops the whole batch before any upload", async () => {
   const fs = require("node:fs"), calls = [];
   const f = await fakeT3({
@@ -546,7 +499,7 @@ test("fork and diff read history only to validate a run or count turns", async (
     shell: () => ({ projects: [], threads: [th({ projectId: "proj" })] }),
     projection: () => {
       reads++;
-      return { runs: [{ id: "r" }], checkpoints: [{ status: "missing" }, { status: "ok" }] };
+      return { runs: [{ id: "r", status: "completed" }], checkpoints: [{ status: "ready", runId: null, appRunOrdinal: null }, { status: "missing", runId: "r", appRunOrdinal: 1 }] };
     },
     onRpc: (tag, payload) => { calls.push(payload); return { diff: "example" }; },
   });
@@ -764,7 +717,7 @@ test("findThread: when T3's archived list can't be read, NOT_FOUND says the arch
     onRpc: (tag) => (tag === "orchestration.getArchivedShellSnapshot" ? { rpcFailure: "archive rpc down" } : {}),
   });
   try {
-    const r = await t3.run("unarchive", "--thread", "Release");
+    const r = await t3.run("read", "--thread", "Release");
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /^NOT_FOUND: no thread matches "Release".*T3's archived threads couldn't be checked: .*archive rpc down/s);
   } finally { t3.close(); }
@@ -782,7 +735,7 @@ test("oneById: a full id or a part that fits one item; a part that fits several 
   assert.throws(() => t.oneById(runs, "run", "queued run", starts), /AMBIGUOUS: run matches 3 queued runs \(run-q1, run-q2, run-q\); pass the full id\. Nothing was changed\./);
   assert.throws(() => t.oneById(runs, "nope", "queued run", starts), /no queued run matches nope/);
   assert.throws(() => t.oneById([{ id: "a-sub1" }, { id: "b-sub1" }], "sub1", "subagent", (id, s) => id.endsWith(s)), /AMBIGUOUS: sub1 matches 2 subagents/);
-  const o = t.args(["--prompt", "Fix", "the", "bug", "--queue"]);
+  const o = t.parseFlags("send", ["--prompt", "Fix", "the", "bug", "--queue"]);
   assert.deepEqual([o.prompt, o.queue, o.stray], ["Fix", true, ["the", "bug"]], "words that belong to no flag are kept apart so the command can refuse them");
 });
 

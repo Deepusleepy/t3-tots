@@ -25,7 +25,8 @@ test("export.js: --project=Foo exports only Foo; two exact matches are AMBIGUOUS
     (err, out, errOut) => r({ code: err ? err.code : 0, out, err: errOut })));
   const titles = (r) => JSON.parse(r.out).projects.map((p) => p.title);
   try {
-    let r = await run("export.js", "--project=Foo"); assert.equal(r.code, 0, r.err); assert.deepEqual(titles(r), ["Foo"]);
+    let r = await run("export.js", "--project", "Foo", "Bar"); assert.equal(r.code, 1, r.out); assert.match(r.err, /^USAGE: unexpected text/, "a project name that lost its quotes exports nothing"); assert.equal(r.out, "");
+    r = await run("export.js", "--project=Foo"); assert.equal(r.code, 0, r.err); assert.deepEqual(titles(r), ["Foo"]);
     const spawned = Object.fromEntries(JSON.parse(r.out).threads.map((t) => [t.title, t.spawned]));
     assert.deepEqual(spawned, { "work on Foo": false, "mcp-recorded": false, "mcp-unrecorded": true }, "a thread T3 Tots started through MCP and recorded counts as the user's");
     r = await run("export.js", "--project", "foo", "--days=3"); assert.deepEqual(titles(r), ["Foo"]); assert.equal(JSON.parse(r.out).days, 3);

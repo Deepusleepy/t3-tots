@@ -16,15 +16,15 @@ Reference only. It changes nothing by itself: the rules for acting are in t3-tot
 | Read | `read --thread t [--last n]`, `status --thread t [--json]`, `pending --thread t [--json]`, `diff`, `files [--last-turn] [--copy no] [--include path,path]`, `raw`, `limits [--json]`, `subtasks --thread t [--all]`, `prs --project p` (required) `[--state open\|closed\|merged\|all]`, `pr --thread t [--number n] [--all]`, `pr --project p --repo owner/name --number n` |
 | Watch | `watch --thread a[,b] [--state file] [--stall-min 20] [--json]` |
 | Send | `new --project p (--prompt t \| --prompt-file f) [--model m --effort e --title x --runtime approval-required\|auto-accept-edits\|auto\|full-access --mode plan --worktree base-branch --attach a.png] [--wait [--timeout seconds]]`, `send --thread t (--prompt t \| --prompt-file f) [--queue] [--no-verify] [--wait [--timeout seconds]]` (`--wait` follows live WebSocket updates and times out after 300 seconds unless `--timeout` says otherwise). `--worktree <base-branch>` starts the thread in its own new worktree instead of the project folder; use it for threads that work in parallel. `--effort` without `--model` changes the effort of the model the project would use |
-| Answer | `answer --thread t [--request id] (--pick label \| --text words \| --answers json \| --decision d [--user-approved \| --redirect])` |
+| Answer | `answer --thread t [--request id] (--pick label \| --text words \| --answers json \| --answers-file f \| --decision d [--user-approved \| --redirect])` |
 | Queue | `queue --thread t [--steer id\|all \| --cancel id\|all \| --resume \| --edit id --text x \| --move id (--before id\|end \| --first)]` |
 | Thread actions | `settle`, `unsettle`, `archive`, `unarchive`, `rename --title x`, `interrupt [--hold]`, `stop`, `subagent-stop --subagent id`, `fork [--run id --title x]`, `model [--model m --effort e --provider p]`, `snooze --until +2h\|HH:MM\|ISO`, `unsnooze`, `resume-at-reset [--cancel]`, `snooze-until-reset [--cancel]` |
 | Records | `record --started <threadId>` (after starting a thread through T3's MCP; needs no token) |
-| Scheduled tasks | `tasks [--upsert ... \| --enable id \| --disable id \| --run id \| --delete id --yes]` |
+| Scheduled tasks | `tasks [--upsert ... \| --upsert --id id ... \| --enable id \| --disable id \| --run id \| --delete id --yes]` |
 | Install | `computer check --tools dir [--from release]` (read-only), `computer update --tools dir [--from release]` (first install or update of the tools, and updates installed skills). Needs no token; run it from an unpacked release |
 | Skills | `skills [list] [--from dir] [--to dir]`, `skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]` (copies these skills into another agent's skills folder; see the repo README) |
 
-Notes: `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple, never the first one; an empty value is a usage error). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
+Notes: an option a command doesn't know is a `USAGE` error and sends nothing; a switch takes `=true` or `=false`. `tasks --upsert --id` changes only the options you pass and keeps the rest. `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple, never the first one; an empty value is a usage error). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
 
 ## Windows shell translations
 
@@ -59,6 +59,7 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | Word | Meaning and next step |
 |---|---|
 | `NODE_TOO_OLD`, `PYTHON_TOO_OLD` | Upgrade Node/Python (t3-getting-started lists per-OS commands) |
+| `T3_DB_UNREADABLE` | T3's database file is damaged; tell the user and don't touch the file. `t3ctl` may still answer |
 | `T3_SCHEMA_CHANGED` | T3 Code changed its database; update T3 Tots tools (t3-install-tools) and use `t3ctl` meanwhile |
 | `T3_DB_BUSY`, `NO_USAGE_CACHE` | Retry in a few seconds, or ask the user to open T3's Usage view once |
 | `BAD_SETTING`, `USAGE` | Invalid number setting or missing flag value (`--key=value` if starting with `--`). Nothing ran |
