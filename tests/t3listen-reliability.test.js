@@ -58,6 +58,27 @@ test("one event a firewall forbids does not silence the others", () => withListe
   await f.waitFor(() => f.posts.length === 2, 5000, "the other failures");
 }));
 
+test("two events a firewall forbids do not hold back what the webhook accepts", () => withListener({}, async (f, boot) => {
+  f.setHookStatus((e) => (["A1", "B1"].includes(e.runId) ? 403 : 200));
+  await boot();
+  await finish(f, "A"); await finish(f, "B");
+  await f.waitFor(() => f.hits >= 2, 5000, "both forbidden posts");
+  await finish(f, "C", "completed");
+  await f.waitFor(() => f.posts.some((e) => e.event === "thread.missed.summary"), 6000, "the finish, in the summary");
+  await finish(f, "D", "completed");
+  await f.waitFor(() => events(f.posts).includes("thread.finished:D1"), 6000, "the next finish, on its own");
+}, { ...FAST, T3LISTEN_REFUSED_PAUSE_MS: "500" }));
+
+test("a new webhook is not paused by an answer from the one it replaced", () => withListener({}, async (f, boot) => {
+  const fixed = await f.addHook();
+  f.setHookStatus(() => ({ status: 404, delayMs: 1500 }));
+  await boot();
+  await finish(f, "A"); await f.waitFor(() => f.hits === 1, 5000, "the post to the old webhook");
+  f.writeConfig({ url: fixed.url });
+  await f.waitFor(() => /webhooks and subscriptions reloaded/.test(f.out), 5000, "the reload");
+  await f.waitFor(() => events(fixed.posts).includes("thread.failed:A1"), 6000, "the failure at the new webhook");
+}));
+
 test("the main bot is told once when another bot's webhook is gone", () => withListener({}, async (f, boot) => {
   const team = await f.addHook(); team.status = () => 404;
   f.writeConfig({ bots: { team: { url: team.url, only: [{ events: ["failed"] }] } } });
@@ -91,6 +112,48 @@ test("a bot never hears about the close of a question it was not shown", () => w
   assert.deepEqual(events(team.posts), []);
 }));
 
+test("a bot that refused a question once does not hear that it closed", () => withListener({}, async (f, boot) => {
+  const team = await f.addHook(); team.status = (e) => (e.event === "request.opened" ? 403 : 200);
+  f.writeConfig({ bots: { team: { url: team.url, only: [{ events: ["questions"] }] } } });
+  await boot();
+  f.update(asking("Q", "q1"), askingData("Q", "q1"));
+  await f.waitFor(() => f.posts.length === 1 && team.hits === 1, 5000, "the question");
+  f.update(thread("Q", "running"), answered("Q", "q1"));
+  await f.waitFor(() => f.posts.length === 2, 5000, "the close at the main bot"); await sleep(600);
+  assert.deepEqual(events(team.posts), []);
+}, { ...FAST, T3LISTEN_RETRY_MS: "60000" }));
+
+test("a close stays quiet after every try to send its question was refused", () => withListener({}, async (f, boot) => {
+  const team = await f.addHook(); const refuse = (e) => (e.event === "request.opened" ? 400 : 200);
+  team.status = refuse; f.setHookStatus(refuse);
+  f.writeConfig({ bots: { team: { url: team.url, only: [{ events: ["questions"] }] } } });
+  await boot();
+  f.update(asking("Q", "q1"), askingData("Q", "q1"));
+  await f.waitFor(() => f.count(/giving up on request\.opened/) === 2, 9000, "both bots to give up");
+  f.update(thread("Q", "running"), answered("Q", "q1")); await sleep(900);
+  assert.deepEqual([events(f.posts), events(team.posts)], [[], []]);
+}, { ...FAST, T3LISTEN_RETRY_MS: "60" }));
+
+test("after a restart, a question that never arrived closes quietly", () => withListener({}, async (f, boot) => {
+  const fixed = await f.addHook(); f.setHookStatus(() => 404);
+  await boot();
+  f.update(asking("Q", "q1"), askingData("Q", "q1"));
+  await f.waitFor(() => f.hits === 1, 5000, "the refused question"); await sleep(200); await f.stop();
+  f.setThread(thread("Q", "running"), answered("Q", "q1")); f.writeConfig({ url: fixed.url });
+  await boot(); await sleep(1000);
+  assert.deepEqual(events(fixed.posts), []);
+}));
+
+test("a question that may have arrived before its try timed out still gets its close", () => withListener({}, async (f, boot) => {
+  f.setHookStatus((e) => (e.event === "request.opened" ? 504 : 200));
+  await boot();
+  f.update(asking("Q", "q1"), askingData("Q", "q1"));
+  await f.waitFor(() => f.hits === 1, 5000, "the question"); await sleep(200); await f.stop();
+  f.setThread(thread("Q", "running"), answered("Q", "q1"));
+  await boot();
+  await f.waitFor(() => events(f.posts).includes("request.resolved:q1"), 5000, "the close");
+}));
+
 test("a failure T3 has not written down yet is reported as itself, not as the thread's previous result", () => withListener({}, async (f, boot) => {
   await boot();
   const old = run("A0", "completed", { ordinal: 1 });
@@ -100,6 +163,54 @@ test("a failure T3 has not written down yet is reported as itself, not as the th
   f.setThread(thread("A", "failed"), runs(old, run("A1", "failed", { ordinal: 2 })));
   await f.waitFor(() => f.posts.length === 1, 9000, "the failure");
   assert.deepEqual(events(f.posts), ["thread.failed:A1"]);
+}));
+
+test("a run T3 still shows as running is reported once it has really ended", () => withListener({}, async (f, boot) => {
+  await boot();
+  const old = run("A0", "completed", { ordinal: 1 }), lagging = run("A1", "running", { ordinal: 2 });
+  f.update(thread("A", "running"), runs(old, lagging)); await sleep(150);
+  f.update(thread("A", "failed"), runs(old, lagging));
+  f.update(thread("B", "running"), runs(run("B1", "running"))); await sleep(150);
+  f.update(thread("B", "running", { activeRunId: "B2", latestRunId: "B2" }), runs(run("B1", "running"))); await sleep(600);
+  assert.deepEqual(events(f.posts), [], "nothing is guessed while the runs look unfinished");
+  f.setThread(thread("A", "failed"), runs(old, run("A1", "failed", { ordinal: 2 })));
+  f.setThread(thread("B", "running", { activeRunId: "B2", latestRunId: "B2" }), runs(run("B1", "failed"), run("B2", "running")));
+  await f.waitFor(() => f.posts.length === 2, 9000, "both failures");
+  assert.deepEqual(f.posts.map((e) => `${e.runId}:${e.status}`).sort(), ["A1:failed", "B1:failed"]);
+}));
+
+test("a live failure T3 can't return yet survives a restart", () => withListener({}, async (f, boot) => {
+  await boot();
+  f.update(thread("A", "running"), runs(run("A1", "running"))); await sleep(150);
+  f.setReadStatus(() => 500);
+  const failed = [thread("A", "failed", { updatedAt: isoAgo(4) }), runs(run("A1", "failed", { completedAt: isoNow() }))];
+  f.update(...failed);
+  await f.waitFor(() => f.reads("A") >= 3, 5000, "the failed reads"); await sleep(200); await f.stop();
+  f.setReadStatus(() => 200);
+  await boot();
+  await f.waitFor(() => f.posts.length === 1, 6000, "the failure");
+  assert.deepEqual(events(f.posts), ["thread.failed:A1"]);
+}));
+
+test("catch-up keeps looking when T3 answers with no thread or an old one", () => withListener({}, async (f, boot) => {
+  await boot(); await f.stop();
+  fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 20 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
+  const done = (id) => run(id, "failed", { completedAt: isoAgo(10), ordinal: 2 }), shell = (id) => thread(id, "failed", { updatedAt: isoAgo(10) });
+  f.setThread(shell("A"), runs(done("A1"))); f.setThread(shell("B"), runs(run("B0", "completed", { completedAt: isoAgo(60), ordinal: 1 })));
+  f.setReadStatus((id) => (id === "A" ? 404 : 200));
+  await boot(); await sleep(150);
+  f.setReadStatus(() => 200); f.setThread(shell("B"), runs(done("B1")));
+  await f.waitFor(() => f.posts.length === 2, 6000, "both failures");
+  assert.deepEqual(events(f.posts).sort(), ["thread.failed:A1", "thread.failed:B1"]);
+}));
+
+test("a question says how many options it needs", () => withListener({}, async (f, boot) => {
+  await boot();
+  const data = askingData("Q", "q1"); Object.assign(data.turnItems[0].questions[0], { multiSelect: true, minSelections: 2, options: [{ label: "A" }, { label: "B" }] });
+  f.update(asking("Q", "q1"), data);
+  await f.waitFor(() => f.posts.length === 1, 5000, "the question");
+  assert.equal(f.posts[0].questions[0].minSelections, 2);
+  assert.match(f.posts[0].text, /pick at least 2/);
 }));
 
 test("a question still arrives when T3 briefly has no data for its thread", () => withListener({}, async (f, boot) => {
@@ -137,7 +248,7 @@ for (const [name, config, ids] of [["one finish", {}, ["A"]], ["a wave of failur
   test(`a crash at any save keeps ${name} for its own bot and away from the unsubscribed main bot`, () => withListener(config, async (f, boot) => {
     const team = await f.addHook(), stateFile = path.join(f.dir, "listen-state.json"), keepSaves = path.join(f.dir, "keep-saves.js");
     fs.writeFileSync(keepSaves, `const fs = require("fs"), rename = fs.renameSync; let n = 0;
-      fs.renameSync = (from, to) => { rename(from, to); if (to.endsWith("listen-state.json")) fs.copyFileSync(to, to + ".save-" + String(n++).padStart(3, "0")); };`);
+      fs.renameSync = (from, to) => { rename(from, to); if (to.endsWith("listen-state.json")) { fs.copyFileSync(to, to + ".part"); rename(to + ".part", to + ".save-" + String(n++).padStart(3, "0")); } };`);
     team.status = () => 500;
     f.writeConfig({ main: { skip: [{ projects: ["p1"] }] }, bots: { team: { url: team.url, only: [{ projects: ["p1"] }] } } });
     f.start([], { ...FAST, NODE_OPTIONS: `--require "${keepSaves.replace(/\\/g, "/")}"` });
@@ -181,10 +292,10 @@ test("events name the thread that owns a sub-task", () => withListener({ failure
 test("Windows stops only processes that run this listener", { skip: process.platform !== "win32" ? "Windows only" : false }, () => {
   const { winListenerFilter } = require("../tools/t3listen");
   const self = "C:\\Tools [x]\\t3listen";
-  const lines = [`"node.exe" "${self}" "run" "--log"`, `node.exe ${self} run`, `node.exe ${self}-preview.js run fixtures`, `node.exe ${self} status --note run`];
+  const lines = [`"C:\\Program Files\\nodejs\\node.exe" "${self}" "run" "--log"`, `node.exe --no-warnings "${self}" run`, `node.exe ${self} run`, `node.exe ${self}-preview.js run fixtures`, `node.exe ${self} status --note run`, `node.exe other.js "${self}" run`, `node.exe "C:\\my scripts\\other.js" "${self}" "run"`];
   const quoted = lines.map((l) => `'${l}'`).join(",");
   const out = require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `@(${quoted}) | ForEach-Object { [pscustomobject]@{ CommandLine = $_ } } | Where-Object { ${winListenerFilter(self)} } | ForEach-Object { $_.CommandLine }`], { encoding: "utf8" });
-  assert.deepEqual(out.trim().split(/\r?\n/), lines.slice(0, 2));
+  assert.deepEqual(out.trim().split(/\r?\n/), lines.slice(0, 3));
 });
 
 describe("t3listen-reliability", { concurrency: 4 }, () => { for (const a of suite) rawTest(...a); });
