@@ -86,7 +86,7 @@ class CleanupSuggestions(unittest.TestCase):
     def test_a_file_that_moves_to_the_cloud_during_the_scan_is_not_opened(self):
         self.add("cloud/a.bin"); self.add("here/b.bin")
         class MovedLater(CloudFolder):
-            def scandir(self, path): return self.real.scandir(path)
+            def scandir(self, path): return CloudFolder(self.real, None, {}).scandir(path)
         self.scan.os = MovedLater(os, "cloud", {"st_file_attributes": 0x401020}); opened = []
         with mock.patch.object(self.scan, "open", side_effect=lambda p, *a: opened.append(p) or open(p, *a), create=True):
             try: r = self.results(dupes=True)
