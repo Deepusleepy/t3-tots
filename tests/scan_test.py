@@ -33,6 +33,81 @@ class Dupes(unittest.TestCase):
         self.assertFalse(touched & set(sensitive), touched & set(sensitive))
 
 
+class CleanupSuggestions(unittest.TestCase):
+    OLD = 1_600_000_000
+
+    def setUp(self):
+        self.tmp = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="t3scan-tips-")))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        spec = importlib.util.spec_from_file_location("scan_tips", SCAN)
+        self.scan = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.scan)
+
+    def add(self, rel, size=1000, old=True):
+        p = self.tmp / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"x" * size)
+        if old: os.utime(p, (self.OLD, self.OLD))
+        return p
+
+    def results(self, **options):
+        a = type("A", (), {"min_gb": 10, "share": 0.5, "max_depth": 8, "stale_days": 30, "dupes": False, "dupe_min_mb": 0.0001, "big_mb": 0.0001, "old_days": 30, "jobs": 1, **options})()
+        with mock.patch.object(self.scan, "STALE_MIN_BYTES", 500): return self.scan.scan_one(str(self.tmp), a)
+
+    def stale(self): return sorted(pathlib.Path(x["path"]).relative_to(self.tmp).as_posix() for x in self.results()["stale_artifacts"])
+
+    def test_a_build_folder_needs_a_project_beside_it(self):
+        self.add("Photos/build/holiday.raw"); self.add("app/build/out.bin"); self.add("app/CMakeLists.txt")
+        self.assertEqual(self.stale(), ["app/build"])
+
+    def test_dependencies_of_a_project_edited_recently_are_not_stale(self):
+        for project in ("active", "idle"):
+            self.add(f"{project}/package.json"); self.add(f"{project}/node_modules/a/index.js")
+            self.add(f"{project}/node_modules/a/package.json"); self.add(f"{project}/node_modules/a/node_modules/b.js")
+            self.add(f"{project}/src/main.js", old=project == "idle")
+        self.assertEqual(self.stale(), ["idle/node_modules"])
+
+    def test_one_file_with_two_names_is_not_a_duplicate(self):
+        real = self.add("a/movie.bin"); (self.tmp / "b").mkdir()
+        try: os.link(real, self.tmp / "b" / "movie.bin")
+        except OSError: self.skipTest("hard links unsupported here")
+        self.assertEqual(self.results(dupes=True)["duplicates"], [])
+        copy = self.add("c/movie.bin")
+        groups = self.results(dupes=True)["duplicates"]
+        self.assertEqual(len(groups), 1); self.assertEqual(len(groups[0]["paths"]), 2); self.assertIn(str(copy), groups[0]["paths"])
+
+    def test_files_that_are_only_in_the_cloud_are_never_opened_or_offered(self):
+        for flags in ({"st_file_attributes": 0x401020}, {"st_file_attributes": 0x1020}, {"st_flags": 0x40000000}):
+            with self.subTest(flags=flags):
+                self.add("cloud/a.bin"); self.add("cloud/b.bin"); self.add("here/c.bin"); self.add("here/d.bin")
+                self.scan.os = CloudFolder(self.scan.os, "cloud", flags); opened = []
+                try:
+                    with mock.patch.object(self.scan, "hash_file", side_effect=lambda p, n=None: opened.append(p) or "same"):
+                        r = self.results(dupes=True)
+                finally: self.scan.os = os
+                self.assertEqual({pathlib.Path(p).parent.name for p in opened}, {"here"})
+                self.assertEqual({pathlib.Path(x["path"]).parent.name for x in r["big_old_files"]}, {"here"})
+                self.assertEqual(r["cloud_only_skipped"], 2)
+
+
+class CloudFolder:
+    """The os module, except that files in one folder look like cloud placeholders."""
+    def __init__(self, real, folder, flags): self.real, self.folder, self.flags = real, folder, flags
+    def __getattr__(self, name): return getattr(self.real, name)
+    def marked(self, st, path):
+        fields = {n: getattr(st, n) for n in dir(st) if n.startswith("st_")}
+        fields.setdefault("st_file_attributes", 0)
+        if pathlib.Path(path).parent.name == self.folder: fields.update(self.flags)
+        return type("Stat", (), fields)()
+    def stat(self, path, **k): return self.marked(self.real.stat(path, **k), path)
+    def scandir(self, path):
+        with self.real.scandir(path) as entries:
+            return Listing(type("Entry", (), {"path": e.path, "name": e.name, "is_symlink": staticmethod(e.is_symlink),
+                                      "stat": staticmethod(lambda follow_symlinks=False, e=e: self.marked(e.stat(follow_symlinks=follow_symlinks), e.path))})() for e in entries)
+
+
+class Listing(list):
+    def __enter__(self): return self
+    def __exit__(self, *_): pass
+
+
 class OtherUsers(unittest.TestCase):
     def scan(self, home, *roots):
         out, argv, env = io.StringIO(), sys.argv, dict(os.environ)
@@ -141,13 +216,13 @@ class OtherUsers(unittest.TestCase):
         nm = proj / "node_modules"
         nested = nm / "pkg" / "node_modules"
         nested.mkdir(parents=True)
-        (proj / "package.json").write_text("{}", encoding="utf-8")
+        manifest = proj / "package.json"; manifest.write_text("{}", encoding="utf-8")
         pkg_json = nm / "pkg" / "package.json"
         pkg_json.write_text("{}", encoding="utf-8")
         f = nm / "pkg.bin"; f.write_bytes(b"x" * 1000)
         f2 = nested / "inner.bin"; f2.write_bytes(b"y" * 1000)
         old = 1_600_000_000
-        for p in (pkg_json, f, f2, nested, nm): os.utime(p, (old, old))
+        for p in (manifest, pkg_json, f, f2, nested, nm): os.utime(p, (old, old))
         spec = importlib.util.spec_from_file_location("scan_mod2", SCAN)
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
         a = type("A", (), {"min_gb": 10, "share": 0.5, "max_depth": 8, "stale_days": 30, "dupes": False, "dupe_min_mb": 50, "big_mb": 1000, "old_days": 365, "jobs": 1})()

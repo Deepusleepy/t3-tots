@@ -58,7 +58,8 @@ def clean_line(s):
     t = hre.sub("~", t) if hre else t.replace(os.path.expanduser("~"), "~")
     return " ".join(t.split())
 def flat(s, n):
-    s = clean_line(s)
+    s = s or ""; head = clean_line(s[:2048]) if len(s) > 2048 else ""
+    s = head if len(head) > n + 512 else clean_line(s)
     return s if len(s) <= n else s[:n] + "…"
 def message_preview(msg):
     text = clean_line(msg)
@@ -102,14 +103,8 @@ if CMD != "usage":
     if not os.path.exists(P): print("NO_T3_DATA at", tilde(D), "- T3 Code has not run on this computer yet (or T3CODE_HOME points elsewhere)."); sys.exit(0)
     db = sqlite3.connect(pathlib.Path(P).resolve().as_uri() + "?mode=ro", uri=True)
 q = lambda s, a=(): db.execute(s, a).fetchall()
-# Older T3 builds kept approvals in their own table; newer ones keep them in runtime_requests (already counted)
-APPROVALS = "0"
 ASKS_USER = "x.status='pending' and x.kind not in ('dynamic_tool_call','auth_refresh')"
 ANSWERABLE = ASKS_USER + " and coalesce(json_extract(x.payload_json,'$.responseCapability.type'),'')<>'not_resumable'"
-def legacy_approvals():
-    global APPROVALS
-    if CMD != "usage" and q("select 1 from sqlite_master where type='table' and name='projection_pending_approvals'"):
-        APPROVALS = "(select count(*) from projection_pending_approvals a where a.thread_id=t.thread_id and a.status='pending')"
 
 def _chunks(seq, n=400):
     for i in range(0, len(seq), n):
@@ -134,10 +129,9 @@ def _thread_details_grouped(tids, with_pend_list=False):
         else:
             pend = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ASKS_USER} group by thread_id", part))
         ans = dict(q(f"select thread_id, count(*) from {RQ} x where x.thread_id in ({ph}) and {ANSWERABLE} group by thread_id", part))
-        appr = {} if APPROVALS == "0" else dict(q(f"select thread_id, count(*) from projection_pending_approvals a where a.thread_id in ({ph}) and a.status='pending' group by thread_id", part))
         last = dict(q(f"select thread_id, role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from (select thread_id, role, payload_json, row_number() over (partition by thread_id order by created_at desc) rn from {MS} where thread_id in ({ph})) where rn=1", part))
         for tid in part:
-            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), appr.get(tid, 0), last.get(tid), settled[tid])
+            if tid in settled: out[tid] = (runs.get(tid), pend.get(tid) if with_pend_list else pend.get(tid, 0), ans.get(tid, 0), last.get(tid), settled[tid])
     return out
 
 def _thread_details(tids, indexed, with_pend_list=False):
@@ -151,7 +145,6 @@ def _thread_details(tids, indexed, with_pend_list=False):
          (select {RUNST} from {RU} r where r.thread_id=t.thread_id order by ordinal desc limit 1),
          {pend_expr},
          (select count(*) from {RQ} x where x.thread_id=t.thread_id and {ANSWERABLE}),
-         {APPROVALS},
          (select role||char(31)||coalesce(json_extract(payload_json,'$.text'),'') from {MS} m where m.thread_id=t.thread_id order by created_at desc limit 1),
          {SETTLED}
          from {TH} t where t.thread_id in ({ph})""", part):
@@ -179,7 +172,7 @@ def overview():
     for tid, proj, title, upd, src in mine:
         det = details.get(tid)
         if det is None: continue
-        run, pend, blocks, _, last, settled = det
+        run, pend, blocks, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         st = "needs you" if blocks else "running" if run in LIVE else "needs you" if pend or run in ("waiting", "queue held") else "settled" if settled \
             else "needs you" if role == "assistant" and asks_you(text) else (run or "idle")
@@ -195,27 +188,25 @@ def waiting():
      from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
-     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1),
-     {APPROVALS}
+     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1)
     from active t left join projection_projects p on p.project_id=t.project_id
     where t.act >= ? order by t.act desc""", (since(DAYS),))
-    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5] or r[6]]
+    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5]]
     details = _thread_details([r[0] for r in keep], indexed, with_pend_list=True)
     n = 0
-    for tid, proj, title, upd, src, _, _ in keep:
+    for tid, proj, title, upd, src, _ in keep:
         det = details.get(tid)
         if det is None: continue
-        run, pend, blocks, appr, last, settled = det
+        run, pend, blocks, last, settled = det
         role, _, text = (last or "\x1f").partition("\x1f")
         asks = role == "assistant" and asks_you(text) and not settled
-        if run in LIVE and not (blocks or appr): continue
-        if run not in LIVE and not (pend or appr or run in ("waiting", "queue held") or asks): continue
+        if run in LIVE and not blocks: continue
+        if run not in LIVE and not (pend or run in ("waiting", "queue held") or asks): continue
         n += 1
         why = []
         if pend:
             for k in pend.split(","):
                 kind, _, at = k.partition("@"); why.append(f"pending {kind} since {loc(at)}" + (" (stale >24h)" if ago_h(at) > 24 else ""))
-        if appr: why.append(f"{appr} pending approval(s)")
         if run == "queue held": why.append(f"queue held: a message waits to start (resume: t3ctl queue --thread '{tid}' --resume, or cancel it)")
         if asks and not why: why.append("last reply asks you a question or hands a decision back")
         print(f"\n## [{proj}] {title}\nid {tid} | last activity {loc(upd)}{' | settled' if settled else ''} | " + "; ".join(why))
@@ -372,12 +363,6 @@ def _dir_size(root, workers=4):
         local, more = scan_dir(subdirs[0])
         tot += local; subdirs = more
     if not subdirs: return tot
-    if workers <= 1:
-        stack = subdirs
-        while stack:
-            local, more = scan_dir(stack.pop())
-            tot += local; stack.extend(more)
-        return tot
     q_dirs = queue.SimpleQueue()
     for d in subdirs: q_dirs.put(d)
     lock = threading.Lock(); in_flight = [len(subdirs)]; totals = [tot]
@@ -656,15 +641,16 @@ def usage():
     print(f"{DAYS if isinstance(DAYS, str) else f'last {DAYS} days,'} all figures ESTIMATES: {T(sum(tot[:4]))} tokens (input {T(tot[0])}, cache read {T(tot[1])}, cache write {T(tot[2])}, output {T(tot[3])}) ≈ ${tot[4]:,.2f}")
     for k in ("provider", "model", "day"):
         items = sorted(agg[k].items(), key=(lambda x: x[0]) if k == "day" else (lambda x: -x[1][4]))
-        print(f"\nby {k}:"); [print(f"  {n}: {T(sum(a[:4]))} tok ≈ ${a[4]:,.2f}") for n, a in items[:15]]
+        print(f"\nby {k}:"); [print(f"  {n}: {T(sum(a[:4]))} tok ≈ ${a[4]:,.2f}") for n, a in (items[-15:] if k == "day" else items[:15])]
     if unpriced: print("\nunpriced models (tokens, no rate found):", ", ".join(f"{m} {T(n)}" for m, n in unpriced.most_common(8)))
     print("\nnote: API-list-price estimate; subscriptions (Max/Pro/Plus) do not bill per token. T3's Usage view has the exact figures, including custom prices.")
 
 CMDS = {"overview": overview, "waiting": waiting, "thread": thread, "projects": projects, "health": health, "usage": usage}
-try: legacy_approvals(); CMDS[CMD]()
+try: CMDS[CMD]()
 except sqlite3.OperationalError as e:
     msg = str(e)
     if "locked" in msg or "busy" in msg: print("T3_DB_BUSY: T3's database is busy; try again in a few seconds.")
     else: print("T3_SCHEMA_CHANGED:", msg, "- this T3 Code version stores data differently; update the T3 Tots tools or report it.")
     sys.exit(1)
+except sqlite3.DatabaseError as e: print("T3_DB_UNREADABLE:", str(e), "- T3's database file is damaged or isn't a database."); sys.exit(1)
 except KeyboardInterrupt: pass

@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); T3Q = os.path.join(HERE, ".."
 NOW = dt.datetime.now(dt.timezone.utc)
 iso = lambda h=0: (NOW - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-def make_db(folder, legacy_approvals=False, extra_threads=False):
+def make_db(folder, extra_threads=False):
     db = sqlite3.connect(os.path.join(folder, "statev2.sqlite"))
     db.executescript("""
     create table projection_projects (project_id text, title text, workspace_root text, deleted_at text);
@@ -13,7 +13,6 @@ def make_db(folder, legacy_approvals=False, extra_threads=False):
     create table orchestration_v2_projection_runs (run_id text, thread_id text, ordinal int, status text, requested_at text, completed_at text, payload_json text);
     create table orchestration_v2_projection_runtime_requests (thread_id text, kind text, status text, created_at text, payload_json text);
     create table orchestration_v2_projection_messages (thread_id text, role text, created_at text, payload_json text);""")
-    if legacy_approvals: db.execute("create table projection_pending_approvals (thread_id text, status text)")
     db.execute("insert into projection_projects values ('p1', 'Demo', '/tmp/demo', null)")
     def thread(tid, title, run_status, held=False, reply="Done.", age=1, updated=None, source="web", **extra):
         db.execute("insert into orchestration_v2_projection_threads values (?,?,?,?,?,null,null,?)", (tid, "p1", title, iso(age + 4), iso(updated if updated is not None else age), json.dumps({"creationSource": source, **extra})))
@@ -44,13 +43,12 @@ class T3qTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.dir = tmp.name
 
     def test_indexed_and_unindexed_reports_agree(self):
-        make_db(self.dir, legacy_approvals=True, extra_threads=True)
+        make_db(self.dir, extra_threads=True)
         db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
         try:
             db.execute("insert into orchestration_v2_projection_runs values ('later', 't-queued', 2, 'completed', ?, ?, '{}')", (iso(1), iso(0.5)))
             db.execute("insert into orchestration_v2_projection_messages values ('t-queued', 'assistant', ?, ?)",
                        (iso(0.5), json.dumps({"text": "Use the revised plan?"})))
-            db.executemany("insert into projection_pending_approvals values ('t-ask', ?)", [("pending",), ("pending",), ("closed",)])
             db.commit()
         finally:
             db.close()
@@ -64,7 +62,6 @@ class T3qTest(unittest.TestCase):
         for out, _ in before[:2]:
             self.assertIn("Asks a question", out)
         self.assertIn("Use the revised plan?", before[1][0])
-        self.assertIn("2 pending approval(s)", before[1][0])
         db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
         try:
             for table in ("messages", "runs", "runtime_requests"):
@@ -95,23 +92,13 @@ class T3qTest(unittest.TestCase):
         self.assertIn("[redacted] Should we continue?", out)
         self.assertNotIn("sample-value", out)
 
-    def test_waiting_still_reads_the_old_approvals_table(self):
-        make_db(self.dir, legacy_approvals=True)
+    def test_a_question_from_an_agents_own_helper_is_not_waiting_on_you(self):
+        make_db(self.dir)
         db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
-        try:
-            db.execute("insert into projection_pending_approvals values ('t-ask', 'pending')")
-            db.execute("insert into orchestration_v2_projection_threads values ('t-spawn-ask', 'p1', 'Spawned helper asking', ?, ?, null, null, ?)",
-                       (iso(1), iso(1), json.dumps({"creationSource": "mcp"})))
-            db.execute("insert into orchestration_v2_projection_messages values ('t-spawn-ask', 'assistant', ?, ?)",
-                       (iso(0.5), json.dumps({"text": "Want me to continue?"})))
-            db.commit()
-        finally:
-            db.close()
-        out = run(self.dir, "waiting")
-        self.assertNotIn("T3_SCHEMA_CHANGED", out)
-        self.assertIn("1 pending approval(s)", out)
-        self.assertNotIn("Spawned helper asking", out)
-        self.assertIn("3 thread(s) waiting on you", out)
+        db.execute("insert into orchestration_v2_projection_threads values ('t-helper', 'p1', 'Helper asking', ?, ?, null, null, ?)", (iso(1), iso(1), json.dumps({"creationSource": "mcp"})))
+        db.execute("insert into orchestration_v2_projection_messages values ('t-helper', 'assistant', ?, ?)", (iso(0.5), json.dumps({"text": "Want me to continue?"})))
+        db.commit(); db.close()
+        self.assertNotIn("Helper asking", run(self.dir, "waiting"))
 
     def test_held_queue_is_waiting_not_running(self):
         make_db(self.dir)
@@ -410,6 +397,33 @@ class T3qTest(unittest.TestCase):
                 out, code = run(self.dir, "usage", rc=True)
                 self.assertEqual(code, 0, out)
                 self.assertRegex(out, r"ESTIMATES: 1\.0M tokens"); self.assertIn("recent usage may be missing", out)
+
+    def test_usage_by_day_keeps_the_newest_days(self):
+        make_db(self.dir)
+        days = [NOW - dt.timedelta(days=n) for n in range(20)]
+        rows = [[int(d.timestamp() * 1000), 0, 0, 1_000_000, 0, 0, 0, 0, str(i), None, 0] for i, d in enumerate(days)]
+        self.write_usage_scan({"models": ["cheap"], "files": {"a": {"p": "codex", "r": rows, "t": []}}})
+        by_day = run(self.dir, "usage", T3_DAYS="30").split("by day:")[1]
+        self.assertIn(days[0].astimezone().strftime("%Y-%m-%d"), by_day)
+        self.assertNotIn(days[19].astimezone().strftime("%Y-%m-%d"), by_day)
+
+    def test_a_damaged_database_is_named_without_a_traceback(self):
+        with open(os.path.join(self.dir, "statev2.sqlite"), "wb") as f: f.write(b"not a database " * 500)
+        out, code = run(self.dir, "overview", rc=True)
+        self.assertEqual(code, 1); self.assertIn("T3_DB_UNREADABLE", out)
+
+    def test_a_long_reply_never_shows_part_of_a_secret(self):
+        key = "sk-" + "a1B2" * 12
+        pem = "-----BEGIN PRIVATE " + "KEY-----\n" + "QUJD" * 900 + "\n-----END PRIVATE " + "KEY-----"
+        for secret, leak in ((key, "a1B2"), (pem, "QUJD")):
+            for before in (0, 120, 139, 1990, 2040):
+                with self.subTest(leak=leak, before=before), tempfile.TemporaryDirectory() as folder:
+                    make_db(folder)
+                    db = sqlite3.connect(os.path.join(folder, "statev2.sqlite"))
+                    db.execute("update orchestration_v2_projection_messages set payload_json=? where thread_id='t-done'",
+                               (json.dumps({"text": "w " * (before // 2) + secret + " tail" * 2000}),))
+                    db.commit(); db.close()
+                    self.assertNotIn(leak, run(folder, "overview"))
 
     def test_usage_negative_model_index_does_not_bill_last_model(self):
         make_db(self.dir)
