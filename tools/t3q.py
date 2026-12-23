@@ -109,6 +109,14 @@ q = lambda s, a=(): db.execute(s, a).fetchall()
 ASKS_USER = "x.status='pending' and x.kind not in ('dynamic_tool_call','auth_refresh')"
 ANSWERABLE = ASKS_USER + " and coalesce(json_extract(x.payload_json,'$.responseCapability.type'),'')<>'not_resumable'"
 
+UPDATED_LAG_DAYS = 2
+def touched_since(days): return f"t.rowid in (select rowid from {TH} where updated_at >= '{since(days + UPDATED_LAG_DAYS)}')"
+def latest_possible_activity(updated_at):
+    try: return (dt.datetime.fromisoformat(updated_at.replace("Z", "+00:00")) + dt.timedelta(days=UPDATED_LAG_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    except (AttributeError, ValueError): return "9999-12-31T00:00:00.000Z"
+SHOWN_BY_DEFAULT = f"""(coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')
+ or t.thread_id in (select value from json_each(?)) or t.thread_id in (select x.thread_id from {RQ} x where {ASKS_USER}))"""
+
 def _chunks(seq, n=400):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
@@ -161,7 +169,7 @@ def overview():
     activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
-     from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
+     from {TH} t {joins} where {touched_since(DAYS)} and t.archived_at is null and t.deleted_at is null
     )
     select a.thread_id, coalesce(p.title,'(no project)'), a.title, a.act, a.src
     from active a left join projection_projects p on p.project_id=a.project_id
@@ -186,14 +194,15 @@ def waiting():
     DAYS = env_int("T3_DAYS", 14); ALL = os.environ.get("T3_ALL") == "1"
     indexed = thread_indexes()
     activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
+    shown, params = ("1", ()) if ALL else (SHOWN_BY_DEFAULT, (json.dumps(list(STARTED)),))
     rows = q(f"""with active as {_MAT}(
      select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
-     from {TH} t {joins} where t.archived_at is null and t.deleted_at is null
+     from {TH} t {joins} where {touched_since(DAYS)} and t.archived_at is null and t.deleted_at is null and {shown}
     )
     select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
      (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1)
     from active t left join projection_projects p on p.project_id=t.project_id
-    where t.act >= ? order by t.act desc""", (since(DAYS),))
+    where t.act >= ? order by t.act desc""", (*params, since(DAYS)))
     keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5]]
     details = _thread_details([r[0] for r in keep], indexed, with_pend_list=True)
     n = 0
@@ -221,7 +230,7 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     import subprocess, difflib
     Q_RAW = " ".join(os.environ.get("T3_Q", "").split())
     Q = Q_RAW.lower(); ALL = os.environ.get("T3_ALL") == "1"
-    byid = []
+    byid = []; refine = False
     if Q and " " not in Q:
         cols = f"t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, json_extract(t.payload_json,'$.worktreePath'), t.created_at, {ACT}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}, json_extract(t.payload_json,'$.branch')"
         byid = q(f"select {cols} from {TH} t left join projection_projects p on p.project_id=t.project_id where t.deleted_at is null and t.thread_id=? order by 7 desc", (Q_RAW,))
@@ -236,30 +245,30 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
         use_sql_started = (not ALL) and len(STARTED) <= 500
         src_filter = "" if ALL else (f" and (coalesce(json_extract(t.payload_json,'$.creationSource'),'') not in ('mcp','provider')" + (f" or t.thread_id in ({','.join('?'*len(STARTED))})" if STARTED else "") + ")") if use_sql_started else ""
         params = tuple(STARTED) if (use_sql_started and STARTED) else ()
-        activity, joins = (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
+        refine = bool(Q) and thread_indexes()
+        activity, joins = ("t.updated_at", "") if refine else (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
         th = q(f"select t.thread_id, t.title, coalesce(p.title,'(no project)'), p.workspace_root, json_extract(t.payload_json,'$.worktreePath'), t.created_at, {activity}, coalesce(json_extract(t.payload_json,'$.creationSource'),''), {SETTLED}, json_extract(t.payload_json,'$.branch') from {TH} t left join projection_projects p on p.project_id=t.project_id {joins} where t.deleted_at is null{src_filter} order by 7 desc", params)
         if not ALL and not use_sql_started: th = [r for r in th if not spawned(r[7], r[0])]
     if not th: print("no threads"); return
     al = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
     words = Q.split(); words_al = [al(w) for w in words]; q_al = al(Q)
-    def score(r, cutoff):
+    def score(r, similarity=None):
         if not Q: return 1.0
         if byid: return 1.0 if r[0].lower() == Q else 0.85
         t = r[1].lower(); proj = al(r[2])
         cov = sum(w in t for w in words) / len(words)
         named = bool(proj) and (q_al == proj or proj in words_al)
         recent = max(0.0, 1 - ago_h(r[6]) / 720)
-        def total(similarity):
-            return 0.5 * cov + 0.2 * (Q in t) + 0.15 * similarity + 0.1 * named + 0.05 * recent
-        if total(1.0) <= cutoff: return None
-        return total(difflib.SequenceMatcher(None, Q, t).ratio())
+        if similarity is None: similarity = difflib.SequenceMatcher(None, Q, t).ratio()
+        return 0.5 * cov + 0.2 * (Q in t) + 0.15 * similarity + 0.1 * named + 0.05 * recent
+    at_activity = lambda r, activity: (*r[:6], activity, *r[7:])
+    best_case = [(score(at_activity(r, latest_possible_activity(r[6])) if refine else r, similarity=1.0), r) for r in th]
     scored = []
-    for row in th:
-        cutoff = scored[-1][0] if len(scored) == 8 else -1
-        sc = score(row, cutoff)
-        if sc is None or sc <= cutoff: continue
-        scored.append((sc, row))
-        scored.sort(key=lambda pair: pair[0], reverse=True)
+    for best_score, row in sorted(best_case, key=lambda pair: pair[0], reverse=True):
+        if len(scored) == 8 and best_score < scored[-1][0]: break
+        if refine: row = at_activity(row, q(f"select {ACT} from {TH} t where t.thread_id=?", (row[0],))[0][0])
+        scored.append((score(row), row))
+        scored.sort(key=lambda pair: (pair[0], pair[1][6]), reverse=True)
         del scored[8:]
     line = lambda sc, r: f"{r[1]} [{r[2]}] {sc:.2f} | last activity {loc(r[6])} | id {r[0]}"
     if Q:
@@ -289,11 +298,21 @@ def thread():  # fuzzy match a user thread; prints state, git context, goal, las
     for role, at, text in reversed(q(f"select role, created_at, coalesce(json_extract(payload_json,'$.text'),'') from {MS} where thread_id=? order by created_at desc limit ?", (tid, env_int("T3_LAST", 8)))):
         print(f"\n[{role} {loc(at)}] {flat(text, 900)}")
 
+def activity_of(rowid): return q(f"select {ACT} from {TH} t where t.rowid=?", (rowid,))[0][0]
+def projects_by_activity():
+    found = {pid: [title, root, 0, None] for pid, title, root in q("select project_id, title, workspace_root from projection_projects where deleted_at is null")}
+    kept = {rowid for rowid, in q(f"select rowid from {TH} where deleted_at is null")}
+    for pid, updated_at, rowid in sorted(q(f"select project_id, updated_at, rowid from {TH}"), key=lambda t: t[1] or "", reverse=True):
+        row = found.get(pid)
+        if row is None or rowid not in kept: continue
+        row[2] += 1
+        if row[3] is None or latest_possible_activity(updated_at) >= row[3]: row[3] = max(row[3] or "", activity_of(rowid)) or None
+    return sorted(found.values(), key=lambda row: row[3] or "", reverse=True)
+
 def projects():  # T3 projects with folder, thread count and last activity; also guesses the common projects folder
-    activity, joins = (ACT, "") if thread_indexes() else (GROUPED_ACT, ACT_JOIN)
-    rows = q(f"""select title, workspace_root, n, nullif(mx,'') from (
-     select p.title, p.workspace_root, count(t.thread_id) n, max({activity}) mx from projection_projects p
-     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null {joins} where p.deleted_at is null group by p.project_id
+    rows = projects_by_activity() if thread_indexes() else q(f"""select title, workspace_root, n, nullif(mx,'') from (
+     select p.title, p.workspace_root, count(t.thread_id) n, max({GROUPED_ACT}) mx from projection_projects p
+     left join {TH} t on t.project_id=p.project_id and t.deleted_at is null {ACT_JOIN} where p.deleted_at is null group by p.project_id
     ) order by 4 desc""")
     print(f"{len(rows)} T3 project(s)")
     for title, root, n, last in rows: print(f"- {title} | {tilde(root or '-')} | {n} thread(s) | last {loc(last) if last else '-'}")
@@ -652,7 +671,9 @@ def usage():
     print("\nnote: API-list-price estimate; subscriptions (Max/Pro/Plus) do not bill per token. T3's Usage view has the exact figures, including custom prices.")
 
 CMDS = {"overview": overview, "waiting": waiting, "thread": thread, "projects": projects, "health": health, "usage": usage}
-try: CMDS[CMD]()
+try:
+    if CMD != "usage": q("pragma cache_size=-65536")
+    CMDS[CMD]()
 except sqlite3.OperationalError as e:
     msg = str(e)
     if "locked" in msg or "busy" in msg: print("T3_DB_BUSY: T3's database is busy; try again in a few seconds.")

@@ -191,4 +191,30 @@ function maskFields(value, key, mask) {
 }
 const redactValue = (value, key = "") => maskFields(value, key, redact);
 const cleanEvent = (value, key = "") => maskFields(value, key, clean);
-module.exports = { withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+const threadPath = (id) => `/api/orchestration/threads/${encodeURIComponent(id)}`;
+async function recentThread(request, id, holds) {
+  const response = await request(`${threadPath(id)}/bounded`);
+  if (!response.ok) return null;
+  const { projection, hasMoreHistory } = await response.json().catch(() => ({}));
+  return projection && (hasMoreHistory === false || holds(projection)) ? projection : null;
+}
+const itemText = (item) => item.text ?? item.content ?? (item.message && item.message.text);
+const isReply = (item) => item.type === "assistant_message" && typeof itemText(item) === "string" && /\S/.test(itemText(item));
+const holdsReply = (projection) => (projection.turnItems || []).some(isReply);
+const ownRows = (projection) => (projection.visibleTurnItems || []).filter((row) => row.visibility === "local").map((row) => row.item);
+function holdsRunEnd(projection, run) {
+  const own = (projection.turnItems || []).filter((item) => item.runId === run.id);
+  const needsError = run.status === "failed" || run.status === "error";
+  if (own.some(isReply) && (!needsError || own.some((item) => item.type === "error"))) return true;
+  const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal]));
+  return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal);
+}
+function holdsRunsSince(projection, since) {
+  const rows = ownRows(projection), runs = [...(projection.runs || [])].sort((a, b) => a.ordinal - b.ordinal);
+  if (!rows.length || !(Date.parse(rows[0].startedAt) < since)) return false;
+  const first = runs.findIndex((run) => run.id === rows.find((item) => item.runId)?.runId);
+  if (first < 0) return false;
+  const shown = runs.slice(first), unbroken = shown.every((run, i) => !i || run.ordinal === shown[i - 1].ordinal + 1);
+  return unbroken && shown.every((run) => !run.completedAt || Date.parse(run.completedAt) < since || holdsRunEnd(projection, run));
+}
+module.exports = { threadPath, recentThread, holdsReply, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

@@ -153,6 +153,15 @@ class T3qTest(unittest.TestCase):
         self.assertNotIn("Old work touched today", run(self.dir, "overview", T3_DAYS="3"))
         self.assertIn("Old work touched today", run(self.dir, "overview", T3_DAYS="30"))
 
+    def test_a_reply_newer_than_the_threads_own_update_still_counts_as_recent(self):
+        make_db(self.dir, extra_threads=True)
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        try:
+            db.execute("update orchestration_v2_projection_threads set updated_at=? where thread_id='t-ask'", (iso(24 * 7 + 18),)); db.commit()
+        finally: db.close()
+        self.assertIn("Asks a question", run(self.dir, "overview"))
+        self.assertIn("Asks a question", run(self.dir, "waiting", T3_DAYS="7"))
+
     def test_projects_last_uses_activity(self):
         make_db(self.dir, extra_threads=True)
         out = run(self.dir, "projects")
