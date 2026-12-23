@@ -202,13 +202,60 @@ test("weekly checks cover offline and unfinished computers without turning notif
   assert.match(weekly, /installed tag.*step 3b.*except deliberate skips/);
 });
 
-test("no write on invalid options or missing installation", t => {
+test("one update command installs into a missing or empty folder and verifies it", t => {
+  const { run, tools, source } = fixture(t);
+  for (const prepare of [() => {}, () => fs.mkdirSync(tools)]) {
+    fs.rmSync(tools, { recursive: true });
+    prepare();
+    const check = run("check");
+    assert.equal(check.code, 2, check.out);
+    assert.match(check.out, /NOT_INSTALLED/);
+    assert.ok(check.out.includes(`node "${ctl}" computer update --tools "${tools}" --from "${source}"`), check.out);
+    assert.equal(fs.existsSync(path.join(tools, "t3ctl")), false);
+    const update = run("update");
+    assert.equal(update.code, 0, update.out);
+    assert.match(update.out, /^VERIFIED v1\.0\.1/m);
+    assert.deepEqual(fs.readdirSync(tools).filter(n => n !== "out").sort(), ["VERSION", "cleanup", "manifest.json", "t3ctl"]);
+    assert.equal(read(path.join(tools, "cleanup/scan.py")), "v1.0.1cleanup/scan.py");
+    if (process.platform !== "win32") assert.ok(fs.statSync(path.join(tools, "t3ctl")).mode & 0o100);
+    assert.equal(run("check").code, 0);
+  }
+});
+
+test("a first install that stopped partway finishes when the command runs again", t => {
+  const { run, tools, source } = fixture(t);
+  fs.rmSync(tools, { recursive: true });
+  const mf = path.join(source, "manifest.json"), good = read(mf), m = JSON.parse(good);
+  const dest = "x".repeat(230);
+  write(path.join(source, "tools", dest), "long");
+  m.files = [...m.files.filter(f => f.dest === "cleanup/scan.py"),
+    { kind: "tool", path: "tools/" + dest, dest, targets: ["windows", "linux", "macos"], sha256: hash("long") },
+    ...m.files.filter(f => f.dest !== "cleanup/scan.py")];
+  write(mf, JSON.stringify(m));
+  assert.equal(run("update").code, 1);
+  assert.equal(fs.existsSync(path.join(tools, "VERSION")), false);
+  write(mf, good);
+  const again = run("update");
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /^VERIFIED v1\.0\.1/m);
+});
+
+test("a folder with someone else's files is never installed into", t => {
+  const { run, tools } = fixture(t);
+  fs.rmSync(tools, { recursive: true });
+  write(path.join(tools, "notes.txt"), "mine");
+  for (const verb of ["check", "update"]) {
+    const r = run(verb);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /CHECK_INCOMPLETE/);
+  }
+  assert.deepEqual(fs.readdirSync(tools), ["notes.txt"]);
+});
+
+test("no write on invalid options", t => {
   const { run, tools } = fixture(t);
   for (const option of ["--force", "--dry-run", "--only"]) assert.equal(run("update", option).code, 1);
   assert.equal(read(path.join(tools, "VERSION")), "v1.0.0\n");
-  fs.rmSync(tools, { recursive: true });
-  assert.equal(run("update").code, 1);
-  assert.equal(fs.existsSync(tools), false);
 });
 
 test("a corrupt skill in the release blocks tool updates too", t => {

@@ -21,7 +21,7 @@ out=""; for f in tools/t3ctl tools/t3listen tools/thread-match.js tools/export.j
 step "python compile"
 r=$($PY - <<'PY' 2>&1
 for f in ["tools/t3q.py", "tools/cleanup/scan.py", "tools/cleanup/make_report.py", "tools/report/report.py",
-          "scripts/make-manifest.py", "scripts/scan-private.py", "scripts/sync-skills"]:
+          "scripts/make-manifest.py", "scripts/t3tots_fetch.py", "scripts/scan-private.py", "scripts/sync-skills"]:
     compile(open(f, encoding="utf-8").read(), f, "exec")  # syntax only, writes no .pyc
 PY
 ) && ok || bad "$r"

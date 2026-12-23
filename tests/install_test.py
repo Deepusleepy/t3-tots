@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The box fetcher (embedded in skills/t3-install-tools/SKILL.md) and scripts/sync-skills.
+"""The box fetcher (scripts/t3tots_fetch.py, pinned by skills/t3-install-tools/SKILL.md) and scripts/sync-skills.
 Fetcher: pins match this release, tools land flat at their manifest dest, a bad hash installs nothing,
 pre-1.4.0 manifests (no dest) still install. sync-skills: blocks on leaks and bad frontmatter, copies otherwise."""
 import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = (ROOT / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
-FETCHER = re.search(r"````python\n(.*?)````", SKILL, re.S).group(1)
+FETCHER = (ROOT / "scripts" / "t3tots_fetch.py").read_text(encoding="utf-8")
 MANIFEST = json.loads((ROOT / "manifest.json").read_text())
 TOOLS = [f for f in MANIFEST["files"] if f["kind"] == "tool"]
 sha = lambda b: hashlib.sha256(b).hexdigest()
@@ -50,6 +50,9 @@ class Fetcher(unittest.TestCase):
         self.assertEqual(pin, MANIFEST["version"], "t3-install-tools PIN differs from VERSION: re-pin the fetcher, then run scripts/sync-skills")
         prose = re.findall(r"This skill pins release `([^`]+)`", SKILL)
         self.assertEqual(prose, [pin], "the t3-install-tools text names a different release than its PIN")
+        fetcher_sha = sha((ROOT / "scripts" / "t3tots_fetch.py").read_bytes())
+        self.assertEqual(re.findall(r"h=([0-9a-f]{64}); u=https://raw\.githubusercontent\.com/Deepusleepy/t3-tots/([^/]+)/", SKILL), [(fetcher_sha, pin)])
+        self.assertEqual([f["sha256"] for f in MANIFEST["files"] if f["kind"] == "fetcher"], [fetcher_sha])
         pinned = dict(re.findall(r'^ "([^"]+)": (\[[^\]]+\])', FETCHER, re.M))
         self.assertEqual({k: json.loads(v) for k, v in pinned.items()}, {f["path"]: [f["dest"], f["sha256"]] for f in TOOLS},
                          "t3-install-tools pins differ from manifest.json: re-pin the fetcher, then run scripts/sync-skills")
@@ -57,6 +60,7 @@ class Fetcher(unittest.TestCase):
         self.assertTrue(started.isascii(), "t3-getting-started must stay ASCII (no em dashes)")
         url = f"https://raw.githubusercontent.com/Deepusleepy/t3-tots/{pin}/assets/avatar.png"
         fallback = "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.4.34/assets/avatar.png"
+        self.assertIn(f"https://raw.githubusercontent.com/Deepusleepy/t3-tots/{pin}/AGENTS.md", started, "an agent that is not Grok Bot has no AGENTS.md next to the skill")
         self.assertIn(url, started, "t3-getting-started must try the pinned-release avatar first")
         self.assertIn(fallback, started)
         if url != fallback:
@@ -84,6 +88,47 @@ class Fetcher(unittest.TestCase):
         self.assertIn("T3 Tots weekly update", listed)
         install = (ROOT / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## Weekly update run", install, "the T3 Tots weekly update routine needs its section in t3-install-tools")
+
+    def box_copy(self, base):
+        block = re.search(r"## Box copy\n.*?```\n(.*?)```", SKILL, re.S).group(1)
+        script = block.replace("/workspace/", self.tmp.as_posix() + "/")
+        script = re.sub(r"u=https://\S+", lambda _: f"u={base.as_uri()}/", script)
+        return subprocess.run([SH, "-c", script], capture_output=True, text=True)
+
+    @unittest.skipUnless(SH and shutil.which("curl") and shutil.which("sha256sum"), "requires sh, curl and sha256sum")
+    def test_box_copy_saves_only_the_pinned_fetcher(self):
+        saved, real = self.tmp / "t3tots_fetch.py", (ROOT / "scripts" / "t3tots_fetch.py").read_bytes()
+        bad = self.tmp / "bad release"; (bad / "scripts").mkdir(parents=True)
+        saved.write_bytes(b"older\n")
+        r = self.box_copy(bad)
+        self.assertNotEqual(r.returncode, 0); self.assertNotIn("OK fetcher", r.stdout); self.assertEqual(saved.read_bytes(), b"older\n")
+        (bad / "scripts" / "t3tots_fetch.py").write_bytes(real + b"\n")
+        r = self.box_copy(bad)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("HASH_MISMATCH", r.stdout); self.assertEqual(saved.read_bytes(), b"older\n")
+        r = self.box_copy(ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("OK fetcher", r.stdout); self.assertEqual(saved.read_bytes(), real)
+        r = self.box_copy(self.tmp / "offline")
+        self.assertEqual(r.returncode, 0, "a current fetcher needs no download"); self.assertIn("OK fetcher", r.stdout)
+
+    def test_fetchers_that_look_for_the_script_inside_the_skill_still_take_this_skill(self):
+        self.assertIn('cmd == "skills"', SKILL, "without these words an older fetcher keeps the old skill for good")
+        self.assertNotIn("````python", SKILL)
+        self.assertLess(len(SKILL.encode("utf-8")), 28000, "the fetcher stays out of the skill")
+
+    def test_make_manifest_moves_every_pin_to_the_new_version_and_hashes(self):
+        repo = self.tmp / "repo"
+        for d in ("scripts", "tools", "skills"): shutil.copytree(ROOT / d, repo / d)
+        shutil.copy(ROOT / "manifest.json", repo)
+        (repo / "VERSION").write_text("v9.9.9\n"); (repo / "tools" / "t3q.py").write_bytes(b"print('new')\n")
+        make = lambda *a: subprocess.run([sys.executable, str(repo / "scripts" / "make-manifest.py"), *a], capture_output=True, text=True)
+        r = make("--check"); self.assertEqual(r.returncode, 1); self.assertIn("PINS_STALE", r.stdout)
+        r = make(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(make("--check").returncode, 0)
+        code = (repo / "scripts" / "t3tots_fetch.py").read_bytes(); skill = (repo / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(b'; PIN = "v9.9.9"', code); self.assertIn(sha(b"print('new')\n").encode(), code)
+        self.assertIn(f"h={sha(code)}; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v9.9.9/", skill); self.assertIn("pins release `v9.9.9`", skill)
+        r = run(repo / "scripts" / "t3tots_fetch.py", "box", "--from", str(repo), dst=self.dst)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("OK v9.9.9: 17 files verified", r.stdout)
 
     def test_box_install_is_flat_and_verified(self):
         r = run(self.f, "box", "--from", str(ROOT), dst=self.dst)
@@ -655,8 +700,11 @@ class SkillSync(unittest.TestCase):
     their choice, and keep a backup of everything of theirs it may replace."""
     OLD = "v0.9.0"
 
-    def release(self, folder, version, texts):  # a release-shaped folder: skills/<id>/SKILL.md and a manifest.json that pins them
-        files = [f for f in MANIFEST["files"] if f.get("kind") != "skill"]
+    def release(self, folder, version, texts, script=None):  # a release-shaped folder: skills/<id>/SKILL.md, the fetcher and a manifest.json that pins them
+        files = [f for f in MANIFEST["files"] if f.get("kind") == "tool"]
+        script = script or f"# fetcher of {version}\n".encode()
+        (folder / "scripts").mkdir(parents=True); (folder / "scripts" / "t3tots_fetch.py").write_bytes(script)
+        files.append({"path": "scripts/t3tots_fetch.py", "dest": "t3tots_fetch.py", "kind": "fetcher", "sha256": sha(script)})
         for n, t in texts.items():
             (folder / "skills" / n).mkdir(parents=True); (folder / "skills" / n / "SKILL.md").write_bytes(t.encode("utf-8"))
             files.append({"path": f"skills/{n}/SKILL.md", "dest": f"{n}/SKILL.md", "kind": "skill", "sha256": hashlib.sha256(t.encode("utf-8")).hexdigest()})
@@ -729,6 +777,9 @@ class SkillSync(unittest.TestCase):
 
     def skills(self, *a, tag=None, src=None):
         return self.fetch("skills", tag or self.ver, "--from", str(src or ROOT), "--base", self.OLD, "--base-from", str(self.rels), *a)
+
+    def pin_line(self, tag, folder):
+        return f"h={sha((folder / 'scripts' / 't3tots_fetch.py').read_bytes())}; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/{tag}/"
 
     def plan(self, tag=None):
         return json.loads((self.sync / (tag or self.ver) / "PLAN.json").read_text())
@@ -814,8 +865,10 @@ class SkillSync(unittest.TestCase):
         self.assertRegex(q.stdout, r"skill yours: t3-usage .*left as it is by your choice", "a release that didn't touch the kept skill doesn't ask"); self.assertNotIn("ASK:", q.stdout)
 
     def test_the_update_skill_itself_is_never_taken_for_an_owner_edit_because_of_its_pins_and_cannot_be_kept(self):
-        rows = re.search(r"PINNED = \{\n(.*?)\n\}", self.now["t3-install-tools"], re.S).group(1).split(",\n")
-        shuffled = self.now["t3-install-tools"].replace(",\n".join(rows), ",\n".join(rows[1:] + rows[:1])).replace(f'PIN = "{self.ver}"', 'PIN = "v0.9.0"')
+        rows = re.search(r"PINNED = \{\n(.*?)\n\}", FETCHER, re.S).group(1).split(",\n")
+        embedded = self.now["t3-install-tools"] + "\n````python\n" + FETCHER + "````\n"
+        shutil.rmtree(self.rels / self.OLD); self.release(self.rels / self.OLD, self.OLD, {**self.now, "t3-install-tools": embedded})
+        shuffled = embedded.replace(",\n".join(rows), ",\n".join(rows[1:] + rows[:1])).replace(f'PIN = "{self.ver}"', 'PIN = "v0.9.0"')
         self.put("t3-install-tools", shuffled)   # an older copy: another pin, and its rows in another order
         r = self.skills(); self.assertIn("skill changed: t3-install-tools", r.stdout, r.stdout + r.stderr); self.assertNotIn("your edit is kept", r.stdout)
         k = self.fetch("keep", "t3-install-tools", self.ver); self.assertNotEqual(k.returncode, 0); self.assertIn("CANNOT_KEEP", k.stdout + k.stderr)
@@ -830,7 +883,8 @@ class SkillSync(unittest.TestCase):
         p = self.plan("v9.9.9"); self.assertEqual([e["id"] for e in p["apply_in_order"]], ["t3-install-tools"]); self.assertEqual(p["ask_the_owner"], [])
         self.save("t3-install-tools", "t3-install-tools.json", "v9.9.9")
         text = (self.live / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("My own note about installing.", text); self.assertIn('PIN = "v9.9.9"', text)
+        self.assertIn("My own note about installing.", text); self.assertIn(self.pin_line("v9.9.9", self.tmp / "next"), text)
+        self.assertEqual((self.sync / "v9.9.9" / "t3tots_fetch.py").read_bytes(), b"# fetcher of v9.9.9\n")
         for _ in range(2):
             r = self.skills(tag="v9.9.9", src=self.tmp / "next")
             self.assertIn("skill yours: t3-install-tools", r.stdout, r.stdout + r.stderr); self.assertNotIn("ASK:", r.stdout)
@@ -843,7 +897,26 @@ class SkillSync(unittest.TestCase):
         e = {x["id"]: x for x in self.plan("v9.9.9")["ask_the_owner"]}["t3-install-tools"]
         self.assertFalse(e["keep_mine_allowed"]); self.assertFalse(e["overlap"])
         body = json.loads((self.sync / "v9.9.9" / e["keep_my_edit"]).read_text())["body"]
-        self.assertIn("My own note about installing.", body); self.assertIn("A new line from the release.", body); self.assertIn('PIN = "v9.9.9"', body)
+        self.assertIn("My own note about installing.", body); self.assertIn("A new line from the release.", body); self.assertIn(self.pin_line("v9.9.9", self.tmp / "next"), body)
+
+    def test_a_fetcher_that_does_not_match_the_release_stops_the_update_before_anything_is_written(self):
+        self.put("t3-install-tools", "---\nname: t3-install-tools\ndescription: x\n---\nolder\n")
+        self.release(self.tmp / "next", "v9.9.9", dict(self.now))
+        (self.tmp / "next" / "scripts" / "t3tots_fetch.py").write_bytes(b"tampered\n")
+        shutil.rmtree(self.rels / self.OLD); self.release(self.rels / self.OLD, self.OLD, {**self.now, "t3-install-tools": (self.live / "t3-install-tools" / "SKILL.md").read_text()})
+        r = self.skills("--write", tag="v9.9.9", src=self.tmp / "next")
+        self.assertNotEqual(r.returncode, 0); self.assertIn("HASH_MISMATCH scripts/t3tots_fetch.py", r.stderr); self.assertFalse((self.sync / "v9.9.9").exists())
+
+    def test_going_back_to_a_release_with_the_fetcher_inside_the_skill_prepares_that_fetcher(self):
+        for n in ("t3-status", "t3-digest", "t3-usage", "t3-waiting"): self.put(n, self.now[n])
+        self.skills()
+        old = {**self.now, "t3-install-tools": self.now["t3-install-tools"] + "\n````python\n" + FETCHER + "````\n"}
+        folder = self.tmp / "back"; self.release(folder, "v0.8.0", old)
+        m = json.loads((folder / "manifest.json").read_text()); m["files"] = [f for f in m["files"] if f["kind"] != "fetcher"]
+        (folder / "manifest.json").write_text(json.dumps(m)); shutil.rmtree(folder / "scripts")
+        r = self.skills("--write", tag="v0.8.0", src=folder); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([e["id"] for e in self.plan("v0.8.0")["apply_in_order"]], ["t3-install-tools"])
+        self.assertIn('; PIN = "v0.8.0"', (self.sync / "v0.8.0" / "t3tots_fetch.py").read_text(encoding="utf-8"))
 
     def test_a_skill_whose_history_cannot_be_read_is_asked_about_never_replaced(self):
         self.put("t3-templates", self.now["t3-templates"] + "\nMy own rule.\n")
@@ -1031,7 +1104,7 @@ class SkillSync(unittest.TestCase):
         self.release(self.tmp / "next", "v9.9.9", dict(self.now))
         self.skills("--write", tag="v9.9.9", src=self.tmp / "next")
         body = json.loads((self.sync / "v9.9.9" / "t3-install-tools.json").read_text())["body"]
-        self.assertIn('Remember PIN = "local-only".', body); self.assertIn('REPO = "Deepusleepy/t3-tots"; PIN = "v9.9.9"', body)
+        self.assertIn('Remember PIN = "local-only".', body); self.assertIn(self.pin_line("v9.9.9", self.tmp / "next"), body)
 
     def test_the_placeholder_hint_names_the_installed_release_not_a_newer_one_being_checked(self):
         box = self.tmp / "box"; box.mkdir(); (box / "VERSION").write_text(self.ver + "\n")

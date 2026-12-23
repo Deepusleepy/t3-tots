@@ -691,14 +691,15 @@ function hasLocalExtras(dir) {
 function computerCmd(sub, o) {
   if (!["check", "update"].includes(sub) || !o.tools || o.tools === true || o.stray.length !== 1 ||
       Object.keys(o).some(k => !["tools", "from"].includes(k)))
-    die("USAGE", "computer check|update --tools <installed folder> [--from <release folder>]");
+    die("USAGE", "computer check|update --tools <tools folder> [--from <release folder>]");
   const src = skillsSource(o.from);
   const root = path.dirname(src.dir), dir = path.resolve(expandHome(o.tools));
   const mf = path.join(dir, "manifest.json"), version = path.join(dir, "VERSION");
   if (!src.verified || src.manifest.name !== "t3-tots" || !/^v\d+\.\d+\.\d+$/.test(src.version))
     die("BAD_MANIFEST", "Use an unpacked T3 Tots release.");
-  if (!fs.existsSync(dir) || fs.existsSync(path.join(dir, "tools", "t3ctl")) || fs.realpathSync(dir) === fs.realpathSync(root))
-    die("CHECK_INCOMPLETE", "No existing T3 Tots installation at " + dir);
+  const firstInstall = !fs.existsSync(dir) || !fs.readdirSync(dir).length;
+  if (!firstInstall && (fs.existsSync(path.join(dir, "tools", "t3ctl")) || fs.realpathSync(dir) === fs.realpathSync(root)))
+    die("CHECK_INCOMPLETE", "Not a T3 Tots tools folder: " + dir);
   const target = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
   const files = src.manifest.files.filter(f => f.kind === "tool" && f.targets.includes(target));
   if (!files.some(f => f.dest === "t3ctl") || new Set(files.map(f => f.dest.toLowerCase())).size !== files.length)
@@ -710,12 +711,17 @@ function computerCmd(sub, o) {
     const data = fs.readFileSync(path.join(root, f.path));
     if (sha256(data) !== f.sha256) die("HASH_MISMATCH", f.path);
     return { ...f, data };
-  });
+  }).sort((a, b) => (b.dest === "t3ctl") - (a.dest === "t3ctl"));
+  if (firstInstall && sub === "check") {
+    console.log(`NOT_INSTALLED: no T3 Tots tools in ${dir}. After the user's yes, run: node "${__filename}" computer update --tools "${dir}" --from "${root}"`);
+    process.exitCode = 2;
+    return;
+  }
   const manifest = fs.readFileSync(path.join(root, "manifest.json"));
   function inspect() {
     const oldHash = fileHash(mf), versionHash = fileHash(version);
     const old = oldHash ? JSON.parse(fs.readFileSync(mf, "utf8")) : null;
-    if (old ? old.name !== "t3-tots" || !Array.isArray(old.files) : !fileHash(path.join(dir, "t3ctl")))
+    if (old ? old.name !== "t3-tots" || !Array.isArray(old.files) : !firstInstall && !fileHash(path.join(dir, "t3ctl")))
       die("CHECK_INCOMPLETE", "Could not identify the T3 Tots installation at " + dir);
     const previous = new Map((old?.files || []).filter(f => f.kind === "tool").map(f => [f.dest, f.sha256]));
     if (old && !previous.has("t3ctl")) die("CHECK_INCOMPLETE", "Incomplete installed tool manifest");
@@ -793,6 +799,7 @@ function computerCmd(sub, o) {
   const plan = inspect();
   if (!plan) return;
   if (sub === "check") { console.log("UPDATE_REQUIRED " + src.version); process.exitCode = 2; return; }
+  fs.mkdirSync(dir, { recursive: true });
   if (plan.metadata && process.platform === "win32") {
     const { execFileSync } = require("node:child_process");
     const options = { windowsHide: true, encoding: "utf8", timeout: 10000 };
