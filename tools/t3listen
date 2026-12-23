@@ -631,8 +631,10 @@ class Bot {
   }
   settle(e, suppressed = false) {
     if (this.main) return markDelivered(e, suppressed);
-    const s = S.sent[e.requestId];
-    if (suppressed && e.event === "request.opened" && s) s.quietFor = [...new Set([...(s.quietFor || []), this.name])]; // its close stays quiet too, for this bot only
+    if (suppressed && e.event === "request.opened") { // its close stays quiet too, for this bot only
+      const s = S.sent[e.requestId]; if (s) s.quietFor = [...new Set([...(s.quietFor || []), this.name])];
+      this.dropResolved(e.requestId);
+    }
     delete this.st.pending[e.eventId]; saveState();
   }
   neverGotQuestion({ requestId }) {
@@ -695,6 +697,7 @@ class Bot {
     if (this.main && waitingForRetry(queue, e.eventId)) return false; // a reconnect found it undelivered again: the copy already kept is the one that is sent
     if (e.event === "request.resolved") {
       if (this.retrying?.requestId === e.requestId) await this.retrying.answer.catch(() => {});
+      if (!this.main && !this.st.pending[e.eventId]) return true;
       if (this.neverGotQuestion(e)) { log(`request.opened ${ref(e).slice(-12)} closed before it could be sent; not sent${this.tag}`); this.settle(e); return true; }
     }
     if (perishable(e) && this.paused()) { this.combine(e, this.pauseReason); return true; }
@@ -761,10 +764,9 @@ class Bot {
   }
   dropUnseenQuestions() {
     const { pending } = this.st, closed = (id) => !S.sent[id] || S.sent[id].closing;
-    for (const [id, { e }] of Object.entries(pending)) {
+    for (const [id, { e, timeouts }] of Object.entries(pending)) {
       if (e.event !== "request.opened" || this.inFlight.has(id) || !closed(e.requestId)) continue;
-      const asked = S.sent[e.requestId]; if (asked) asked.quietFor = [...new Set([...(asked.quietFor || []), this.name])];
-      this.dropResolved(e.requestId); this.settle(e);
+      this.settle(e, !timeouts);
       log(`request.opened ${ref(e).slice(-12)} closed before it could be sent; not sent${this.tag}`);
     }
   }
@@ -777,7 +779,7 @@ class Bot {
     }
     const pending = this.st.pending || {};
     for (const [eid, item] of Object.entries(pending)) {
-      if (item.e && item.e.event === "request.resolved" && item.e.requestId === requestId && !this.inFlight.has(eid)) delete pending[eid];
+      if (item.e && item.e.event === "request.resolved" && item.e.requestId === requestId) delete pending[eid];
     }
   }
 }
@@ -981,7 +983,8 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
   if (!unread && runId && !namedRun()) unread = "T3's thread data doesn't show this run yet";
   if (unread) return { skip: unread, lookAgain: true };
   if (opts.live && runId && stillGoing(namedRun())) return { skip: `run status ${namedRun().status}`, lookAgain: true };
-  const ended = (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+  const started = (p.runs || []).filter((r) => r.startedAt).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+  const ended = started.filter((r) => END[r.status]);
   const run = runId ? namedRun() : ended.at(-1);
   if (!run) return { skip: "no run" };
   if (!run.startedAt) return { skip: "run never started (removed from the queue)" };
@@ -991,7 +994,7 @@ async function buildEnd(ep, t, runId, opts = {}) { // -> { e } or { skip: reason
   const items = p.turnItems || [], txt = (x) => x.text ?? x.content ?? (x.message && x.message.text);
   const said = x => x.type === "assistant_message" && typeof txt(x) === "string" && /\S/.test(txt(x));
   const own = items.findLast(x => x.runId === run.id && said(x));
-  const reply = own || (!items.some((x) => x.runId) && (ended.at(-1) || {}).id === run.id ? items.findLast(said) : null); // T3 without run ids on items: the newest run's reply is the newest reply
+  const reply = own || (!items.some((x) => x.runId) && started.at(-1).id === run.id ? items.findLast(said) : null); // T3 without run ids on items: the newest run's reply is the newest reply
   const replyText = reply ? String(txt(reply)) : null; // the run's whole own reply, for listen.json filters only (never sent or saved)
   // an old run is counted even when its thread has since started another one; only a fresh finish is dropped for a thread that is going on
   if (opts.since && endedAt(run) < (event === "thread.failed" && opts.failedSince ? opts.failedSince : opts.since)) return { skip: "ended before the listener's last run",
@@ -1289,12 +1292,14 @@ async function reportEndsSince(ep, threads, since, failedSince) {
     const snaps = await Promise.all(chunk.map((t) => threadSnap(ep, t.id).catch((err) => ({ __err: err }))));
     for (let j = 0; j < chunk.length; j++) {
       const snap = snaps[j], { id, title } = chunk[j], unread = unreadOf(id), from = Math.min(unread.from, failedSince);
-      keepUnread(id, { ...unread, from, wholeWindow: true });
+      const latest = !isBusy(chunk[j]) && chunk[j].latestRunId;
+      keepUnread(id, { ...unread, from, wholeWindow: true, unseenRuns: [...new Set([...unread.unseenRuns, ...(latest ? [latest] : [])])] });
       if (!snap || snap.__err) { if (VERBOSE) log(`run end in "${clean(title)}" not reported yet: ${snap ? `couldn't read thread: ${snap.__err.message}` : "T3 returned no thread"}`); continue; }
       await reportEnd(ep, chunk[j], null, { since, failedSince: from, snap, deferSave: true });
       const ended = new Set((snap.runs || []).filter((r) => !stillGoing(r)).map((r) => r.id));
-      const seenSince = unreadOf(id);
-      keepUnread(id, { ...seenSince, unseenRuns: seenSince.unseenRuns.filter((runId) => runId && !ended.has(runId)), wholeWindow: missesLatestRun(snap, chunk[j]) });
+      const seenSince = unreadOf(id), wholeWindow = missesLatestRun(snap, chunk[j]);
+      if (latest && !wholeWindow) ended.add(latest);
+      keepUnread(id, { ...seenSince, unseenRuns: seenSince.unseenRuns.filter((runId) => runId && !ended.has(runId)), wholeWindow });
     }
     saveState();
   }
@@ -1307,7 +1312,7 @@ async function retryUnread(ep, threads, since, failedSince, gen) {
     if (gen !== liveGen) return;
     await reportEndsSince(ep, left(), since, failedSince);
   }
-  log(`couldn't read ${Object.keys(S.unread).length} thread(s) that changed while the listener was away; they are read again at the next reconnect`);
+  log(`T3 hasn't shown every run end in ${Object.keys(S.unread).length} thread(s) that changed while the listener was away; they are read again at the next reconnect`);
 }
 async function catchUp(ep, threads, ctx) {
   catchingUp = true;

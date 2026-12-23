@@ -160,6 +160,20 @@ test("a close stays quiet for a bot that refused every try, also when the listen
   assert.deepEqual(events(team.posts), []);
 }, { ...FAST, T3LISTEN_RETRY_MS: "60" }));
 
+for (const [name, firstTry, expected] of [["refused every try", 400, []], ["may have got it on a try that timed out", 504, ["request.resolved:q1"]]]) {
+  test(`a question answered during the last try at a bot that ${name} closes there only if it may have arrived`, () => withListener({}, async (f, boot) => {
+    const team = await f.addHook(); let tries = 0;
+    team.status = (e) => (e.event !== "request.opened" ? 200 : ++tries === 1 ? firstTry : { status: 400, delayMs: tries === 11 ? 1500 : 0 });
+    f.writeConfig({ bots: { team: { url: team.url, only: [{ events: ["questions"] }] } } });
+    await boot();
+    f.update(asking("Q", "q1"), askingData("Q", "q1"));
+    await f.waitFor(() => tries === 11, 9000, "the last try");
+    f.update(thread("Q", "running"), answered("Q", "q1"));
+    await f.waitFor(() => /giving up on request\.opened/.test(f.out), 5000, "the bot to give up"); await sleep(600);
+    assert.deepEqual([events(f.posts), events(team.posts)], [["request.opened:q1", "request.resolved:q1"], expected]);
+  }, { ...FAST, T3LISTEN_RETRY_MS: "60" }));
+}
+
 for (const name of ["main", "team"]) {
   test(`a question answered while the ${name} bot retries something else before it is never shown or closed there`, () => withListener({}, async (f, boot) => {
     const team = await f.addHook(), [hook, setStatus] = name === "team" ? [team, (answer) => { team.status = answer; }] : [f, f.setHookStatus];
@@ -242,6 +256,14 @@ test("a run T3 rolled back is over, live and after a restart", () => withListene
   assert.deepEqual([f.reads("A"), f.state().unread, events(f.posts)], [2, {}, []]);
 }));
 
+test("catch-up reads a thread once when its newest message is still waiting to start", () => withListener({}, async (f, boot) => {
+  await boot(); await f.stop();
+  fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 20 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
+  f.setThread(thread("A", "idle", { updatedAt: isoAgo(10) }), runs(run("A1", "queued", { startedAt: null, completedAt: null })));
+  await boot(); await sleep(900);
+  assert.deepEqual([f.reads("A"), f.state().unread], [1, {}]);
+}));
+
 test("a run that stays unfinished in T3's data for every look is reported after a restart, with its own reply", () => withListener({}, async (f, boot) => {
   await boot();
   const reply = { type: "assistant_message", runId: "A0", text: "The earlier answer." };
@@ -267,6 +289,20 @@ test("an unfinished run is still looked for after a restart when its thread has 
   await f.waitFor(() => f.posts.length === 1, 5000, "the failure");
   assert.deepEqual(events(f.posts), ["thread.failed:B1"]);
 }));
+
+for (const [name, readable] of [["T3 still shows as running", true], ["T3 can't return", false]]) {
+  test(`a missed failure ${name} is not forgotten when the thread starts another run and the listener restarts`, () => withListener({}, async (f, boot) => {
+    await boot(); await f.stop();
+    fs.writeFileSync(path.join(f.dir, "listen-state.json"), JSON.stringify({ ...f.state(), lastAlive: Date.now() - 20 * 60000 })); fs.rmSync(path.join(f.dir, "listen-alive"), { force: true });
+    const b1 = (status) => run("B1", status, { ordinal: 1, ...(status === "failed" ? { completedAt: isoAgo(10) } : {}) }), b2 = run("B2", "running", { ordinal: 2 });
+    f.setThread(thread("B", "failed", { updatedAt: isoAgo(10) }), runs(b1("running"))); if (!readable) f.setReadStatus(() => 500);
+    await boot(); await f.stop(); f.setReadStatus(() => 200);
+    f.setThread(thread("B", "running", { activeRunId: "B2", latestRunId: "B2" }), runs(b1("running"), b2));
+    await boot(); await sleep(150);
+    f.setThread(thread("B", "running", { activeRunId: "B2", latestRunId: "B2" }), runs(b1("failed"), b2));
+    await f.waitFor(() => events(f.posts).includes("thread.failed:B1"), 5000, "the failure");
+  }));
+}
 
 test("a long search for a missed failure does not repeat one that was already sent", () => withListener({}, async (f, boot) => {
   await boot(); await finish(f, "A"); await f.waitFor(() => f.posts.length === 1, 5000, "the first failure"); await sleep(200); await f.stop();
