@@ -1101,18 +1101,17 @@ function countLate(t, late, deferSave = false) {
   S.finished[late.runId] = { threadId: t.id, at: Date.now() };
   if (!deferSave) saveState();
 }
-const newUnread = () => ({ from: Date.now() - 120000, unseenRuns: [], wholeWindow: false });
-function rememberLook(threadId, runId) {
-  const unread = S.unread[threadId] ||= newUnread();
-  if (!unread.unseenRuns.includes(runId)) { unread.unseenRuns.push(runId); saveState(); }
+const unreadOf = (threadId) => ({ from: Date.now() - 120000, unseenRuns: [], wholeWindow: false, ...S.unread[threadId] });
+function keepUnread(threadId, unread) {
+  if (unread.unseenRuns.length || unread.wholeWindow) S.unread[threadId] = unread; else delete S.unread[threadId];
 }
-function dropUnreadWhenDone(threadId) {
-  const unread = S.unread[threadId];
-  if (unread && !unread.unseenRuns.length && !unread.wholeWindow) delete S.unread[threadId];
+function rememberLook(threadId, runId) {
+  const unread = unreadOf(threadId); if (unread.unseenRuns.includes(runId)) return;
+  keepUnread(threadId, { ...unread, unseenRuns: [...unread.unseenRuns, runId] }); saveState();
 }
 function endLook(threadId, runId) {
-  const unread = S.unread[threadId]; if (!unread) return;
-  unread.unseenRuns = unread.unseenRuns.filter((id) => id !== runId); dropUnreadWhenDone(threadId);
+  const unread = unreadOf(threadId);
+  keepUnread(threadId, { ...unread, unseenRuns: unread.unseenRuns.filter((id) => id !== runId) });
 }
 const reporting = new Set(); // runs being reported right now: catch-up and the live stream run side by side
 async function reportEnd(ep, t, runId, opts = {}) {
@@ -1289,13 +1288,13 @@ async function reportEndsSince(ep, threads, since, failedSince) {
     const chunk = threads.slice(i, i + 6);
     const snaps = await Promise.all(chunk.map((t) => threadSnap(ep, t.id).catch((err) => ({ __err: err }))));
     for (let j = 0; j < chunk.length; j++) {
-      const snap = snaps[j], { id, title } = chunk[j], unread = S.unread[id] ||= newUnread();
-      const from = unread.from = Math.min(unread.from, failedSince); unread.wholeWindow = true;
+      const snap = snaps[j], { id, title } = chunk[j], unread = unreadOf(id), from = Math.min(unread.from, failedSince);
+      keepUnread(id, { ...unread, from, wholeWindow: true });
       if (!snap || snap.__err) { if (VERBOSE) log(`run end in "${clean(title)}" not reported yet: ${snap ? `couldn't read thread: ${snap.__err.message}` : "T3 returned no thread"}`); continue; }
       await reportEnd(ep, chunk[j], null, { since, failedSince: from, snap, deferSave: true });
       const ended = new Set((snap.runs || []).filter((r) => !stillGoing(r)).map((r) => r.id));
-      unread.unseenRuns = unread.unseenRuns.filter((runId) => runId && !ended.has(runId));
-      unread.wholeWindow = missesLatestRun(snap, chunk[j]); dropUnreadWhenDone(id);
+      const seenSince = unreadOf(id);
+      keepUnread(id, { ...seenSince, unseenRuns: seenSince.unseenRuns.filter((runId) => runId && !ended.has(runId)), wholeWindow: missesLatestRun(snap, chunk[j]) });
     }
     saveState();
   }
