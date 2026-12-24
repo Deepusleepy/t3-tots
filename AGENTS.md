@@ -10,7 +10,13 @@ Non-Grok agents follow this file to install and verify. For a host-specific step
 - Files are stored byte-exact (`.gitattributes`: `* -text`). The `.cmd` wrappers have CRLF line endings on purpose.
 
 ## Tools
-Tools folder: `~/t3-tots` (Windows `%USERPROFILE%\t3-tots`) unless the user picked another one. It is flat: copy each `manifest.json` entry with `"kind": "tool"` whose `targets` include the computer's OS from its repo `path` to `<tools folder>/<dest>`. For example `tools/t3ctl` goes to `t3ctl`, `tools/windows/t3ctl.cmd` to `t3ctl.cmd`, `tools/cleanup/scan.py` to `cleanup/scan.py`.
+Tools folder: `~/t3-tots` (Windows `%USERPROFILE%\t3-tots`) unless the user picked another one. After the user's yes, run this from the unpacked release:
+
+```sh
+node tools/t3ctl computer update --tools "<tools folder>"
+```
+
+It fills a missing or empty folder, checks every SHA-256 before and after writing, and ends with `VERIFIED <tag>`. It refuses a folder with other files in it. The folder is flat:
 
 | Target | Installed files |
 |---|---|
@@ -18,12 +24,13 @@ Tools folder: `~/t3-tots` (Windows `%USERPROFILE%\t3-tots`) unless the user pick
 | Linux | `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py` |
 | Windows | `t3q.py`, `t3ctl`, `t3ctl.cmd`, `t3listen`, `t3listen.cmd`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`, `cleanup/make_report.py`, `report/report.py` |
 
-Then run `chmod +x t3ctl t3listen` on macOS and Linux (on macOS also `chmod +x t3ui`), and put the release's `manifest.json` and the tag (in `VERSION`) in the tools folder. Never touch the `token`, `listen.json` or other data files already there.
-
-Hash each installed file and compare with its manifest `sha256`: macOS `shasum -a 256 <file>`, Linux `sha256sum <file>`, Windows `(Get-FileHash -Algorithm SHA256 <file>).Hash.ToLower()`. Then, from the tools folder:
+Then, from the tools folder:
 - `python3 t3q.py health` (Windows `py -3 t3q.py health`) prints the T3 server state, or `NO_T3_DATA`.
 - `node t3ctl` with no arguments prints usage; `node t3ctl projects` needs the token.
 - `node t3listen --dry-run --once --timeout 5` connects and prints any open questions (exit 2 = none). Don't run `t3listen install` unless the user asked for phone answers and `listen.json` exists.
+
+## Token
+Optional. It gives write access to T3, so issue it only after the user's yes to the token itself. T3 Code must have run once on this computer. From the tools folder run the command for this OS in t3-reference "Token commands" (`skills/t3-reference/SKILL.md`). It writes the token straight to the `token` file; never print it. Check it only with `node t3ctl projects`. Record the issue date, the 90-day expiry and how to revoke it (`t3 auth session list`, then `t3 auth session revoke <id>`) in the tools folder's `README.md`.
 
 ## Skills
 From the repo checkout or unpacked release: `node tools/t3ctl skills install --to <the agent's skills folder> --dry-run`, then without `--dry-run` after the user's yes (folders per agent are in the README). It checks every file against `manifest.json`, installs only missing or changed skills, and keeps skills the user edited unless `--force`.

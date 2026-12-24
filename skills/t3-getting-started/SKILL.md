@@ -6,7 +6,7 @@ description: >-
   Use on the first chat, when no T3 Tots setup is saved in memory, or when the
   user says "set up T3 Tots" / "getting started".
 ---
-If you are not Grok Bot, stop here. Install and verify the tools by following AGENTS.md in this release, and skip every step below (box, ListMachines, routines, cards, memory, phone setup; t3-reference "Host table" lists what to do instead). An OpenBot agent follows AGENTS.md "OpenBot setup" and saves the note "T3 Tots host: OpenBot".
+If you are not Grok Bot, stop here. Install and verify the tools by following https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/AGENTS.md, and skip every step below (box, ListMachines, routines, cards, memory, phone setup; t3-reference "Host table" lists what to do instead). An OpenBot agent follows AGENTS.md "OpenBot setup" and saves the note "T3 Tots host: OpenBot".
 
 Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Detection is read-only. Nothing is written to the user's computers until they say yes, and the token needs its own yes.
 
@@ -15,16 +15,16 @@ Open with one line: "I'm T3 Tots. Give me a few seconds to look at your setup."
 ## Official face (first setup, before any stop)
 Do this immediately after that opening line, before section 1. It does not need the helper tools, a token, or a connected desktop: only curl and UpdateAvatar on the box. It is this bot's picture, not a write to their computers.
 Skip it when memory has the "setup done" note that section 3 step 6 saves, or a note that the official face was set, or they asked to reinstall the tools, so an existing owner keeps their current picture. Notes that came with the bot template don't count: a first setup has no "setup done" note, so set the face now.
-Download the pinned-release avatar on the box. The tag is the one t3-install-tools pins (`v1.5.12`). Try that URL first. If it fails (404 until that tag is cut), download the same file from `v1.4.34`. Save it outside T3 and outside the tools folder:
+Download the pinned-release avatar on the box. The tag is the one t3-install-tools pins (`v1.6.1`). Try that URL first. If it fails (404 until that tag is cut), download the same file from `v1.4.34`. Save it outside T3 and outside the tools folder:
 ```
 f=/workspace/t3-tots-avatar.png
-curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.5.12/assets/avatar.png \
+curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/assets/avatar.png \
   || curl -fsSL -o "$f" https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.4.34/assets/avatar.png
 ```
 The file must be a PNG under 5 MB whose sha256 is `ae44bdac0842f21d74b7cc93975af0a3abc29e7c7b306e87f737d5f07c950f2e` (`sha256sum /workspace/t3-tots-avatar.png`). Then call UpdateAvatar with action `set` and path `/workspace/t3-tots-avatar.png`. Never open T3's `secrets/`, the tools folder `token` or `listen.json`, or any auth file. If both downloads fail, the hash does not match, or UpdateAvatar fails or is missing, say one line that they can set a picture later, and continue. Do not retry. Remember the result for this run.
 
 ## 1. Detect (no questions yet)
-1. **Box tools and full skills** (box and the user's own skill library only, no yes needed, nothing touches the user's computers): save the fetcher from t3-install-tools "Box copy" to `/workspace/t3tots_fetch.py` whenever that file is missing or differs from it, also when the box tools are already there. An older fetcher can't see template placeholders. If `/workspace/t3-tots-tools/manifest.json` is missing, run "Box copy" now. Then do the checks under t3-install-tools "After an update" right away, before any question: on a bot made from the template this saves the full copy of every t3-* skill, with no computer connected and no setup yes. If it fails (no network, `HASH_MISMATCH`, or `REPO_PRIVATE_OR_MISSING`), say so in the report and use t3-install-tools "Private repo" later. The read-only probe still runs.
+1. **Box tools and full skills** (box and the user's own skill library only, no yes needed, nothing touches the user's computers): get the fetcher with the command in t3-install-tools "Box copy", also when the box tools are already there. An older fetcher can't see template placeholders. If `/workspace/t3-tots-tools/manifest.json` is missing, run "Box copy" now. Then do the checks under t3-install-tools "After an update" right away, before any question: on a bot made from the template this saves the full copy of every t3-* skill, with no computer connected and no setup yes. If it fails (no network, `HASH_MISMATCH`, or `REPO_PRIVATE_OR_MISSING`), say so in the report and use t3-install-tools "Private repo" later. The read-only probe still runs.
 2. **Computers:** ListMachines. Use desktops only (phones can't run the tools). If none is registered or connected, say: "Install the Grok Bot desktop app on the computer that runs T3 Code, sign in, and tell me when it shows up," then stop.
 3. **Each connected desktop, in parallel**, run the read-only probe for its OS. It never opens token or secret files, and its file list leaves out `token`, `listen.json` and logs. If memory already names a tools folder, add it to the probe's folder list.
    macOS / Linux (zsh-safe):
@@ -89,11 +89,11 @@ This bot ships with seven routines, all paused. Show the other six in one multi-
 - **Daily digest**: weekdays at 9:00 AM
 - **Weekly wrap-up**: Fridays at 5:00 PM
 - **Waiting-on-you check**: weekdays at 11:00 AM and 4:00 PM
-- **Weekly health check**: Mondays at 10:00 AM (disk scan about once a month)
+- **Weekly health check**: Mondays at 10:00 AM (disk scan about once a month, or as often as you ask)
 - **Out-of-date check**: Wednesdays at 10:00 AM
 - **Weekly usage estimate**: Mondays at 9:30 AM
 - **T3 Tots weekly update**: Sundays at 10:00 AM (set by the update question above; not in this card)
-This list is the one place for the routine names and times; other skills point here. Weekly health check runs t3-checkup every Monday, and runs the t3-cleanup scan only when the last scan is 25 or more days old. T3 Tots weekly update runs t3-install-tools "Weekly update run". Out-of-date check only reports T3 Code, AI and dev tools (t3-update).
+This list is the one place for the routine names and times; other skills point here. Weekly health check runs t3-checkup every Monday, and runs the t3-cleanup scan only when the last scan is old enough for the "Disk scan" memory note (weekly: 6 or more days; monthly, or no note: 25 or more days; another interval: that many days less one). T3 Tots weekly update runs t3-install-tools "Weekly update run". Out-of-date check only reports T3 Code, AI and dev tools (t3-update).
 Lead line: "I can also send these on a schedule. Pick any you want on; you can change this any time."
 On the answer: save one memory note "Routines on: <names>" (or "Routines on: none"), resume the picked routines, and leave the rest of these six paused (pause any of the six that are still active). This answer never touches T3 Tots weekly update: the update question set it. Confirm in one line with the times. If the user asks for another time, change only that routine's schedule.
 Later, "turn on <routine>" / "turn off <routine>" / "move <routine> to <time>" resumes, pauses or reschedules that routine and updates the "Routines on" note. Never create a second copy of a shipped routine.

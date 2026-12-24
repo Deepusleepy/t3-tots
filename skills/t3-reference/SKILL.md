@@ -33,15 +33,16 @@ The host app decides how a step reaches the user. It is a saved fact, never a gu
 | Find | `projects`, `models`, `threads [--project p] [--main] [--limit n]`, `search --query q [--limit n]` |
 | Read | `read --thread t [--last n]`, `status --thread t [--json]`, `pending --thread t [--json]`, `diff`, `files [--last-turn] [--copy no] [--include path,path]`, `raw`, `limits [--json]`, `subtasks --thread t [--all]`, `prs --project p` (required) `[--state open\|closed\|merged\|all]`, `pr --thread t [--number n] [--all]`, `pr --project p --repo owner/name --number n` |
 | Watch | `watch --thread a[,b] [--state file] [--stall-min 20] [--json]` |
-| Send | `new --project p (--prompt t \| --prompt-file f) [--model m --effort e --title x --mode plan --worktree base-branch --attach a.png] [--wait [--timeout seconds]]`, `send --thread t (--prompt t \| --prompt-file f) [--queue] [--no-verify] [--wait [--timeout seconds]]` (`--wait` follows live WebSocket updates and times out after 300 seconds unless `--timeout` says otherwise). `--worktree <base-branch>` starts the thread in its own new worktree instead of the project folder; use it for threads that work in parallel. `--effort` without `--model` changes the effort of the model the project would use |
-| Answer | `answer --thread t [--request id] (--pick label \| --text words \| --answers json \| --decision d [--user-approved \| --redirect])` |
+| Send | `new --project p (--prompt t \| --prompt-file f) [--model m --effort e --title x --runtime approval-required\|auto-accept-edits\|auto\|full-access --mode plan --worktree base-branch --attach a.png] [--wait [--timeout seconds]]`, `send --thread t (--prompt t \| --prompt-file f) [--queue] [--no-verify] [--wait [--timeout seconds]]` (`--wait` follows live WebSocket updates and times out after 300 seconds unless `--timeout` says otherwise). `--worktree <base-branch>` starts the thread in its own new worktree instead of the project folder; use it for threads that work in parallel. `--effort` without `--model` changes the effort of the model the project would use |
+| Answer | `answer --thread t [--request id] (--pick label \| --text words \| --answers json \| --answers-file f \| --decision d [--user-approved \| --redirect])` |
 | Queue | `queue --thread t [--steer id\|all \| --cancel id\|all \| --resume \| --edit id --text x \| --move id (--before id\|end \| --first)]` |
 | Thread actions | `settle`, `unsettle`, `archive`, `unarchive`, `rename --title x`, `interrupt [--hold]`, `stop`, `subagent-stop --subagent id`, `fork [--run id --title x]`, `model [--model m --effort e --provider p]`, `snooze --until +2h\|HH:MM\|ISO`, `unsnooze`, `resume-at-reset [--cancel]`, `snooze-until-reset [--cancel]` |
 | Records | `record --started <threadId>` (after starting a thread through T3's MCP; needs no token) |
-| Scheduled tasks | `tasks [--upsert ... \| --enable id \| --disable id \| --run id \| --delete id --yes]` |
+| Scheduled tasks | `tasks [--upsert ... \| --upsert --id id ... \| --enable id \| --disable id \| --run id \| --delete id --yes]` |
+| Install | `computer check --tools dir [--from release]` (read-only), `computer update --tools dir [--from release]` (first install or update of the tools, and updates installed skills). Needs no token; run it from an unpacked release |
 | Skills | `skills [list] [--from dir] [--to dir]`, `skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]` (copies these skills into another agent's skills folder; see the repo README) |
 
-Notes: `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple, never the first one; an empty value is a usage error). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
+Notes: an option a command doesn't know is a `USAGE` error and sends nothing; a switch takes `=true` or `=false`. `tasks --upsert --id` changes only the options you pass and keeps the rest. `--project` matches id, folder, exact title, then unique substring (`AMBIGUOUS` on multiple, never the first one; an empty value is a usage error). `status --json` includes `queued` and `queueHeld`; `threads` and `status` show `queue held` and `(settled)`; `threads --main` hides agent-spawned threads; `limits` marks expired resets `(passed)`. Default token scopes exclude usage/cost totals, T3 settings (including auto-resume), managing/removing worktrees (`new --worktree` works), file writes, and terminals.
 
 ## Windows shell translations
 
@@ -69,13 +70,14 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 ## Other scripts and data files
 - `export.js` writes a redacted JSON export for reports. Options work like t3ctl (`--project Foo` or `--project=Foo`; an unknown option is `USAGE`). `--project` is a filter: an exact id, else a folder, else an exact title (case ignored) picks that project, and two exact matches stop with `AMBIGUOUS` listing them; otherwise every project whose title contains the words is exported, and it prints a note naming them. No `--project` means all. `survey.js` lists activity and stale threads.
 - `t3ui` and `ui-*.applescript` are a macOS-only UI fallback. They use the running T3 Code app, or `T3_APP`.
-- Data files the skills create in the tools folder: `templates.md`, `trackers/`, `update-prefs.json`, `sync-prefs.json`, `sync-backups/`, `out/`, `README.md`, `watch-state.json`, `watch-<name>.json`, `autoresume.json`. `t3ctl new` writes `started-here.json`. `t3ctl answer` writes `answered-here.json` (which t3listen reads to set `answeredHere`); t3listen writes `listen.json` (private), `listen-state.json` and `listen.log`. On Windows, `.listen-private/` stages replacement state files with restricted permissions.
+- Data files the skills create in the tools folder: `templates.md`, `trackers/`, `update-prefs.json`, `sync-prefs.json`, `sync-backups/`, `out/`, `README.md`, `watch-state.json`, `watch-<name>.json`, `autoresume.json`. `t3ctl new` writes `started-here.json`. `t3ctl answer` writes `answered-here.json` (which t3listen reads to set `answeredHere`); t3listen writes `listen.json` (private), `listen-state.json`, `listen-alive` and `listen.log`, and `t3listen status` briefly creates `listen-check-in-…`. On Windows, `.listen-private/` stages replacement state files with restricted permissions.
 
 ## More status words
 
 | Word | Meaning and next step |
 |---|---|
 | `NODE_TOO_OLD`, `PYTHON_TOO_OLD` | Upgrade Node/Python (t3-getting-started lists per-OS commands) |
+| `T3_DB_UNREADABLE` | T3's database file is damaged; tell the user and don't touch the file. `t3ctl` may still answer |
 | `T3_SCHEMA_CHANGED` | T3 Code changed its database; update T3 Tots tools (t3-install-tools) and use `t3ctl` meanwhile |
 | `T3_DB_BUSY`, `NO_USAGE_CACHE` | Retry in a few seconds, or ask the user to open T3's Usage view once |
 | `BAD_SETTING`, `USAGE` | Invalid number setting or missing flag value (`--key=value` if starting with `--`). Nothing ran |
@@ -91,10 +93,12 @@ Optional. It needs the token and `listen.json`. It follows T3's live events and 
 | `BAD_RUNTIME` | `server-runtime.json` is malformed or has an unusable host, port or pid. Restart T3 Code |
 | `T3_REMOTE_HOST` | `server-runtime.json` points to a remote host and local tools send the bearer token over plain HTTP. Use a local T3 Code, or set `T3_ALLOW_REMOTE=1` (or `t3listen install --allow-remote`) only on a trusted network |
 | `INSTALL_FAILED` | `t3listen install` couldn't register the autostart. Relay the message |
+| `NOT_INSTALLED` | `t3ctl computer check`: the tools folder is missing or empty. Show the changes it lists, and after the user's yes run the command it prints |
+| `CHECK_INCOMPLETE` | `t3ctl computer` stopped: the folder isn't a T3 Tots install, or something local needs a look first. Relay the message; never force |
 | `HASH_MISMATCH`, `MANIFEST_MISMATCH`, `BAD_MANIFEST` | A file or manifest didn't match the pinned release, or `t3ctl skills install` found no `manifest.json` to check. Install nothing and tell the user |
 | `REPO_PRIVATE_OR_MISSING` | The box can't download the release. Use t3-install-tools "Private repo" |
 | `DOWNLOAD_FAILED`, `MISSING_IN_FROM`, `NO_BOX_COPY` | The download failed, the `--from` folder lacks a file, or the box copy is missing. Nothing was installed |
 | `NO_SKILLS_SOURCE` | `t3ctl skills` found no skills. Pass `--from <repo checkout or unpacked release>` |
 | `NO_SKILLS`, `SYNC_BLOCKED` | Repo checks: `scripts/sync-skills` needs a source folder (`--from` or `T3TOTS_SKILLS_SRC`), or it found a private detail or bad frontmatter and copied nothing |
 | `NO_PRIVATE_WORDS` | Repo checks: no private-word list, so `scripts/check.sh` fails. Add one (see `scripts/scan-private.py`) or set `T3TOTS_NO_PRIVATE_WORDS=1` to skip it on purpose |
-| `MANIFEST_STALE`, `UNLISTED_TOOL` | Repo checks: a file changed without `scripts/make-manifest.py`, or a new tool isn't listed in it |
+| `MANIFEST_STALE`, `PINS_STALE`, `UNLISTED_TOOL`, `BAD_PIN` | Repo checks: a file changed without `scripts/make-manifest.py`, a new tool isn't listed in it, or it can't find a pin to move |

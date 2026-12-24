@@ -66,30 +66,17 @@ test("log lines never print a raw thread title (titles go through clean)", () =>
   assert.deepEqual(raw, []);
 });
 
-test("reportEnd redacts the event before it is first saved to listen-state.json", () => {
-  const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
-  const body = src.slice(src.indexOf("async function reportEnd"), src.indexOf("\n}\n", src.indexOf("async function reportEnd")));
-  assert.ok(body.includes("cleanEvent(e)"), "reportEnd cleans the event");
-  assert.ok(body.indexOf("cleanEvent(e)") < body.indexOf("saveState()"), "cleanEvent runs before the first saveState");
+test("a secret in a title, reply or error never reaches listen-state.json, also when the alert waits to be retried", async () => {
+  const f = await fakeT3.startFake(), secret = "ghp_" + "a1".repeat(18);
+  try {
+    f.setHookStatus(() => 503); f.start(); await f.waitFor(() => /watching 0 threads/.test(f.out));
+    const thread = (status) => ({ id: "S", title: `Use ${secret}`, status, activeRunId: status === "running" ? "s1" : null, latestRunId: "s1", projectId: "p1" });
+    const data = (status) => ({ runs: [{ id: "s1", ordinal: 1, status, startedAt: isoNow(), ...(status === "running" ? {} : { completedAt: isoNow() }) }], turnItems: [{ type: "assistant_message", runId: "s1", text: secret }, { type: "error", runId: "s1", text: secret }] });
+    f.update(thread("running"), data("running")); await fakeT3.sleep(150); f.update(thread("failed"), data("failed"));
+    await f.waitFor(() => f.hits >= 1 && f.state().finished.s1?.e);
+    const saved = JSON.stringify(f.state()); assert.ok(!saved.includes(secret)); assert.match(saved, /\[redacted\]/);
+  } finally { await f.close(); }
 });
-test("restart catch-up: any thread in the window (busy too), not only END[t.status]; buildEnd still skips", () => {
-  const src = require("fs").readFileSync(path.join(__dirname, "..", "tools", "t3listen"), "utf8");
-  const start = src.indexOf("const since = catchUpSince(S.lastAlive");
-  assert.ok(start > 0, "catch-up starts from catchUpSince");
-  const end = src.indexOf("afterSnapshotListen(", start);
-  const block = src.slice(start, end);
-  assert.ok(block.includes("catchUpThreads("), block);
-  assert.match(block, /reportEnd\(ep, [^,]+, null, \{ since, failedSince/, block);
-  assert.ok(!block.includes("END[t.status]"), block);
-  assert.ok(!block.includes("!isBusy(t)"), block); // failed ends must still report when the thread is busy
-  assert.ok(!/\b36e5\b/.test(block) && !block.includes("3600000"), block); // no hour cap; buildEnd skips completedAt < since
-  assert.ok(src.includes('skip: "ended before the listener\'s last run"'));
-  assert.ok(src.includes("sub-task thread that didn't fail"));
-  assert.ok(src.includes("thread is going on with its next queued message"));
-  assert.ok(src.includes("listening = false"), "socket close freezes lastAlive");
-  assert.ok(src.includes("afterSnapshotListen("), "snapshot completion goes through afterSnapshotListen");
-});
-
 test("endedAt: missing completedAt uses now, not Date.parse(0)", () => {
   const now = Date.parse("2026-10-25T12:00:00Z");
   assert.equal(l.endedAt({ completedAt: "2026-10-25T11:00:00Z" }, now), Date.parse("2026-10-25T11:00:00Z"));
@@ -700,13 +687,13 @@ test("a finish and resolution share one read only when the answer is visible", a
     f.setThread({ ...busy("Q", "q1"), pendingRuntimeRequest: req }, projection);
     f.start();
     await f.waitFor(() => f.posts.length === 1 && /watching 1 thread/.test(f.out));
-    const before = f.reads("Q");
+    const before = f.wholeReads("Q");
     f.update(idle("Q", "q1"), { ...projection, runs: [{ ...run, status: "completed", completedAt: now() }],
       runtimeRequests: [{ ...req, status: "resolved", answers: { choice: "Blue" }, resolvedAt: now() }] });
     await f.waitFor(() => f.posts.length === 3);
     assert.deepEqual(f.posts.map(e => e.event), ["request.opened", "thread.finished", "request.resolved"]);
     assert.deepEqual(f.posts[2].answers, { choice: "Blue" });
-    assert.equal(f.reads("Q") - before, 1);
+    assert.equal(f.wholeReads("Q") - before, 1);
   } finally { await f.close(); }
 });
 
@@ -1506,10 +1493,10 @@ test("catch-up, live: a thread with many old runs is read once, not once per run
     const runs = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, ordinal: i, status: "completed", startedAt: "2026-11-07T04:00:00Z", completedAt: isoNow() }));
     f.setThread(doneT("A", "r11"), { runs, turnItems: [] });
     await fakeT3.sleep(50);
-    const before = f.reads("A");
+    const before = f.wholeReads("A");
     f.start(); await f.waitFor(() => f.posts.length >= 1, 9000, "summary"); await fakeT3.sleep(300);
     assert.deepEqual(f.posts.map((e) => [e.event, e.count]), [["thread.missed.summary", 12]]);
-    assert.equal(f.reads("A") - before, 1, "one read of the thread for its 12 runs");
+    assert.equal(f.wholeReads("A") - before, 1, "one read of the thread for its 12 runs");
   } finally { await f.close(); }
 });
 

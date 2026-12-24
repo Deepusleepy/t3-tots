@@ -2,7 +2,7 @@
 // Contract: exact id, else an id prefix of 8+ characters, else one exact title, else one title containing the words
 // (newest updatedAt first). Several matches: AMBIGUOUS, never a guess. A short hex-like prefix says it needs 8+ characters.
 // NOT_FOUND names t3q.py. strongMatch is an id, an 8+ prefix, or an exact title, so a partial title still checks the archive.
-// lookupThread asks loadArchived() (an array of threads) only when the first list has no strong match.
+// lookupThread asks loadArchived() (an array of threads) only when the first list has no strong match; with unique (for changes), unless it has the full id.
 // A failed read is appended to NOT_FOUND; a weak match already in hand is kept; AMBIGUOUS is left as it is.
 "use strict";
 const net = require("net"), os = require("os");
@@ -58,7 +58,7 @@ const norm = (s) => String(s == null ? "" : s).toLowerCase().replace(/\s+/g, " "
 const idLike = (q) => /^[A-Za-z0-9_:-]{8,}$/.test(String(q)); // no whitespace, 8+ chars; colons allowed (thread:project:…)
 const strongMatch = (t, q) => { q = String(q); return t.id === q || (q.length >= 8 && String(t.id).startsWith(q)) || norm(t.title) === norm(q); };
 function pickThread(all, q) {
-  q = String(q);
+  q = String(q); if (!norm(q)) throw new Error("USAGE: the thread id or title is blank");
   const list = (m) => m.slice(0, 8).map((t) => `${t.id}  ${t.title}`).join("\n  ");
   const amb = (m) => { throw new Error(`AMBIGUOUS: ${m.length} threads match "${q}". Pass the full id:\n  ${list(m)}`); };
   const exact = all.find((t) => t.id === q); if (exact) return exact;
@@ -82,18 +82,19 @@ function archiveUnchecked(err, readErr) {
   const why = String(readErr && readErr.message != null ? readErr.message : readErr).slice(0, 160);
   return new Error(`${err.message} (T3's archived threads couldn't be checked: ${why})`);
 }
-async function lookupThread(q, listed, loadArchived) {
+async function lookupThread(q, listed, loadArchived, { unique = false } = {}) {
   q = String(q);
   let hit = null, miss = null;
-  try { hit = pickThread(listed, q); if (strongMatch(hit, q)) return hit; } catch (e) { miss = e; }
+  try { hit = pickThread(listed, q); if (hit.id === q || (!unique && strongMatch(hit, q))) return hit; } catch (e) { if (!norm(q)) throw e; miss = e; }
   let archived;
-  try { archived = await loadArchived(); } catch (err) {
+  try { archived = await loadArchived(); if (!Array.isArray(archived)) throw new Error("T3 returned no list"); } catch (err) {
+    if (unique) throw new Error(`ARCHIVE_UNREAD: T3's archived threads couldn't be checked, so "${q}" could mean more than one thread. Pass the full id of an active thread, or try again. (${String(err.message).slice(0, 160)})`);
     if (hit) return hit;
     throw archiveUnchecked(miss, err);
   }
   const seen = new Set(listed.map((t) => t.id));
   const combined = [...listed];
-  for (const t of archived || []) {
+  for (const t of archived) {
     if (seen.has(t.id)) continue;
     seen.add(t.id);
     combined.push(t);
@@ -190,4 +191,51 @@ function maskFields(value, key, mask) {
 }
 const redactValue = (value, key = "") => maskFields(value, key, redact);
 const cleanEvent = (value, key = "") => maskFields(value, key, clean);
-module.exports = { withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };
+const threadPath = (id) => `/api/orchestration/threads/${encodeURIComponent(id)}`;
+async function recentThread(request, id, holds) {
+  const response = await request(`${threadPath(id)}/bounded`);
+  if (!response.ok) return null;
+  const { projection } = await response.json().catch(() => ({}));
+  return projection && holds(projection) ? projection : null;
+}
+const itemText = (item) => item.text ?? item.content ?? (item.message && item.message.text);
+const isReply = (item) => item.type === "assistant_message" && typeof itemText(item) === "string" && /\S/.test(itemText(item));
+const ownRows = (projection) => (projection.visibleTurnItems || []).filter((row) => row.visibility === "local").map((row) => row.item);
+const byOrdinal = (projection) => [...(projection.runs || [])].sort((a, b) => a.ordinal - b.ordinal);
+const unbroken = (runs) => runs.every((run, i) => !i || run.ordinal === runs[i - 1].ordinal + 1);
+const neverSent = (run) => run.status === "cancelled" && !run.startedAt;
+const isHidden = (run) => run.status === "queued" || run.status === "rolled_back";
+const holdsEveryMessage = (projection) => { const runs = byOrdinal(projection); return unbroken(runs) && !runs.some(isHidden); };
+function holdsLastReply(projection) {
+  const reply = (projection.turnItems || []).findLast(isReply), run = reply && (projection.runs || []).find((r) => r.id === reply.runId);
+  return !!run && holdsRunsAfter(projection, run) && !projection.runs.some((r) => r.status === "rolled_back");
+}
+const holdsRunsAfter = (projection, run) => unbroken(byOrdinal(projection).filter((r) => r.ordinal >= run.ordinal));
+function holdsRequestCard(projection, request) {
+  return ownRows(projection).some((item) => item.requestId === request.id && (item.type === "user_input_request" || item.type === "approval_request"));
+}
+const latestOf = (projection, picks) => byOrdinal(projection).filter(picks).at(-1);
+const startsBefore = (projection, run) => { const ordinals = new Map((projection.runs || []).map((r) => [r.id, r.ordinal])); return ownRows(projection).some((item) => ordinals.get(item.runId) < run.ordinal); };
+function holdsLastStartedRun(projection) {
+  const run = latestOf(projection, (r) => r.startedAt);
+  return !!run && run.status !== "rolled_back" && holdsRunsAfter(projection, run) && startsBefore(projection, run);
+}
+function holdsLastTurnCount(projection, isSettled) {
+  const run = latestOf(projection, isSettled);
+  return !!run && holdsRunsAfter(projection, run) && (projection.checkpoints || []).some((c) => c.runId === run.id && c.appRunOrdinal > 0 && (c.status === "ready" || c.status === "missing"));
+}
+function holdsRunEnd(projection, run) {
+  const own = (projection.turnItems || []).filter((item) => item.runId === run.id);
+  const needsError = run.status === "failed" || run.status === "error";
+  if (own.some(isReply) && (!needsError || own.some((item) => item.type === "error"))) return true;
+  return startsBefore(projection, run);
+}
+function holdsRunsSince(projection, since) {
+  const rows = ownRows(projection), runs = byOrdinal(projection);
+  if (!rows.length || !(Date.parse(rows[0].startedAt) < since)) return false;
+  const first = runs.findIndex((run) => run.id === rows.find((item) => item.runId)?.runId);
+  if (first < 0) return false;
+  const shown = runs.slice(first);
+  return unbroken(shown) && shown.every((run) => !run.completedAt || Date.parse(run.completedAt) < since || holdsRunEnd(projection, run));
+}
+module.exports = { threadPath, recentThread, neverSent, holdsLastReply, holdsEveryMessage, holdsRequestCard, holdsRunsAfter, holdsLastStartedRun, holdsLastTurnCount, holdsRunEnd, holdsRunsSince, withFileLock, LIVE_RUN, homeRedactor, SECRET_KEYS, RED, PEM, CRED_KEY, redact, clean, redactValue, cleanEvent, norm, idLike, strongMatch, pickThread, archiveUnchecked, lookupThread, canonicalHost, localInterfaceHosts, validateRuntime };

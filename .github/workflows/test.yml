@@ -56,7 +56,7 @@ jobs:
           python - <<'PY'
           import sys
           for f in ["tools/t3q.py", "tools/cleanup/scan.py", "tools/cleanup/make_report.py", "tools/report/report.py",
-                    "scripts/make-manifest.py", "scripts/scan-private.py", "scripts/sync-skills"]:
+                    "scripts/make-manifest.py", "scripts/t3tots_fetch.py", "scripts/scan-private.py", "scripts/sync-skills"]:
               compile(open(f, encoding="utf-8").read(), f, "exec")
           for f in ["tools/windows/t3ctl.cmd", "tools/windows/t3listen.cmd"]:
               d = open(f, "rb").read()

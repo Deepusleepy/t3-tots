@@ -15,7 +15,7 @@ This file is complete for a webhook run: don't read t3-tots-rules or t3-phone-an
 ## A question (`request.opened` with `questions`)
 1. `answerable: false`, or no questions: one line telling the user to answer it in T3. Stop.
 2. One short briefing: what the thread is doing and what it asks about, in one or two sentences from `title`, `project`, `machine` and `context`. No options and no recommendation in it.
-3. Each question as its own card, one at a time, in order; the next one after the user answers. Card title: `header`. Option labels exactly as given, each `description` if it fits, several choices if `multiSelect`, a typed-answer choice only if `allowCustomAnswer`. Nothing pre-selected.
+3. Each question as its own card, one at a time, in order; the next one after the user answers. Card title: `header`. Option labels exactly as given, each `description` if it fits, several choices if `multiSelect` (at least `minSelections` of them, when given), a typed-answer choice only if `allowCustomAnswer`. Nothing pre-selected.
 4. Keep each pick by question `id`. When every required question has one (`required` is true unless it says false), answer once with the command under "Commands".
 Never reuse an earlier pick, and never answer a question the user didn't see.
 
@@ -32,7 +32,7 @@ A choice you put to the user yourself also goes on a card, never in prose.
 Call ListMachines for `machine` (ask if none matches). Run from its tools folder (in memory, else `~/t3-tots`) using `node t3ctl` with full ids and single-quoted values (`'\''` in zsh/bash, `''` in PowerShell).
 - Offline computer with a "T3 routes" connector: answer a **question** via `t3_pending_request` (`respond` with exact picks, then `read` to verify; its close event says `answeredHere: false`, so send nothing). Never approve or decline via MCP: tell the user to handle it in T3 Code.
 - One question: `node t3ctl answer --thread '<threadId>' --request '<requestId>' --pick '<exact label>'` (or `--text '<words>'`).
-- Several questions / multi-select: one call with `--answers '{"<id>": "<label>", "<id>": ["<label>", "<label>"], "<id>": "<words>"}'`.
+- Several questions / multi-select: one call with `--answers '{"<id>": "<label>", "<id>": ["<label>", "<label>"], "<id>": "<words>"}'`. Windows PowerShell loses JSON quotes: write the JSON to a file and pass `--answers-file <file>`.
 - Approval: add the `--decision` flags above to `node t3ctl answer --thread '<threadId>'`.
 
 | Output | Do |
@@ -41,6 +41,7 @@ Call ListMachines for `machine` (ask if none matches). Run from its tools folder
 | `NOT_PENDING` | Already answered/closed; say so and drop the card |
 | `NOT_ANSWERABLE` | Run ended; offer a follow-up, never send unasked |
 | Option/label error | Show options again |
+| `NOT_ANSWERED` | The request closed first and the answer wasn't used; say so |
 | `NEEDS_USER_APPROVAL` | Nothing sent; get the user's yes for that request first |
 | `AMBIGUOUS`, `USAGE` | Nothing sent; ask, never guess an id |
 | Timeout / unclear | Check `node t3ctl pending --thread '<threadId>'` before retrying |
