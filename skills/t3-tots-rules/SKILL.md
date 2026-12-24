@@ -92,6 +92,8 @@ Any other agent (Claude Code, Codex, Cursor, etc.) runs on one computer:
 | Memory | Ask, or use the notes file the user names |
 | Phone answers (`t3listen`) | Skip unless the user gives a webhook |
 
+The host app is a saved fact, never a guess. Setup saves the note "T3 Tots host" with the app name. With no note, act as the "Other agents" column above. An OpenBot agent reads t3-reference "Host table" instead: it names the OpenBot tool for each row.
+
 ## Computers
 Grok Bot only (see "Grok Bot only"). Call ListMachines every run. Never hard-code machine ids or home paths. The default scope is every connected computer with T3 data, run in parallel and labelled by name. Narrow it only when the user names one ("mac only"). To create things, use the computer the user names, else the one their message came from. Say which computers were offline, once per outage, then check quietly until each is back. Keep a Mac awake (`caffeinate -dimsu -w <pid>` tied to the job, or ask the user to change the setting) when a watch or delegated run must last overnight.
 

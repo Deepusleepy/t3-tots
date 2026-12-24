@@ -276,8 +276,8 @@
    "path": "skills/t3-getting-started/SKILL.md",
    "dest": "t3-getting-started/SKILL.md",
    "kind": "skill",
-   "bytes": 16188,
-   "sha256": "1fd8aa0f5aa1dcd8d7413dd6a503cf621e771b96ef548fb8874aba7f073977e4"
+   "bytes": 16279,
+   "sha256": "d9681220604c22f19d57bd269ec04470041339c8a9c852dd5eb2730d4abc9fa3"
   },
   {
    "path": "skills/t3-handoff/SKILL.md",
@@ -290,8 +290,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 26323,
-   "sha256": "dcb9ea254f716355863b5da1e7cb283c1a4509f8ef48dad0899ce2e016ca2390"
+   "bytes": 26518,
+   "sha256": "10a8b3b0cb8eb98112f6b6a30d18fa06dd176b92d13e5a9a143e1ea340c08953"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -304,8 +304,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 13022,
-   "sha256": "3d7146c53e363922879bbb6c910db3856530167372a6a7aa5e2c9b55ea7306cb"
+   "bytes": 17478,
+   "sha256": "d11276fa64a91693ebf80d07a92ed88ff3ddb2ebac9faf5f08a588c0a450c8e2"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",
@@ -332,15 +332,15 @@
    "path": "skills/t3-reference/SKILL.md",
    "dest": "t3-reference/SKILL.md",
    "kind": "skill",
-   "bytes": 11918,
-   "sha256": "42c8b9039e391c26e48e6eb4a98aea72cef27acae75acdd621fd7988c89d43b3"
+   "bytes": 15613,
+   "sha256": "b831cd1056f69b717d78da6e5a78d71a013b1accfc3b1788bd0849d911813ee0"
   },
   {
    "path": "skills/t3-routes/SKILL.md",
    "dest": "t3-routes/SKILL.md",
    "kind": "skill",
-   "bytes": 7533,
-   "sha256": "6d9fbda639e58a95b2590d1b4fd147e9ab711c7edb7c6b81141f1ab6c05b21db"
+   "bytes": 7676,
+   "sha256": "26652d941d83955cfa173ac6517b1ec31b919b7d7e42036be62e36da03d25b4a"
   },
   {
    "path": "skills/t3-save-learnings/SKILL.md",
@@ -381,8 +381,8 @@
    "path": "skills/t3-tots-rules/SKILL.md",
    "dest": "t3-tots-rules/SKILL.md",
    "kind": "skill",
-   "bytes": 19545,
-   "sha256": "06b264bf611c2adbe185b8bdcf976bfbeb024769604a7100e0739f97c7be2f0a"
+   "bytes": 19798,
+   "sha256": "686db980adc142083633fbdbc73c1368ae48236226c8530e7af03ca5f1f49ba4"
   },
   {
    "path": "skills/t3-update/SKILL.md",

@@ -13,6 +13,8 @@ Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use t
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. The box sync plan stays in `/workspace/t3-tots-skill-sync/`. On computers, update only existing T3 Tots installations. Leave all other skills alone.
 
 ## Box copy
+An OpenBot agent needs no box copy: it runs `cleanup/scan.py` from its own tools folder and writes to `<tools folder>/out/` (t3-reference "Host table"). The HTML report helpers stay on the box.
+
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
 f=/workspace/t3tots_fetch.py; h=17df7aa8da0d3189e74a8273f3788f0ef2a657dc077e6149d971d0876d18c795; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/
