@@ -31,7 +31,7 @@ goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import concurrent.futures, difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
 REPO = "Deepusleepy/t3-tots"; PIN = "v1.6.1"
 PINNED = {
- "tools/t3q.py": ["t3q.py", "7b139a42674d806ffde9e449aabac091a48dd26964f6b9799b9076d804f53877"],
+ "tools/t3q.py": ["t3q.py", "28b9cdec131ba5929696da022b9f42439fbf99a819f2f1052a0106eca637566e"],
  "tools/thread-match.js": ["thread-match.js", "832611b585695ee3c48f26672f6d04b4f7393a4e8980e1da97a04924ca28057d"],
  "tools/t3ctl": ["t3ctl", "148daa5ae8e34fcd31880ca19046910f0328d331952b6a25d1cf5d2651e5df7d"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],

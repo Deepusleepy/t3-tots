@@ -201,17 +201,15 @@ def waiting():
     activity, joins = (ACT, "") if indexed else (GROUPED_ACT, ACT_JOIN)
     shown, params = ("1", ()) if ALL else (SHOWN_BY_DEFAULT, (json.dumps(list(STARTED)),))
     rows = q(f"""with active as {_MAT}(
-     select t.thread_id, t.project_id, t.title, coalesce(json_extract(t.payload_json,'$.creationSource'),'?') src, {activity} act
+     select t.thread_id, t.project_id, t.title, {activity} act
      from {TH} t {joins} where {touched_since(DAYS, indexed)} and t.archived_at is null and t.deleted_at is null and {shown}
     )
-    select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act, t.src,
-     (select 1 from {RQ} x where x.thread_id=t.thread_id and {ASKS_USER} limit 1)
+    select t.thread_id, coalesce(p.title,'(no project)'), t.title, t.act
     from active t left join projection_projects p on p.project_id=t.project_id
     where t.act >= ? order by t.act desc""", (*params, since(DAYS)))
-    keep = [r for r in rows if ALL or not spawned(r[4], r[0]) or r[5]]
-    details = _thread_details([r[0] for r in keep], indexed, with_pend_list=True)
+    details = _thread_details([r[0] for r in rows], indexed, with_pend_list=True)
     n = 0
-    for tid, proj, title, upd, src, _ in keep:
+    for tid, proj, title, upd in rows:
         det = details.get(tid)
         if det is None: continue
         run, pend, blocks, last, settled = det

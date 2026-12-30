@@ -12,8 +12,8 @@
    "path": "tools/t3q.py",
    "dest": "t3q.py",
    "kind": "tool",
-   "bytes": 46538,
-   "sha256": "7b139a42674d806ffde9e449aabac091a48dd26964f6b9799b9076d804f53877",
+   "bytes": 46302,
+   "sha256": "28b9cdec131ba5929696da022b9f42439fbf99a819f2f1052a0106eca637566e",
    "targets": [
     "macos",
     "linux",
@@ -235,7 +235,7 @@
    "dest": "t3tots_fetch.py",
    "kind": "fetcher",
    "bytes": 43339,
-   "sha256": "6070db599ffa2417b1d6b14b26dff8945b92513d3433abbbacce1f05eb4ff701"
+   "sha256": "06947e164b91a17082ccda8f6595015ae638d52a7c3cb13d63f74e13a5fd3201"
   },
   {
    "path": "skills/t3-checkup/SKILL.md",
@@ -291,7 +291,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 26323,
-   "sha256": "2d8ec788ea679ed51d36326a1a3c37ed5e9ccf2b1fd7a208da3b8e5a5d1fcbef"
+   "sha256": "ff6cbb7bed29afef91b5574611bd89efb41e0ab8f6843dd0edd7fb6edca65d49"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",

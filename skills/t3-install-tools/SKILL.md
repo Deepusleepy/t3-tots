@@ -15,7 +15,7 @@ The box copy needs no approval. Writing to a user's computer needs their yes; th
 ## Box copy
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
-f=/workspace/t3tots_fetch.py; h=6070db599ffa2417b1d6b14b26dff8945b92513d3433abbbacce1f05eb4ff701; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/
+f=/workspace/t3tots_fetch.py; h=06947e164b91a17082ccda8f6595015ae638d52a7c3cb13d63f74e13a5fd3201; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/
 ok(){ [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$h" ]; }
 ok "$f" || { p=$(mktemp "$f.XXXXXX") && curl -fsSL -o "$p" "${u}scripts/t3tots_fetch.py" && { ok "$p" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$p" "$f"; rm -f "$p"; }
 ok "$f" && echo "OK fetcher"
