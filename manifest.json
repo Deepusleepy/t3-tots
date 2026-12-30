@@ -206,8 +206,8 @@
    "path": "tools/cleanup/make_report.py",
    "dest": "cleanup/make_report.py",
    "kind": "tool",
-   "bytes": 16065,
-   "sha256": "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673",
+   "bytes": 16210,
+   "sha256": "301ea1ebc3c8dc2526db08cb650f755fd5a4d630e63d211a6c05738f05467a89",
    "targets": [
     "macos",
     "linux",
@@ -235,7 +235,7 @@
    "dest": "t3tots_fetch.py",
    "kind": "fetcher",
    "bytes": 43339,
-   "sha256": "7f70dd86dc4bba026290a26fd15eb3d70effa35a4cb54508d179def71e9840bd"
+   "sha256": "34601d5b30689873ce61e0c09bfef30d542df797489c074d227c2b0d0377cc94"
   },
   {
    "path": "skills/t3-checkup/SKILL.md",
@@ -291,7 +291,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 26323,
-   "sha256": "146a1686864605ac5dbeca2abac36443be80137423e321f63365c4719c9b3597"
+   "sha256": "330ff3cec707a6a83c958bcbcfde326a5b64af8cd6c901e3a1845c8bd65f22f0"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
