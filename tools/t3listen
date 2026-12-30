@@ -15,7 +15,7 @@ const argv = process.argv.slice(2), cmd = argv[0] && !argv[0].startsWith("--") ?
 const optv = (f) => { // --key value or --key=value, like t3ctl
   const eq = argv.find((a) => a.startsWith(f + "=")); if (eq !== undefined) return eq.slice(f.length + 1) || undefined;
   const i = argv.indexOf(f); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : undefined; };
-const DRY = flag("--dry-run"), ONCE = flag("--once"), TOLOG = flag("--log"), VERBOSE = flag("--verbose");
+const DRY = flag("--dry-run") || flag("--dry-run=true"), ONCE = flag("--once"), TOLOG = flag("--log"), VERBOSE = flag("--verbose");
 let logBytes = null, heldLines = "", heldLinesTimer = null;
 const logLine = (a) => `${new Date().toISOString()} ${a.join(" ")}`;
 function log(...a) {
@@ -1751,8 +1751,7 @@ function projectRef(q, projects) { // a project named by title or id -> { id, ti
 }
 async function ruleFromArgs() {
   const names = optAll("--project"), ev = optv("--events"), th = optv("--threads"), rule = {};
-  if (!ev && argv.some((a) => a === "--events" || a.startsWith("--events="))) die("USAGE", `--events takes ${EVENT_GROUPS.join(", ")}`);
-  if ((th !== undefined || argv.some((a) => a === "--threads" || a.startsWith("--threads="))) && !THREAD_KINDS.includes(th)) die("USAGE", "--threads takes tots (threads T3 Tots started, and their sub-tasks) or others (every other thread)");
+  if (th && !THREAD_KINDS.includes(th)) die("USAGE", "--threads takes tots (threads T3 Tots started, and their sub-tasks) or others (every other thread)");
   if (th) rule.threads = th;
   if (names.length) { const all = await t3Projects(); rule.projects = names.map((n) => projectRef(n, all)); }
   if (ev) { rule.events = ev.split(",").map((x) => x.trim()).filter(Boolean); const bad = rule.events.find((x) => !EVENT_GROUPS.includes(x)); if (bad || !rule.events.length) die("USAGE", `--events takes ${EVENT_GROUPS.join(", ")}`); }
@@ -1864,6 +1863,27 @@ async function previewFinish() { // print the run-end event the listener would s
   console.log("PREVIEW payload (not sent) " + JSON.stringify(e, null, 1));
 }
 
+function checkOptions() {
+  const switches = new Set(["--once", "--log", "--approvals", "--allow-remote", "--verbose", "--everything", "--replace"]);
+  const values = new Set(["--bot", "--project", "--thread", "--threads", "--events", "--machine", "--timeout", "--skip-stale"]);
+  const seen = new Set();
+  for (const [i, arg] of argv.entries()) {
+    if (!arg.startsWith("--")) continue;
+    const [key] = arg.split("=", 1);
+    if (key === "--dry-run") {
+      if (![key, "--dry-run=true", "--dry-run=false"].includes(arg)) die("USAGE", "use --dry-run, --dry-run=true or --dry-run=false");
+    } else if (values.has(key)) {
+      const value = arg === key ? argv[i + 1] : arg.slice(key.length + 1);
+      if (!value?.trim() || (arg === key && value.startsWith("--"))) {
+        if (key === "--threads") die("USAGE", "--threads takes tots or others");
+        die("USAGE", `${key} needs a value`);
+      }
+    } else if (!switches.has(arg)) die("USAGE", "unknown listener option or unexpected option value");
+    if (key !== "--project" && seen.has(key)) die("USAGE", `give ${key} only once`);
+    seen.add(key);
+  }
+}
+
 const DRY_UNSUPPORTED = new Set(["setup", "install", "uninstall", "bot", "subscribe", "unsubscribe"]);
 const USAGE = `t3listen [run] [--dry-run] [--once [--timeout s]] [--approvals] [--log] [--verbose] [--allow-remote]   follow T3 and POST question events to the webhook
 t3listen setup [--machine name]   read the webhook URL (line 1) and 'Name: value' header lines from stdin into listen.json (private)
@@ -1875,6 +1895,7 @@ t3listen preview-finish --thread id|title   print the run-end event for a thread
 t3listen install [--approvals] [--allow-remote] | uninstall | status   start at login (macOS LaunchAgent, Windows logon task, Linux systemd --user). T3_ALLOW_REMOTE=1 at install time is saved as --allow-remote`;
 if (require.main !== module) module.exports = { winListenerFilter, skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, staleClosing, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, autostartEnv, installArgs, canonicalHost, startsLastHour, loadStarted, pruneThreadMaps, keepWithLineage };
 else {
+  checkOptions();
   if (DRY && DRY_UNSUPPORTED.has(cmd)) die("DRY_RUN_UNSUPPORTED", `${cmd} changes this computer; remove --dry-run to apply`);
   ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });
 }

@@ -126,6 +126,31 @@ test("bots, live: a question's close goes to the bots that got its opening", asy
     assert.deepEqual(f.posts, [], "the main bot unsubscribed from this project and got neither");
   } finally { await f.close(); }
 });
+test("listener options cannot turn a preview or a typo into a post or bot removal", async () => {
+  const f = await startFake();
+  try {
+    const config = path.join(f.dir, "listen.json");
+    f.writeConfig({ bots: { site: { url: "https://site.example/hook" } } });
+    const before = require("fs").readFileSync(config, "utf8");
+    const preview = await f.cli(["test", "--dry-run=true"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /DRY-RUN payload/);
+    for (const args of [
+      ["test", "--dry-run=maybe"], ["test", "--dry-run=false", "--dry-run=true"], ["test", "--dryrun"],
+      ["test", "--bot"], ["bot", "remove", "site", "--dry-run=true"], ["bot", "remove", "site", "--force"],
+      ["unsubscribe", "main", "--project", "proj", "--event", "finished"],
+    ]) {
+      const result = await f.cli(args);
+      assert.equal(result.status, 1, args.join(" "));
+      assert.match(result.stderr, /^(USAGE|DRY_RUN_UNSUPPORTED):/);
+    }
+    assert.equal(f.hits, 0);
+    assert.equal(require("fs").readFileSync(config, "utf8"), before);
+    assert.equal((await f.cli(["test", "--dry-run=false"])).status, 0);
+    assert.equal(f.hits, 1);
+  } finally { await f.close(); }
+});
+
 test("bot commands: add, list, subscribe and unsubscribe edit listen.json, look projects up in T3, and never print a URL or key", async () => {
   const f = await startFake();
   try {

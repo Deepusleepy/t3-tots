@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 151441,
-   "sha256": "8af2234cbcf78d1818b4ec71d2fdade4bf25e33f80f167a29fd4dcc2fe5c278a",
+   "bytes": 152384,
+   "sha256": "f6710fb93802657efade2a0b4ae848209192e21e7e841c06f587f3a965d19e79",
    "targets": [
     "macos",
     "linux",
@@ -235,7 +235,7 @@
    "dest": "t3tots_fetch.py",
    "kind": "fetcher",
    "bytes": 43339,
-   "sha256": "17df7aa8da0d3189e74a8273f3788f0ef2a657dc077e6149d971d0876d18c795"
+   "sha256": "6070db599ffa2417b1d6b14b26dff8945b92513d3433abbbacce1f05eb4ff701"
   },
   {
    "path": "skills/t3-checkup/SKILL.md",
@@ -291,7 +291,7 @@
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
    "bytes": 26323,
-   "sha256": "dcb9ea254f716355863b5da1e7cb283c1a4509f8ef48dad0899ce2e016ca2390"
+   "sha256": "2d8ec788ea679ed51d36326a1a3c37ed5e9ccf2b1fd7a208da3b8e5a5d1fcbef"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
