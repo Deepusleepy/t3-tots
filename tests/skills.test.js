@@ -4,7 +4,9 @@ const fs = require("fs"), os = require("os"), path = require("path"), crypto = r
 const { execFileSync, spawnSync } = require("child_process");
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "t3tots-skills-"));
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "t3tots-skills-"));
+test.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+const tmp = () => fs.mkdtempSync(path.join(sandbox, "case-"));
 // A tools folder with only t3ctl in it (no token), so backups land in this temp folder.
 const toolsDir = tmp(); fs.copyFileSync(path.join(__dirname, "..", "tools", "t3ctl"), path.join(toolsDir, "t3ctl")); fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(toolsDir, "thread-match.js"));
 const run = (...a) => { try { return { code: 0, out: execFileSync(process.execPath, [path.join(toolsDir, "t3ctl"), "skills", ...a], { encoding: "utf8", stdio: "pipe" }) }; }
@@ -240,7 +242,7 @@ test("the README download block works in a folder that already holds an older ar
   const block = read(__dirname, "..", "README.md").match(/```sh\n([^`]*gh release download[^`]*)```/)[1].split("\n").filter((l) => !l.startsWith("node ")).join("\n");
   const probe = spawnSync("sh", ["-c", "command -v tar && command -v mktemp"], { encoding: "utf8" });
   if (probe.status !== 0) return t.skip("no sh with tar");
-  const dir = tmp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); const start = path.join(dir, "start"), temp = path.join(dir, "temp"); fs.mkdirSync(start); fs.mkdirSync(temp);
+  const dir = tmp(), start = path.join(dir, "start"), temp = path.join(dir, "temp"); fs.mkdirSync(start); fs.mkdirSync(temp);
   const pack = 'pack(){ mkdir "t3-tots-$1"; echo "$1" > "t3-tots-$1/VERSION"; tar czf "t3-tots-$1.tar.gz" "t3-tots-$1"; rm -r "t3-tots-$1"; }\n';
   const script = `set -e\n${pack}pack 1.0.0\ngh(){ pack 1.0.1; }\n${block}\ncat VERSION\n`;
   const r = spawnSync("sh", ["-c", script], { encoding: "utf8", cwd: start, env: { ...process.env, TMPDIR: temp.replace(/\\/g, "/") } });

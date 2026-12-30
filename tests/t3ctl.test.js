@@ -4,6 +4,7 @@ const suite = [];
 const test = (...a) => suite.push(a);
 const assert = require("node:assert/strict");
 const path = require("path");
+const fs = require("node:fs");
 const t = require(path.join(__dirname, "..", "tools", "t3ctl"));
 const { fakeT3 } = require("./fake-t3");
 
@@ -534,9 +535,14 @@ test("pr: linked PRs overlap, keep link order and isolate failed checks", async 
   } finally { clearTimeout(limit); f.close(); }
 });
 
-test("files: a file reached through a linked folder that points outside the project is not copied", async () => {
-  const fs = require("fs"), os = require("os");
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-files-"));
+function projectDir(ctx, prefix) {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), prefix));
+  ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("files: a file reached through a linked folder that points outside the project is not copied", async (ctx) => {
+  const base = projectDir(ctx, "t3ctl-files-");
   const root = path.join(base, "project"), outside = path.join(base, "outside");
   fs.mkdirSync(root); fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside, "private.txt"), "not part of the project");
@@ -558,9 +564,8 @@ test("files: a file reached through a linked folder that points outside the proj
     assert.ok(!fs.existsSync(path.join(t3.tmp, "out", "linked", "private.txt")), "the outside file was copied");
   } finally { t3.close(); }
 });
-test("insideProject: real paths decide; the root itself and sibling folders with a shared prefix are outside", () => {
-  const fs = require("fs"), os = require("os");
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-inside-"));
+test("insideProject: real paths decide; the root itself and sibling folders with a shared prefix are outside", (ctx) => {
+  const base = projectDir(ctx, "t3ctl-inside-");
   const root = path.join(base, "app"), sibling = path.join(base, "app-secrets");
   fs.mkdirSync(path.join(root, "src"), { recursive: true }); fs.mkdirSync(sibling);
   fs.writeFileSync(path.join(root, "src", "a.txt"), "x"); fs.writeFileSync(path.join(sibling, "b.txt"), "x");
@@ -624,9 +629,8 @@ test("archive and unarchive: idle threads only, archived threads found through T
   } finally { t3.close(); }
 });
 
-test("files: a file that only changed during the run is listed but copied only when picked with --include", async () => {
-  const fs = require("fs"), os = require("os");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-include-"));
+test("files: a file that only changed during the run is listed but copied only when picked with --include", async (ctx) => {
+  const root = projectDir(ctx, "t3ctl-include-");
   fs.writeFileSync(path.join(root, "made.txt"), "the thread wrote this");
   fs.writeFileSync(path.join(root, "other.txt"), "another session wrote this");
   const project = { id: "proj-include-1", title: "Include", workspaceRoot: root };
@@ -675,9 +679,8 @@ test("modelSel: --effort uses each provider's own effort option name", () => {
     assert.deepEqual(t.modelSel({ effort: "high" }, { instanceId, model: "m" }, null).options, [{ id: key, value: "high" }], instanceId);
 });
 
-test("files: a hard link inside the project is held back until the user picks it, since its content may live elsewhere", async () => {
-  const fs = require("fs"), os = require("os");
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-hardlink-"));
+test("files: a hard link inside the project is held back until the user picks it, since its content may live elsewhere", async (ctx) => {
+  const base = projectDir(ctx, "t3ctl-hardlink-");
   const root = path.join(base, "app"), outside = path.join(base, "outside");
   fs.mkdirSync(root); fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside, "notes.txt"), "OUTSIDE-NOTES");

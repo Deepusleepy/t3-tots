@@ -41,9 +41,15 @@ def run(script, *a, dst, env=None):
     return subprocess.run([sys.executable, str(script), *a], capture_output=True, text=True, env=e)
 
 
+def temp_dir(test, prefix):
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    test.addCleanup(directory.cleanup)
+    return pathlib.Path(directory.name)
+
+
 class Fetcher(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-fetch-")); self.f = fetcher(self.tmp); self.dst = self.tmp / "box"
+        self.tmp = temp_dir(self, "t3tots-fetch-"); self.f = fetcher(self.tmp); self.dst = self.tmp / "box"
 
     def test_pins_match_this_release(self):
         pin = re.search(r'PIN = "([^"]*)"', FETCHER).group(1)
@@ -387,7 +393,7 @@ try {{
 
 class SyncSkills(unittest.TestCase):
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-sync-test-"))
+        self.tmp = temp_dir(self, "t3tots-sync-test-")
         self.repo = self.tmp / "repo"
         for d in ("scripts", "tools"):
             shutil.copytree(ROOT / d, self.repo / d)
@@ -400,7 +406,7 @@ class SyncSkills(unittest.TestCase):
 
     def sync(self, *a):
         env = {k: v for k, v in os.environ.items() if k != "T3TOTS_PRIVATE_WORDS"}
-        env["HOME"] = str(self.tmp)  # no private-words file
+        env.update(HOME=str(self.tmp), TMPDIR=str(self.tmp))
         return subprocess.run([sys.executable, str(self.repo / "scripts" / "sync-skills"), "--from", str(self.live), *a], capture_output=True, text=True, env=env)
 
     def test_copies_and_normalizes_only_line_endings(self):
@@ -463,7 +469,7 @@ class ScanPrivate(unittest.TestCase):
         import importlib.util
         spec = importlib.util.spec_from_file_location("scan_private", ROOT / "scripts" / "scan-private.py")
         self.m = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.m)
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-scan-"))
+        self.tmp = temp_dir(self, "t3tots-scan-")
 
     def hits(self, text):
         f = self.tmp / "x.md"; f.write_text(text + "\n"); return self.m.scan([f], [])
@@ -611,44 +617,37 @@ class SmallTools(unittest.TestCase):
             r = subprocess.run([sys.executable, str(ROOT / "tools/report/report.py"), "in.json", "out.html", *extra], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1); self.assertIn("usage:", r.stderr); self.assertNotIn("Traceback", r.stderr)
 
+    def manifest_copy(self):
+        copy = temp_dir(self, "t3tots-manifest-")
+        for d in ("scripts", "tools", "skills"):
+            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
+        for f in ("VERSION", "manifest.json"):
+            shutil.copy(ROOT / f, copy)
+        return copy
+
     def test_make_manifest_works_without_git_installed(self):
-        no_git = {**os.environ, "PATH": tempfile.mkdtemp(prefix="t3tots-no-git-")}
+        no_git = {**os.environ, "PATH": str(temp_dir(self, "t3tots-no-git-"))}
         check = lambda root: subprocess.run([sys.executable, str(root / "scripts" / "make-manifest.py"), "--check"], capture_output=True, text=True, env=no_git)
         r = check(ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("manifest ok", r.stdout)
-        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-"))
-        for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
-        for f in ("VERSION", "manifest.json"):
-            shutil.copy(ROOT / f, copy)
+        copy = self.manifest_copy()
         (copy / "tools" / "loose.py").write_text("print('not in TOOLS')\n")
         r = check(copy)
         self.assertEqual(r.returncode, 1); self.assertIn("UNLISTED_TOOL", r.stdout + r.stderr); self.assertIn("tools/loose.py", r.stdout + r.stderr)
-        shutil.rmtree(copy, ignore_errors=True)
 
     def test_make_manifest_rejects_an_unsafe_dest(self):
-        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-bad-"))
-        for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
-        for f in ("VERSION", "manifest.json"):
-            shutil.copy(ROOT / f, copy)
+        copy = self.manifest_copy()
         p = copy / "scripts/make-manifest.py"
         p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "../t3q.py"'))
         r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr)
-        shutil.rmtree(copy, ignore_errors=True)
 
     def test_make_manifest_rejects_a_duplicate_dest(self):
-        copy = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-manifest-dup-"))
-        for d in ("scripts", "tools", "skills"):
-            shutil.copytree(ROOT / d, copy / d, ignore=shutil.ignore_patterns("__pycache__"))
-        for f in ("VERSION", "manifest.json"):
-            shutil.copy(ROOT / f, copy)
+        copy = self.manifest_copy()
         p = copy / "scripts/make-manifest.py"
         p.write_text(p.read_text(encoding="utf-8").replace('("tools/t3q.py", "t3q.py"', '("tools/t3q.py", "thread-match.js"'))
         r = subprocess.run([sys.executable, str(p), "--check"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("BAD_MANIFEST", r.stdout + r.stderr); self.assertIn("duplicate dest", r.stdout + r.stderr)
-        shutil.rmtree(copy, ignore_errors=True)
 
 
 class SkillOsascript(unittest.TestCase):
@@ -681,7 +680,7 @@ class T3uiQuoting(unittest.TestCase):
         return line
     @unittest.skipUnless(BASH, "no working bash on PATH")
     def test_text_is_an_argument_with_a_stub(self):
-        d = tempfile.mkdtemp(); stub = os.path.join(d, "osascript")
+        d = str(temp_dir(self, "t3ui-")); stub = os.path.join(d, "osascript")
         with open(stub, "w") as f: f.write('#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done > "$(dirname "$0")/args"\n')
         os.chmod(stub, 0o755)
         subprocess.run([BASH, "-c", self.ks_line() + '\nks "$1"', "ks", self.PAYLOAD], cwd=d, env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"]}, check=True)
@@ -689,15 +688,13 @@ class T3uiQuoting(unittest.TestCase):
         self.assertEqual(args[-1], self.PAYLOAD); self.assertEqual(args[-2], "--")
         self.assertFalse(any(self.PAYLOAD in a for a in args[:-1]))
         self.assertFalse(os.path.exists(os.path.join(d, "PWNED1")) or os.path.exists(os.path.join(d, "PWNED2")))
-        shutil.rmtree(d, ignore_errors=True)
     @unittest.skipUnless(BASH and shutil.which("osascript"), "macOS only")
     def test_real_osascript_returns_text_literally(self):
-        d = tempfile.mkdtemp()
+        d = str(temp_dir(self, "t3ui-"))
         line = self.ks_line().replace('tell application "System Events" to keystroke (item 1 of argv)', "return item 1 of argv")
         self.assertNotIn("System Events", line)
         out = subprocess.run([BASH, "-c", line + '\nks "$1"', "ks", self.PAYLOAD], cwd=d, capture_output=True, text=True, check=True).stdout.rstrip("\n")
         self.assertEqual(out, self.PAYLOAD); self.assertEqual(os.listdir(d), [])
-        shutil.rmtree(d, ignore_errors=True)
 
 
 class SkillSync(unittest.TestCase):
@@ -717,7 +714,7 @@ class SkillSync(unittest.TestCase):
         (folder / "manifest.json").write_text(json.dumps({"version": version, "files": files}))
 
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3tots-sync-")); self.f = fetcher(self.tmp)
+        self.tmp = temp_dir(self, "t3tots-sync-"); self.f = fetcher(self.tmp)
         self.live = self.tmp / "live"; self.sync = self.tmp / "sync"; self.rels = self.tmp / "releases"; self.ver = MANIFEST["version"]
         self.now = {d.name: (d / "SKILL.md").read_text(encoding="utf-8") for d in sorted((ROOT / "skills").iterdir())}
         # the release the bot had before: t3-digest and t3-usage each had one line that the new release rewrote
@@ -732,9 +729,6 @@ class SkillSync(unittest.TestCase):
         head, _, rest = was["t3-digest"].partition("\n---\n")
         self.put("t3-digest", head + "\n---\nMy note at the top.\n" + rest)                                    # the owner's edit is far from the release's change
         self.put("t3-usage", was["t3-usage"].replace(self.old_line, "I rewrote this line myself.\n"))          # the owner changed the very line the release rewrote
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def desc(self, sid):  # the description the release gives this skill, on one line, as a template carries it
         head = self.now[sid].split("\n---\n", 1)[0]; lines = head.split("\n"); i = next(k for k, l in enumerate(lines) if l.startswith("description:"))
