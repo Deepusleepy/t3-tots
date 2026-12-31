@@ -592,7 +592,7 @@ let catchingUp = false; // catch-up counts first and each bot sends one summary 
 // refusing or over its limit never holds up another. The main bot keeps its saved state where v1.4.32 had it (S.pausedUntil,
 // S.missed, and the event kept on S.sent / S.finished); every other bot keeps its own under S.bots[name].
 class Bot {
-  constructor(name, hook) { this.name = name; this.hook = hook; this.recent = []; this.downUntil = 0; this.kick = null; this.flushTimer = null; this.flushing = false; this.rounding = false; this.inFlight = new Set(); this.chain = Promise.resolve(); this.gone = false; this.accepted = 0; this.forbiddenAt = new WeakMap(); this.retrying = null; }
+  constructor(name, hook) { this.name = name; this.hook = hook; this.recent = []; this.downUntil = 0; this.kick = null; this.flushTimer = null; this.flushing = null; this.rounding = false; this.inFlight = new Set(); this.chain = Promise.resolve(); this.gone = false; this.accepted = 0; this.forbiddenAt = new WeakMap(); this.retrying = null; }
   get main() { return this.name === "main"; }
   get tag() { return this.main ? "" : ` [bot ${this.name}]`; }
   get st() {
@@ -683,13 +683,18 @@ class Bot {
     noteMissed(this.st.missed, e); log(`combined into the next thread.missed.summary (${why}): ${e.event} ${ref(e).slice(-12)}${this.tag}`);
     if (!this.flushTimer) this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushMissed().catch((err) => log("error:", err.message)); }, FLUSH_MS).unref();
   }
-  async flushMissed() { // the count is cleared only once the webhook took the summary; until then each round tries again
-    if (DRY || this.flushing || catchingUp || !this.st.missed.count || this.paused() || this.down() || Date.now() < (this.summaryNotBefore || 0)) return;
+  async flushMissed() {
+    if (this.flushing) return this.flushing;
+    this.flushing = this.sendMissed();
+    try { await this.flushing; } finally { this.flushing = null; }
+  }
+  async sendMissed() {
+    if (DRY || catchingUp || !this.st.missed.count || this.paused() || this.down() || Date.now() < (this.summaryNotBefore || 0)) return;
     const st = this.st, taken = (st.sending = st.missed); st.missed = newMissed(); // "sending" is saved too, so a crash mid-POST keeps the count
     const e = missedEvent(taken, C.machine); stamp(e);
     const back = () => { st.missed = mergeMissed(taken, st.missed); delete st.sending; saveState(); };
     saveState();
-    this.flushing = true; let r = null; try { r = await this.post(e); } finally { this.flushing = false; if (!r || !r.ok) back(); }
+    let r = null; try { r = await this.post(e); } finally { if (!r || !r.ok) back(); }
     if (r.pauseMs) this.pause(r.pauseMs);
     if (transportFailure(r)) this.markDown();
     this.summaryTimeouts = r.timedOut ? (this.summaryTimeouts || 0) + 1 : 0; // each try that timed out may have arrived: after MAX_TIMEOUTS, once an hour
