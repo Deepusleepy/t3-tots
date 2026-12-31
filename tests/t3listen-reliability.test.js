@@ -442,6 +442,22 @@ test("events name the thread that owns a sub-task", () => withListener({ failure
   assert.deepEqual(failures.U, { parentThreadId: "R", rootThreadId: "R", rootTitle: "team-a: checkout" });
 }));
 
+test("closing a sub-task question after a restart keeps its owner when the child is gone", () => withListener({}, async (f, boot) => {
+  f.setThread(thread("R", "idle", { title: "Original title" }), runs());
+  f.setThread(thread("P", "idle", { lineage: { parentThreadId: "R", rootThreadId: "R" } }), runs());
+  await boot();
+  f.update({ ...asking("S", "q1"), lineage: { parentThreadId: "P", rootThreadId: "R", relationshipToParent: "subagent" } }, askingData("S", "q1"));
+  await f.waitFor(() => f.state()?.sent?.q1?.delivered, 5000, "the delivered question to be saved");
+  await f.stop();
+  f.threads.delete("S"); f.projections.delete("S");
+  f.setThread(thread("R", "idle", { title: "Renamed project" }), runs());
+  await boot();
+  await f.waitFor(() => f.posts.length >= 2, 5000, "the closing notification");
+  assert.deepEqual(events(f.posts), ["request.opened:q1", "request.resolved:q1"]);
+  const { parentThreadId, rootThreadId, rootTitle } = f.posts[1];
+  assert.deepEqual({ parentThreadId, rootThreadId, rootTitle }, { parentThreadId: "P", rootThreadId: "R", rootTitle: "Renamed project" });
+}));
+
 test("Windows stops only processes that run this listener", { skip: process.platform !== "win32" ? "Windows only" : false }, () => {
   const { winListenerFilter } = require("../tools/t3listen");
   const self = "C:\\Tools [x]\\t3listen";
