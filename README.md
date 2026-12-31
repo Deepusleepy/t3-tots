@@ -18,7 +18,7 @@ First setup and updates to v1.5.1 offer T3 Code's official MCP on a tap-to-answe
 
 - **Direct thread control.** Sending and steering messages, starting threads, reading, listing, waiting, stopping, renaming, settling, unsettling, pinning, and snoozing go straight through MCP without loading a skill.
 - **Works when the desktop app is closed.** Linked computers stay reachable over T3 Connect even when the Grok desktop app is closed, including answering open thread questions from your phone.
-- **Low token overhead.** A short memory note carries the MCP rules (about 2,000 characters instead of 30,000+ for full skill docs).
+- **Low token overhead.** Short memory facts carry the MCP rules (each under 500 characters, instead of 30,000+ for full skill docs).
 - **One action, one route.** Local tools never run as a blind fallback when an MCP call times out. The bot checks state first so a message is never sent twice.
 - **Respects your access level.** If T3 refuses an MCP call because of the permission level you chose, the bot stops and asks you on a card how to proceed instead of working around it.
 
