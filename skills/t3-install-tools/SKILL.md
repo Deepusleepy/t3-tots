@@ -15,7 +15,7 @@ The box copy needs no approval. Writing to a user's computer needs their yes; th
 ## Box copy
 Get the fetcher first. This command downloads it from the pinned tag only when `/workspace/t3tots_fetch.py` is missing or differs, and saves it only when its sha256 matches. Run it unchanged:
 ```
-f=/workspace/t3tots_fetch.py; h=7f70dd86dc4bba026290a26fd15eb3d70effa35a4cb54508d179def71e9840bd; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/
+f=/workspace/t3tots_fetch.py; h=86ed8161c8c8da520c225c063694ce53d31179751f6850d6d3a5a0046afb2abf; u=https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.6.1/
 ok(){ [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$h" ]; }
 ok "$f" || { p=$(mktemp "$f.XXXXXX") && curl -fsSL -o "$p" "${u}scripts/t3tots_fetch.py" && { ok "$p" || { echo "HASH_MISMATCH fetcher not saved"; false; }; } && mv "$p" "$f"; rm -f "$p"; }
 ok "$f" && echo "OK fetcher"
@@ -110,7 +110,7 @@ Some changes live on the bot side, not in the scripts or skills: a routine's pro
 | Phone answers are on (memory, or a routine named **T3 questions to chat** exists) and that routine's prompt doesn't start with "T3 Tots event routine v3." | Replace the prompt with the text under t3-phone-answers "Routine prompt" (UpdateRoutine; the webhook URL and key stay, nothing is pasted again). Do the same for any other bot's event routine you can change. Tell the user in one line: the phone answers routine is updated, and it now says when a computer's listener stops hearing from T3 |
 | A watch routine's prompt starts with "Watch " and not with "T3 Tots watch routine v2." | Replace it with the text under t3-watch "Routine prompt", keeping its target, computer, mode and check (UpdateRoutine). A run where nothing changed then reads no skill |
 | Grok Bot, with no "T3 routes" note and no "T3 Tots MCP offered" note in memory. Not during first setup: t3-getting-started makes this offer itself in section 5b, after its questions | Offer T3's own MCP once, as t3-getting-started "5b. Optional: T3's own MCP" says, and save that note. In a routine run, hand the offer to the main chat |
-| Memory has a "T3 routes" note that doesn't start with "T3 routes v2" | Rewrite it as t3-routes "The note" says, keeping its computers, levels, dates, any saved refusal choice ("use the local tools") and any thread ids still to record |
+| Memory has a "T3 routes" note that doesn't start with "T3 routes v2", or the "T3 routes v2" facts still combine computers and rules in one block | Rewrite them as t3-routes "The note" says, keeping its computers, levels, dates, any saved refusal choice ("use the local tools") and any thread ids still to record |
 
 A check you can't carry out (no access to that routine, the user said no): say so in the finish line and leave the memory note at the older tag, so it is tried again.
 

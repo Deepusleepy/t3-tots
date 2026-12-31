@@ -136,9 +136,11 @@ test("listener options cannot turn a preview or a typo into a post or bot remova
     assert.equal(preview.status, 0, preview.stderr);
     assert.match(preview.stdout, /DRY-RUN payload/);
     for (const args of [
+      ["test", "-dry-run"], ["test", "--thread", "site"], ["bot", "remove", "site", "--project", "proj"],
       ["test", "--dry-run=maybe"], ["test", "--dry-run=false", "--dry-run=true"], ["test", "--dryrun"],
       ["test", "--bot"], ["bot", "remove", "site", "--dry-run=true"], ["bot", "remove", "site", "--force"],
       ["unsubscribe", "main", "--project", "proj", "--event", "finished"],
+      ["unsubscribe", "main", "--events", "questions", "--thread", "others"],
     ]) {
       const result = await f.cli(args);
       assert.equal(result.status, 1, args.join(" "));
@@ -148,6 +150,12 @@ test("listener options cannot turn a preview or a typo into a post or bot remova
     assert.equal(require("fs").readFileSync(config, "utf8"), before);
     assert.equal((await f.cli(["test", "--dry-run=false"])).status, 0);
     assert.equal(f.hits, 1);
+    require("fs").unlinkSync(config);
+    for (const args of [["run", "--once", "--timeout", "-dry-run"], ["run", "--skip-stale=-dry-run"]]) {
+      const result = await f.cli(args);
+      assert.equal(result.status, 1, args.join(" "));
+      assert.match(result.stderr, /^USAGE:/);
+    }
   } finally { await f.close(); }
 });
 

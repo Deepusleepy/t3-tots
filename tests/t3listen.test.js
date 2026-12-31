@@ -2019,6 +2019,7 @@ test("restarts, live: more than 3 starts in an hour post listener.unhealthy once
     assert.equal(sent[0].reason, "restarts"); assert.equal(sent[0].startsLastHour, 4);
     assert.match(sent[0].text, /^T3 Tots listener unhealthy on m: it started 4 times in the last hour/);
     const r = await f.cli(["status"]);
+    assert.match(r.stdout, /^running: no$/m);
     assert.match(r.stdout, /\nlast alive: .+ \(under a minute ago; the last message from T3\)\nstarts in the last hour: 5\n/);
   } finally { await f.close(); }
 });
