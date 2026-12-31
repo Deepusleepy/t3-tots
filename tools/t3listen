@@ -1890,6 +1890,7 @@ function checkOptions() {
         if (key === "--threads") die("USAGE", "--threads takes tots or others");
         die("USAGE", `${key} needs a value`);
       }
+      if ((key === "--timeout" || key === "--skip-stale") && (!Number.isFinite(+value) || +value < 0)) die("USAGE", `${key} needs a non-negative number`);
     } else if (arg !== key) die("USAGE", "unexpected option value");
     if (key !== "--project" && seen.has(key)) die("USAGE", `give ${key} only once`);
     seen.add(key);

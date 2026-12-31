@@ -150,6 +150,12 @@ test("listener options cannot turn a preview or a typo into a post or bot remova
     assert.equal(require("fs").readFileSync(config, "utf8"), before);
     assert.equal((await f.cli(["test", "--dry-run=false"])).status, 0);
     assert.equal(f.hits, 1);
+    require("fs").unlinkSync(config);
+    for (const args of [["run", "--once", "--timeout", "-dry-run"], ["run", "--skip-stale=-dry-run"]]) {
+      const result = await f.cli(args);
+      assert.equal(result.status, 1, args.join(" "));
+      assert.match(result.stderr, /^USAGE:/);
+    }
   } finally { await f.close(); }
 });
 
