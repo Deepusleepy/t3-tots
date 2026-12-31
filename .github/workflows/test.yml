@@ -14,13 +14,14 @@ concurrency:
 
 jobs:
   node:
-    name: node (${{ matrix.os }})
+    name: ${{ matrix.suite }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        suite: [node, timing]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -30,7 +31,13 @@ jobs:
         shell: bash
         run: |
           for f in tools/t3ctl tools/t3listen tools/thread-match.js tools/export.js tools/survey.js; do node --check "$f"; done
-          node --test tests/*.test.js
+          timing=(tests/redact.test.js tests/listener-filters.test.js tests/disk.test.js tests/t3listen-bots.test.js)
+          if [[ "${{ matrix.suite }}" == timing ]]; then
+            node --test --test-concurrency=1 "${timing[@]}"
+          else
+            GLOBIGNORE=$(IFS=:; echo "${timing[*]}")
+            node --test --test-concurrency=3 tests/*.test.js
+          fi
 
   python:
     name: python (${{ matrix.os }})
