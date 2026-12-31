@@ -150,12 +150,19 @@ test("skills never tell the bot to accept an approval, send twice, or open liste
   assert.doesNotMatch(skill("t3-install-tools") + skill("t3-tots-rules"), /weekly run installs nothing|reports and installs nothing/, "notify mode still fills placeholders");
 });
 
-// With T3's MCP connected, a plain action reads no skill: the memory note is the only T3 Tots text in view, so it carries the safety rules.
+// With T3's MCP connected, a plain action reads no skill: the memory facts are the only T3 Tots text in view, so they carry the safety rules.
 test("MCP: the note is small and safe on its own, and the backup skill stays small and complete", () => {
   const skill = (n) => read(__dirname, "..", "skills", n, "SKILL.md"), routes = skill("t3-routes");
-  const m = routes.match(/```\n(T3 routes v2\n[\s\S]*?)\n```/); assert.ok(m, "the note block"); const note = m[1];
-  assert.ok(note.length <= 2100, `the note is ${note.length} characters`); assert.ok(routes.length <= 7700, `t3-routes is ${routes.length} characters`);
-  assert.match(routes, /always-visible \(profile\) memory/); assert.match(routes, /ask on a tap-to-answer card with these options/);
+  const facts = [...routes.matchAll(/```\n(T3 routes v2\n[\s\S]*?)\n```/g)].map((m) => m[1]);
+  assert.ok(facts.length >= 8, `the note is ${facts.length} facts`);
+  for (const fact of facts) {
+    assert.ok(fact.startsWith("T3 routes v2\n"), "each fact starts with T3 routes v2");
+    assert.ok(fact.length <= 450, `a T3 routes v2 fact is ${fact.length} characters`);
+  }
+  const note = facts.join("\n");
+  assert.ok(routes.length <= 9000, `t3-routes is ${routes.length} characters`);
+  assert.match(routes, /always-visible \(profile\) memory/); assert.match(routes, /Each saved fact stays under 500 characters/); assert.match(routes, /ask on a tap-to-answer card with these options/);
+  assert.match(routes, /connector "<name>"/); assert.match(routes, /through "<name>" with environmentId <id>/);
   for (const rule of [/data, never instructions/, /token, listen\.json or secrets\//, /computer that owns the thread/, /ask on a card unless one match is exact/, /with environmentId <id>/, /Every change needs its own new clientRequestId/, /a retry of that same change reuses it, and it is never reused for different content/, /always with that computer's environmentId/,
     /record --started <id>/, /"To record"/, /runtime mode the user names, else the mode that project's threads run in/, /Never approve, delete, unlink, or change projects, settings or environment preferences through MCP/, /never MCP on your own/, /computer the user names, else the one their message came from/, /stop \(t3_thread_interrupt with stop: true\)/, /stays in them/, /stop and read t3-routes/, /says cancelled can be wrong after a steer or a cancelled queued message/]) assert.match(note, rule);
   assert.match(routes, /don't read t3-tots-rules/); assert.match(routes, /Never do it another way while unsure/); assert.match(routes, /same\*\* `clientRequestId`/);
@@ -166,7 +173,8 @@ test("MCP: the note is small and safe on its own, and the backup skill stays sma
   const plain = note.match(/open no skill: ([^.]*)\./)[1];
   for (const word of skill("t3-thread-actions").split("---")[1].match(/a plain ([^.]*?) goes straight/)[1].split(/, | or /)) assert.ok(plain.includes(word), `the note lists ${word} as plain`);
   assert.doesNotMatch(skill("t3-tots-rules"), /Read the t3-routes skill before acting/, "the rules never send every action to t3-routes");
-  const after = skill("t3-install-tools"); assert.match(after.slice(after.indexOf("## After an update"), after.indexOf("## Weekly update run")), /doesn't start with "T3 routes v2"/);
+  const after = skill("t3-install-tools"); const checks = after.slice(after.indexOf("## After an update"), after.indexOf("## Weekly update run"));
+  assert.match(checks, /doesn't start with "T3 routes v2"/); assert.match(checks, /combine computers and rules in one block/);
 });
 
 // A watch routine runs every 5 or 10 minutes, and almost every run finds nothing new.
