@@ -219,6 +219,16 @@ test("the shared rules stay small, and every pointer to a section of them or of 
   for (const line of [/Never accept an approval yourself/, /never send the same message both ways/, /Don't retry other spellings/, /`WRITE_STATE: none`, `WRITE_STATE: unknown`/, /`NEEDS_USER_APPROVAL`/, /Ask before `t3ctl queue --thread <t> --resume`/]) assert.match(rules, line);
 });
 
+test("setup offers watches and PM threads without asking for a global role", () => {
+  const setup = read(__dirname, "..", "skills", "t3-getting-started", "SKILL.md");
+  for (const text of [setup, read(__dirname, "..", "README.md")]) {
+    assert.doesNotMatch(text, /oversight mode|how hands-on should I be|PM coworker/i);
+  }
+  const examples = setup.split("Things to try:")[1];
+  assert.match(examples, /watch <thread>/);
+  assert.match(examples, /project manager thread for <project>/);
+});
+
 test("MCP is offered once: at first setup, and once to an owner who updates from before it existed", () => {
   const skill = (n) => read(__dirname, "..", "skills", n, "SKILL.md"), started = skill("t3-getting-started"), inst = skill("t3-install-tools");
   const offer = started.slice(started.indexOf("## 5b. Optional: T3's own MCP"), started.indexOf("## 6"));

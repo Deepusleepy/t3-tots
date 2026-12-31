@@ -37,7 +37,7 @@ Local scripts fill in everything MCP does not expose yet.
 
 - **Check status and waiting items.** Ask "status" or "what's waiting on me" across all connected computers.
 - **Control threads from chat.** Start threads, send follow-ups, steer running work, rename, settle, archive, stop, snooze, or resume after limits.
-- **Pick an oversight mode.** Choose **Monitor** (relay questions and finishes), **Orchestrate** (add watches and multi-thread coordination), or **PM coworker** (plan and run project-manager threads).
+- **Watch or manage work.** Ask "tell me when this thread finishes", "coordinate these threads", or "start a project manager thread for this project".
 - **Turn on scheduled routines.** Seven shipped routines start paused and can be toggled individually (daily digest, weekly wrap-up, waiting-on-you check, weekly health check, out-of-date check, weekly usage estimate, and weekly T3 Tots update check in Notify me, Auto update, or Off mode).
 - **Delegate while away.** Hand over control ("I'm away, keep it moving") so the bot answers routine questions, nudges stalls, and arms resume-at-reset while declining every command-approval prompt safely.
 - **Hand off or sync.** Send work to a Cursor cloud agent, save lessons to `AGENTS.md`, or sync dev configs across machines.
@@ -48,7 +48,7 @@ Install from a release tag, never from `main`. Every file is verified by SHA-256
 
 ### Grok Bot
 
-Skills are built in. Say "set up T3 Tots". First setup saves the full copy of all 25 skills, applies the avatar from [`assets/avatar.png`](assets/avatar.png), installs the helper tools on each computer after your yes, and offers T3 MCP, phone answers, oversight mode, and routines one step at a time.
+Skills are built in. Say "set up T3 Tots". First setup saves the full copy of all 25 skills, applies the avatar from [`assets/avatar.png`](assets/avatar.png), installs the helper tools on each computer after your yes, and offers T3 MCP, phone answers, and routines one step at a time.
 
 ### Claude Code, Codex, Cursor, and Hermes
 

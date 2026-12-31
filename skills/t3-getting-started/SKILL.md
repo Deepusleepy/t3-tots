@@ -69,12 +69,11 @@ Don't ask anything else. Name, timezone and projects folder use the defaults unl
 3. Verify each computer and fix anything red before moving on: `t3q.py health`, `t3q.py projects` (its "projects folder guess" becomes the default projects folder), `t3ctl projects` (if token). If `t3ctl` prints `NODE_TOO_OLD`, give the Node line above.
 4. **Full skills and bot-side checks, second pass** (box and skill library only, no extra yes: these are the user's own T3 Tots skills): do every check under t3-install-tools "After an update" again, in case section 1 couldn't (no network then). No skill may be left a placeholder, so none is downloaded from GitHub during normal use. Save the note "T3 Tots bot-side checks done for <tag>". If anything was saved in either pass, say it in one line ("Saved my full skills").
 5. **Official face:** already handled before section 1. If this run already tried or skipped it, do nothing. Do not download the avatar or call UpdateAvatar again.
-6. Save one memory note: setup done, tools version, per computer (label, OS, tools folder, Python command such as `py -3`, Node version, token yes/no and expiry date), whether the official face was set, projects folder, sandbox project, protected jobs, that phone answers are off, and that decisions are in the default mode (t3-tots-rules "Decisions"). The oversight mode and pstack status are saved in section 4, and routines separately in section 6.
+6. Save one memory note: setup done, tools version, per computer (label, OS, tools folder, Python command such as `py -3`, Node version, token yes/no and expiry date), whether the official face was set, projects folder, sandbox project, protected jobs, that phone answers are off, and that decisions are in the default mode (t3-tots-rules "Decisions"). Save pstack status in section 4 and routines in section 6.
 7. macOS only, optional: the `t3ui` UI fallback needs Accessibility permission for the Grok Bot app (System Settings > Privacy & Security > Accessibility). Mention it once; don't ask now.
 
-## 4. Oversight mode and pstack
-1. **Oversight mode:** ask once, as a tap-to-answer card: "How hands-on should I be: Monitor, Orchestrate, or PM coworker?" Explain in one line each. Monitor: I relay questions, handle approvals per your saved autonomy, report finishes, and step in only if a thread is truly stuck or broken. Orchestrate: Monitor plus starting watches and routines and coordinating several threads when you ask, without interrupting healthy runs. PM coworker: I actively plan and drive project work with you (including project-manager threads), and still never merge or take irreversible actions without your OK. In every mode, never steer a thread that is running or already knows its next step. Save the pick to memory.
-2. **pstack (required):** pstack, the principles pack by Lauren Tan (poteto), sets this bot's quality bar and is a required install. Ask: "pstack (Lauren Tan's poteto principles) is required for the quality bar this bot works to. Set it up now?" If yes, on Grok Bot find it with SearchPlugins ("pstack") and give the user the add link of Cursor's own pstack listing, not the one described as a port for Claude Code and Codex; skip this if pstack is already installed. In Cursor it is `/add-plugin pstack`. For other agents, a community mirror is `npx skills add backnotprop/pstack`. That mirror is not her official repo. Her work is the Cursor poteto/pstack principles plugin. If no, say quality checks will be lighter and the bot won't work as intended until it is installed, and offer it again in the finish message. Save the answer to memory.
+## 4. pstack (required)
+pstack, the principles pack by Lauren Tan (poteto), sets this bot's quality bar and is a required install. Ask: "pstack (Lauren Tan's poteto principles) is required for the quality bar this bot works to. Set it up now?" If yes, on Grok Bot find it with SearchPlugins ("pstack") and give the user the add link of Cursor's own pstack listing, not the one described as a port for Claude Code and Codex; skip this if pstack is already installed. In Cursor it is `/add-plugin pstack`. For other agents, a community mirror is `npx skills add backnotprop/pstack`. That mirror is not her official repo. Her work is the Cursor poteto/pstack principles plugin. If no, say quality checks will be lighter and the bot won't work as intended until it is installed, and offer it again in the finish message. Save the answer to memory.
 
 ## 5. Optional: answer from your phone
 Only if a token was issued. Offer it once, in one line: "Want me to message you here the moment a thread asks you something, so you can answer from this chat on your phone or computer? It needs a small listener on each computer and a webhook routine; say **phone answers** to set it up." On yes, follow t3-phone-answers "Setup": you open a setup window on each computer yourself, and the user only pastes two lines (the Webhook URL, then the Authorization header). On no, don't ask again.
@@ -99,7 +98,7 @@ On the answer: save one memory note "Routines on: <names>" (or "Routines on: non
 Later, "turn on <routine>" / "turn off <routine>" / "move <routine> to <time>" resumes, pauses or reschedules that routine and updates the "Routines on" note. Never create a second copy of a shipped routine.
 
 ## 7. Finish
-One short line first: what was installed where, token yes/no and expiry, whether the official face was set, the oversight mode, whether phone answers are on, whether pstack is installed (if not, offer it again), and which routines are on. Then run t3-status (overview) as a first look, then this list:
+One short line first: what was installed where, token yes/no and expiry, whether the official face was set, whether phone answers are on, whether pstack is installed (if not, offer it again), and which routines are on. Then run t3-status (overview) as a first look, then this list:
 
 Things to try:
 - what's waiting on me
@@ -107,7 +106,7 @@ Things to try:
 - new thread in <project>: <ask>
 - catch me up on <project>
 - watch <thread>
-- make a PM thread for <project>
+- start a project manager thread for <project>
 - health check
 - what's out of date
 - daily digest
