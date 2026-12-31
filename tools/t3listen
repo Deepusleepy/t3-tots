@@ -1864,21 +1864,33 @@ async function previewFinish() { // print the run-end event the listener would s
 }
 
 function checkOptions() {
-  const switches = new Set(["--once", "--log", "--approvals", "--allow-remote", "--verbose", "--everything", "--replace"]);
+  const rules = ["--project", "--events", "--threads", "--allow-remote"];
+  const options = {
+    run: ["--once", "--timeout", "--skip-stale", "--approvals", "--allow-remote", "--verbose"],
+    setup: ["--machine"],
+    test: ["--bot"],
+    bot: argv[1] === "add" ? [...rules, "--everything", "--replace"] : [],
+    subscribe: rules, unsubscribe: rules,
+    "preview-finish": ["--thread", "--allow-remote"],
+    install: ["--approvals", "--allow-remote"],
+  };
+  const allowed = new Set(["--log", "--dry-run", ...(Object.hasOwn(options, cmd) ? options[cmd] : [])]);
   const values = new Set(["--bot", "--project", "--thread", "--threads", "--events", "--machine", "--timeout", "--skip-stale"]);
   const seen = new Set();
-  for (const [i, arg] of argv.entries()) {
-    if (!arg.startsWith("--")) continue;
+  const first = cmd === "bot" ? 3 : ["subscribe", "unsubscribe"].includes(cmd) ? 2 : argv[0] === cmd ? 1 : 0;
+  for (let i = first; i < argv.length; i++) {
+    const arg = argv[i];
     const [key] = arg.split("=", 1);
+    if (!allowed.has(key)) die("USAGE", "unexpected argument or option for this listener command");
     if (key === "--dry-run") {
       if (![key, "--dry-run=true", "--dry-run=false"].includes(arg)) die("USAGE", "use --dry-run, --dry-run=true or --dry-run=false");
     } else if (values.has(key)) {
-      const value = arg === key ? argv[i + 1] : arg.slice(key.length + 1);
+      const value = arg === key ? argv[++i] : arg.slice(key.length + 1);
       if (!value?.trim() || (arg === key && value.startsWith("--"))) {
         if (key === "--threads") die("USAGE", "--threads takes tots or others");
         die("USAGE", `${key} needs a value`);
       }
-    } else if (!switches.has(arg)) die("USAGE", "unknown listener option or unexpected option value");
+    } else if (arg !== key) die("USAGE", "unexpected option value");
     if (key !== "--project" && seen.has(key)) die("USAGE", `give ${key} only once`);
     seen.add(key);
   }
