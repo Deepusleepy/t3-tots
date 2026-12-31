@@ -46,7 +46,7 @@ PINNED = {
  "tools/macos/ui-press.applescript": ["ui-press.applescript", "2f53685d1eaac38d3e8b68e33d861d3c4297f57d8b30a56229392ed6a78ff858"],
  "tools/macos/ui-type.applescript": ["ui-type.applescript", "f1ca66a2352ad71fdcd213d11a5eb0ba8668f35511050d66901d542106e44125"],
  "tools/cleanup/scan.py": ["cleanup/scan.py", "76f61f2f6d0e2a885216aac60dbb3d036179774bfdf75f81784410089e548265"],
- "tools/cleanup/make_report.py": ["cleanup/make_report.py", "0f23ea46685b0bab3205b46309007ab5067085bedced5940f344c70272e01673"],
+ "tools/cleanup/make_report.py": ["cleanup/make_report.py", "301ea1ebc3c8dc2526db08cb650f755fd5a4d630e63d211a6c05738f05467a89"],
  "tools/report/report.py": ["report/report.py", "fd11d8b2e03016490504d54864b5b07b60bf002bc644ce1ee194e23d71e72a9f"]
 }
 DST = pathlib.Path(os.environ.get("T3TOTS_DST", "/workspace/t3-tots-tools"))

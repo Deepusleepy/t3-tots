@@ -60,8 +60,13 @@ def main(src, out):
     ids = set()
     for it in plan["items"]:
         it["id"] = re.sub(r"[\s|]+", "-", str(it["id"]).strip())
-        assert it["id"] not in ids, "duplicate id " + it["id"]; ids.add(it["id"])
-        assert it["risk"] in RISK, it["risk"]
+        if not it["id"]:
+            raise ValueError("empty id")
+        if it["id"] in ids:
+            raise ValueError("duplicate id " + it["id"])
+        ids.add(it["id"])
+        if it["risk"] not in RISK:
+            raise ValueError("unknown risk for " + it["id"])
         it.setdefault("action", "keep" if it["risk"] == "keep" else "delete")
         it["action"] = re.sub(r"[\s|]+", "-", str(it["action"]).strip())
         it["drive"] = guess_drive(it, drives)

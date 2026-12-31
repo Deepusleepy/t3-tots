@@ -270,7 +270,7 @@ class OtherUsers(unittest.TestCase):
         self.assertEqual(len(res["stale_artifacts"]), 1, res["stale_artifacts"])
         self.assertEqual(pathlib.Path(res["stale_artifacts"][0]["path"]), nm)
 
-    def test_cleanup_inherits_one_machine_but_rejects_ambiguous_drives(self):
+    def test_cleanup_inherits_one_machine_and_checks_items_before_writing(self):
         report = ROOT / "tools" / "cleanup" / "make_report.py"
         with tempfile.TemporaryDirectory() as folder:
             src, dst = pathlib.Path(folder) / "plan.json", pathlib.Path(folder) / "report.html"
@@ -288,10 +288,18 @@ class OtherUsers(unittest.TestCase):
                     self.assertEqual(data["drives"][0]["machine"], "one")
                     self.assertEqual(data["drives"][0]["reclaimable_bytes"], 4096)
                     dst.unlink()
-                    result = render([item, {**item, "id": "b", "machine": "two"}])
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("machine", result.stderr)
-                    self.assertFalse(dst.exists())
+                    invalid = [
+                        ([item, {**item, "id": "b", "machine": "two"}], "machine"),
+                        ([{**item, "id": "app cache"}, {**item, "id": "app|cache"}], "duplicate id"),
+                        ([{**item, "id": "  "}], "empty id"),
+                        ([{**item, "risk": "unknown"}], "unknown risk"),
+                    ]
+                    for items, error in invalid:
+                        with self.subTest(error=error):
+                            result = render(items)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn(error, result.stderr)
+                            self.assertFalse(dst.exists())
 
     def test_make_report_and_report_escape_and_drive_matching(self):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="t3rep-"))
