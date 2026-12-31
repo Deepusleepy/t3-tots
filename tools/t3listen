@@ -954,17 +954,22 @@ async function reconcile(ep, threadId, opts = {}) {
       known.delete(threadId); if (failed || !p) return; break; }
     await sleep(LAG_STEP_MS);
   }
-  const base = { machine: C.machine, threadId, title: t.title || threadId, project: meta.projects.get(t.projectId) || null, projectId: t.projectId || null, ...ownerFields(threadId) };
+  const base = { machine: C.machine, threadId, title: t.title || threadId, project: meta.projects.get(t.projectId) || null, projectId: t.projectId || null };
   const all = p ? p.runtimeRequests || [] : [];
   const open = all.filter(wanted);
   for (const r of open) {
     if (S.sent[r.id] && (S.sent[r.id].delivered !== false || !opts.startup)) continue;
     const ageMin = (Date.now() - Date.parse(r.createdAt)) / 60000;
     if (opts.startup && C.skipStaleMinutes > 0 && ageMin > C.skipStaleMinutes) { S.sent[r.id] = { threadId, skipped: true }; continue; }
-    const e = { event: "request.opened", ...base, ...requestInfo(p, r) };
-    if (e.questions && !e.questions.length) e.note = "question details not readable; answer it in T3";
     const was = S.sent[r.id]; // a retry after a reconnect or restart keeps which bots already have the question
-    S.sent[r.id] = { threadId, at: (was && was.at) || Date.now(), delivered: false, ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}) }; saveSoon(); await deliver(e);
+    const e = { event: "request.opened", ...base, ...ownerFields(threadId, was), ...requestInfo(p, r) };
+    if (e.questions && !e.questions.length) e.note = "question details not readable; answer it in T3";
+    S.sent[r.id] = {
+      threadId, at: (was && was.at) || Date.now(), delivered: false,
+      ...(e.parentThreadId || e.rootThreadId !== threadId ? { parent: e.parentThreadId, root: e.rootThreadId } : {}),
+      ...(was && was.to ? { to: was.to } : {}), ...(was && was.mayHaveArrived ? { mayHaveArrived: true } : {}), ...(was && was.quietFor ? { quietFor: was.quietFor } : {}),
+    };
+    saveSoon(); await deliver(e);
   }
   if (opts.relook && stale) return; // still trailing: this look can't tell which questions closed
   for (const [id, s] of Object.entries(S.sent)) {
@@ -976,7 +981,7 @@ async function reconcile(ep, threadId, opts = {}) {
       delete S.sent[id]; saveState(); log(`request.resolved ${String(id).slice(-12)} was undelivered for more than ${C.skipStaleMinutes} minutes; dropped, not resent`); continue;
     }
     const closedIso = Number.isFinite(s.closedAt) ? new Date(s.closedAt).toISOString() : new Date().toISOString();
-    if (!s.skipped && !filterSkip(C.filters, "request.resolved") && !(await deliver({ event: "request.resolved", ...base, requestId: id, kind: r ? r.kind : "user_input", status: opts.gone || (r ? r.status : "gone"), answeredHere: answeredHere(id),
+    if (!s.skipped && !filterSkip(C.filters, "request.resolved") && !(await deliver({ event: "request.resolved", ...base, ...ownerFields(threadId, s), requestId: id, kind: r ? r.kind : "user_input", status: opts.gone || (r ? r.status : "gone"), answeredHere: answeredHere(id),
       ...(r && r.answers ? { answers: r.answers } : {}), ...(r && r.decision ? { decision: r.decision } : {}), resolvedAt: (r && r.resolvedAt) || closedIso }))) { s.closing = true; s.closedAt = Number.isFinite(s.closedAt) ? s.closedAt : Date.now(); saveState(); continue; }
     delete S.sent[id]; saveState();
   }
@@ -1403,8 +1408,8 @@ const noteThread = (t) => {
     root: (t.lineage && t.lineage.rootThreadId) || prev.root || t.id,
   });
 };
-const ownerFields = (threadId) => {
-  const { parent = null, root = threadId } = meta.threads.get(threadId) || {};
+const ownerFields = (threadId, saved = {}) => {
+  const { parent = null, root = threadId } = meta.threads.get(threadId) || saved;
   return { parentThreadId: parent, rootThreadId: root, rootTitle: (meta.threads.get(root) || {}).title || null };
 };
 const pruneThreadMaps = (maps, keep) => { for (const m of maps) for (const id of [...m.keys()]) if (!keep.has(id)) m.delete(id); };
