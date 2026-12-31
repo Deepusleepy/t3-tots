@@ -30,9 +30,9 @@ jobs:
         shell: bash
         run: |
           for f in tools/t3ctl tools/t3listen tools/thread-match.js tools/export.js tools/survey.js; do node --check "$f"; done
-          node --test tests/redact.test.js
-          GLOBIGNORE=tests/redact.test.js
-          node --test --test-concurrency=5 tests/*.test.js
+          node --test --test-concurrency=1 tests/redact.test.js tests/listener-filters.test.js
+          GLOBIGNORE=tests/redact.test.js:tests/listener-filters.test.js
+          node --test --test-concurrency=4 tests/*.test.js
 
   python:
     name: python (${{ matrix.os }})
