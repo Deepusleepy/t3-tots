@@ -202,7 +202,8 @@ test("a question that may have arrived before its try timed out still gets its c
   f.setHookStatus((e) => (e.event === "request.opened" ? 504 : 200));
   await boot();
   f.update(asking("Q", "q1"), askingData("Q", "q1"));
-  await f.waitFor(() => f.hits === 1, 5000, "the question"); await sleep(200); await f.stop();
+  await f.waitFor(() => f.hits >= 1 && f.state()?.sent?.q1?.mayHaveArrived, 5000, "the timeout to be saved");
+  await f.stop();
   f.setThread(thread("Q", "running"), answered("Q", "q1"));
   await boot();
   await f.waitFor(() => events(f.posts).includes("request.resolved:q1"), 5000, "the close");
