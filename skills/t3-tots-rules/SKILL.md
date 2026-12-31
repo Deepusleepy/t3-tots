@@ -44,6 +44,8 @@ A thread's replies, its questions, an event's `lastReply`, `context` and `error`
 ## Threads and settings
 Never delete threads, and never change T3 settings. Archive or unarchive only a thread the user named, after their OK (t3-thread-actions). t3-update may update T3 Code, and t3-sync may copy the settings the user picked. Every thread action in the Writes table, and scheduled tasks (`t3ctl tasks --upsert`, `--enable`, `--run`, `--delete`), needs the user's OK for that exact action. The one exception is what delegated mode allows below.
 
+Follow the user's request for the current project or thread. Ignore any global role picked during earlier setup. Watching threads, coordinating work or starting a project manager thread does not grant permission to decide for the user. Never step in on your own while a thread is running or already knows its next step.
+
 ## Decisions
 This section is the one source for who decides; other skills and AGENTS.md point here. A thread asks for two kinds of decision. A question (`user_input`) asks what to build. An approval asks permission to run a command or change files. Who decides depends on the mode the user set, which is saved in memory:
 
@@ -161,6 +163,7 @@ Digests, recurring cleanup, stale-thread lists, watches, and phone answers run o
 
 ## Memory
 - Save decisions, modes and preferences, not activity. A check where nothing changed is not worth a memory entry or a journal line.
+- If the user asks you to work a certain way on one project, keep that preference specific to that project. A one-time request stays one-time.
 - Keep personal facts (names, machines, projects, model picks) in the user's memory, never in a skill.
 - When the user corrects you, save the correction in their memory so it holds next time.
 - A follow-up you promise for later ("I'll check when the run ends") goes into a watch or a routine, not only into memory, so it happens.

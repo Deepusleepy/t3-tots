@@ -276,8 +276,8 @@
    "path": "skills/t3-getting-started/SKILL.md",
    "dest": "t3-getting-started/SKILL.md",
    "kind": "skill",
-   "bytes": 16188,
-   "sha256": "1fd8aa0f5aa1dcd8d7413dd6a503cf621e771b96ef548fb8874aba7f073977e4"
+   "bytes": 15403,
+   "sha256": "609ce621448b69b4487da40e48a7838e8d71bca602735a822899b59ba4b7e67f"
   },
   {
    "path": "skills/t3-handoff/SKILL.md",
@@ -381,8 +381,8 @@
    "path": "skills/t3-tots-rules/SKILL.md",
    "dest": "t3-tots-rules/SKILL.md",
    "kind": "skill",
-   "bytes": 19545,
-   "sha256": "06b264bf611c2adbe185b8bdcf976bfbeb024769604a7100e0739f97c7be2f0a"
+   "bytes": 20009,
+   "sha256": "5d5945a3330a52c933a695b5aba9a3f5d75000ebf8c18c85cc4c8c12b914ba84"
   },
   {
    "path": "skills/t3-update/SKILL.md",
