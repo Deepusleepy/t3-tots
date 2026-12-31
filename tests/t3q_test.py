@@ -101,6 +101,14 @@ class T3qTest(unittest.TestCase):
         db.execute("insert into orchestration_v2_projection_messages values ('t-helper', 'assistant', ?, ?)", (iso(0.5), json.dumps({"text": "Want me to continue?"})))
         db.commit(); db.close()
         self.assertNotIn("Helper asking", run(self.dir, "waiting"))
+        self.assertIn("Helper asking", run(self.dir, "waiting", T3_ALL="1"))
+        db = sqlite3.connect(os.path.join(self.dir, "statev2.sqlite"))
+        db.execute("insert into orchestration_v2_projection_runtime_requests values ('t-helper', 'command', 'pending', ?, '{}')", (iso(0.5),))
+        db.commit(); db.close()
+        waiting = run(self.dir, "waiting")
+        self.assertIn("Helper asking", waiting)
+        index_db(self.dir)
+        self.assertEqual(waiting, run(self.dir, "waiting"))
 
     def test_held_queue_is_waiting_not_running(self):
         make_db(self.dir)
