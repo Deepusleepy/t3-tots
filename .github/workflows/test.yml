@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           for f in tools/t3ctl tools/t3listen tools/thread-match.js tools/export.js tools/survey.js; do node --check "$f"; done
-          timing=(tests/redact.test.js tests/listener-filters.test.js tests/disk.test.js)
+          timing=(tests/redact.test.js tests/listener-filters.test.js tests/disk.test.js tests/t3listen-bots.test.js)
           if [[ "${{ matrix.suite }}" == timing ]]; then
             node --test --test-concurrency=1 "${timing[@]}"
           else
