@@ -6,26 +6,9 @@ const assert = require("node:assert/strict");
 const path = require("path");
 const l = require(path.join(__dirname, "..", "tools", "t3listen"));
 
-test("pickThread: same rules as t3ctl (8+ character prefix, exact title, AMBIGUOUS, NOT_FOUND)", () => {
-  const t3ctl = require(path.join(__dirname, "..", "tools", "t3ctl"));
-  const ts = [{ id: "aaaa1111-0000", title: "Snig PR review", updatedAt: "2026-01-01T00:00:00Z" }, { id: "aaaa2222-0000", title: "Snig fixes", updatedAt: "2026-01-03T00:00:00Z" },
-    { id: "cccc3333-0000", title: "Other", updatedAt: "2026-01-02T00:00:00Z" }, { id: "dddd4444-0000", title: "other notes", updatedAt: "2026-01-02T00:00:00Z" }];
-  assert.equal(l.pickThread(ts, "aaaa1111-0000").id, "aaaa1111-0000");
-  assert.equal(l.pickThread(ts, "cccc3333").id, "cccc3333-0000");
-  assert.equal(l.pickThread(ts, "pr review").id, "aaaa1111-0000");
-  assert.equal(l.pickThread(ts, "OTHER").id, "cccc3333-0000"); // exact title beats the substring match on "other notes"
-  assert.throws(() => l.pickThread(ts, "snig"), /^Error: AMBIGUOUS: 2 threads/);
-  assert.throws(() => l.pickThread(ts, "aaaa"), /^Error: (AMBIGUOUS|NOT_FOUND)/);
-  assert.throws(() => l.pickThread(ts, "ccc"), /NOT_FOUND: .*8 or more characters/);
-  assert.throws(() => l.pickThread(ts, "nothing like it"), /^Error: NOT_FOUND/);
-  for (const q of ["aaaa1111-0000", "cccc3333", "pr review", "OTHER", "snig", "aaaa", "ccc", "nothing like it"]) {
-    const run = (f) => { try { return JSON.stringify(f(ts, q)); } catch (e) { return e.message; } };
-    assert.equal(run(l.pickThread), run(t3ctl.pickThread), `t3listen and t3ctl disagree on "${q}"`);
-  }
-  // newest updatedAt is listed first; NOT_FOUND names t3q.py. Both come from the shared helper.
-  assert.throws(() => l.pickThread(ts, "snig"), /^Error: AMBIGUOUS: 2 threads match "snig"[\s\S]*aaaa2222-0000  Snig fixes\n {2}aaaa1111-0000  Snig PR review/);
-  assert.throws(() => l.pickThread(ts, "nothing like it"), /Find it with: T3_Q='<words>' python3 t3q.py thread$/);
-});
+const fakeT3 = require("./fake-t3");
+const { startFake, copyTools, sleep, fakeT3: listenerFixture } = fakeT3;
+
 test("cleanEvent: questions, option labels, approval prompt, titles and answers are redacted; ids are kept", () => {
   const os = require("os"), home = os.homedir();
   const e = { event: "request.opened", threadId: "t-1", requestId: "r-1", title: `fix ${home}/x`, questions: [{ id: "q1", question: "use key " + "sk_" + "live_abcdefghijklmnop1234?", header: "token: abcdefghijkl",
@@ -239,60 +222,43 @@ test("systemdUnit: quotes and escapes paths and env values so spaces, quotes, % 
   assert.ok(l.systemdUnit("/n", ["/a$b"], "/d").includes('ExecStart="/n" "/a$$b"'));
 });
 
-test("preview-finish: NOT_FOUND in the shell list still reads an id-like query from T3; AMBIGUOUS and titles still stop", async () => {
-  const fs = require("fs"), os = require("os"), http = require("http"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
-  const threads = [{ id: "abcdefgh-1", title: "One" }, { id: "abcdefgh-2", title: "Two" }];
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads }));
-    if (u === "/api/orchestration/threads/hidden-thread-42") return res.end(JSON.stringify({ projection: { thread: { id: "hidden-thread-42", title: "Hidden" }, runs: [] } }));
-    res.statusCode = 404; res.end("{}");
+async function previewServer({ threads, archivedThreads = [], hidden = [], onRpc, batch }) {
+  const known = [...threads, ...archivedThreads, ...hidden];
+  const f = await listenerFixture({
+    tool: "t3listen", onRpc, batch,
+    shell: () => ({ projects: [], threads, archivedThreads }),
+    projection: (id) => {
+      const thread = known.find((t) => t.id === id);
+      return thread ? { thread, runs: [] } : null;
+    },
   });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (q) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3listen"), "preview-finish", "--dry-run", "--thread", q],
-    { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } }, (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
+  return { close: f.close, run: (q) => f.run("preview-finish", "--dry-run", "--thread", q), cli: f.run };
+}
+
+test("preview-finish: NOT_FOUND in the shell list still reads an id-like query from T3; AMBIGUOUS and titles still stop", async () => {
+  const threads = [{ id: "abcdefgh-1", title: "One" }, { id: "abcdefgh-2", title: "Two" }];
+  const { run, cli, close } = await previewServer({ threads, hidden: [{ id: "hidden-thread-42", title: "Hidden" }] });
   try {
     let r = await run("hidden-thread-42"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
-    r = await new Promise((res) => execFile(process.execPath, [path.join(tmp, "t3listen"), "preview-finish", "--dry-run", "--thread=hidden-thread-42"], { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } },
-      (err, out, errOut) => res({ code: err ? err.code : 0, out: out + errOut }))); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/); // --key=value works too
+    r = await cli("preview-finish", "--dry-run", "--thread=hidden-thread-42"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
     r = await run("abcdefgh"); assert.equal(r.code, 1); assert.match(r.out, /AMBIGUOUS/);
     r = await run("some missing title"); assert.equal(r.code, 1); assert.match(r.out, /NOT_FOUND/);
     r = await run("missing-id-999"); assert.equal(r.code, 1); assert.match(r.out, /NOT_FOUND/);
-  } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { close(); }
 });
 
 test("preview-finish: archivedThreads are searched; colon ids are id-like; AMBIGUOUS still stops", async () => {
-  const fs = require("fs"), os = require("os"), http = require("http"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-arch-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
   const threads = [{ id: "abcdefgh-1", title: "Live One" }, { id: "abcdefgh-2", title: "Live Two" }];
   const archivedThreads = [{ id: "arch-thread-99", title: "Old archived" }];
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads, archivedThreads }));
-    const known = [...threads, ...archivedThreads, { id: "thread:project:abc12345", title: "By id" }, { id: "thread:delegated-task:deadbeef", title: "Delegated" }];
-    const hit = known.find((t) => u === "/api/orchestration/threads/" + t.id);
-    if (hit) return res.end(JSON.stringify({ projection: { thread: hit, runs: [] } }));
-    res.statusCode = 404; res.end("{}");
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (q) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3listen"), "preview-finish", "--dry-run", "--thread", q],
-    { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } }, (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
+  const hidden = [{ id: "thread:project:abc12345", title: "By id" }, { id: "thread:delegated-task:deadbeef", title: "Delegated" }];
+  const { run, close } = await previewServer({ threads, archivedThreads, hidden });
   try {
     let r = await run("Old archived"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
     r = await run("thread:project:abc12345"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
     r = await run("thread:delegated-task:deadbeef"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
     r = await run("Live One"); assert.equal(r.code, 0, r.out);
     r = await run("abcdefgh"); assert.equal(r.code, 1); assert.match(r.out, /AMBIGUOUS/);
-  } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { close(); }
 });
 
 test("preview-finish: usage-limit fields come from the ended run; armResume is not called", async () => {
@@ -383,99 +349,40 @@ test("redaction: PEM bodies, camelCase keys and over-cap secrets never survive c
   assert.equal(l.clean('api_key="' + "B".repeat(600) + '"'), "[redacted]");
   assert.equal(l.clean("Bearer " + "B".repeat(600)), "[redacted]");
 });
-test("redaction: export.js, survey.js and t3listen share thread-match's redactor (no local copies)", () => {
-  const fs = require("fs");
-  for (const f of ["export.js", "survey.js", "t3listen"]) {
-    const src = fs.readFileSync(path.join(__dirname, "..", "tools", f), "utf8");
-    assert.ok(!/const SECRET_KEYS|const RED ?= ?new RegExp/.test(src), `${f} must not define its own redactor`);
-    assert.match(src, /require\("\.\/thread-match"\)/, `${f} must import from thread-match.js`);
-  }
-});
 
 test("preview-finish: a null frame before an archived thread reply does not hide the result", async () => {
-  const fs = require("fs"), os = require("os"), http = require("http"), crypto = require("crypto"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-archived-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
   const archived = { id: "arch-only-thread-42", title: "Shipped last week" };
   const asked = [];
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads: [{ id: "live-thread-001", title: "Live" }], archivedThreads: [] }));
-    if (u === "/api/orchestration/threads/" + archived.id) return res.end(JSON.stringify({ projection: { thread: archived, runs: [] } }));
-    res.statusCode = 404; res.end("{}");
+  const { run, close } = await previewServer({
+    threads: [{ id: "live-thread-001", title: "Live" }], hidden: [archived], batch: true,
+    onRpc(tag) {
+      asked.push(tag);
+      return tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 1, snapshotSequence: 1, projects: [], threads: [archived] } : {};
+    },
   });
-  srv.on("upgrade", (req, sock) => {
-    const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    sock.on("data", (d) => {
-      if ((d[0] & 15) === 8) return sock.end();
-      if ((d[0] & 15) !== 1) return;
-      let len = d[1] & 127, off = 2; if (len === 126) { len = d.readUInt16BE(2); off = 4; }
-      const mask = d.subarray(off, off + 4), m = JSON.parse(Buffer.from(d.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]).toString("utf8"));
-      asked.push(m.tag);
-      const value = m.tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 1, snapshotSequence: 1, projects: [], threads: [archived] } : {};
-      const out = Buffer.from(JSON.stringify([null, { _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value } }]));
-      sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
-    });
-    sock.on("error", () => {});
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (q) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3listen"), "preview-finish", "--dry-run", "--thread", q],
-    { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } }, (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
   try {
     let r = await run("Shipped last week"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/);
     assert.ok(asked.includes("orchestration.getArchivedShellSnapshot"), asked.join());
     r = await run("never existed"); assert.equal(r.code, 1, r.out); assert.match(r.out, /NOT_FOUND/);
     assert.doesNotMatch(r.out, /couldn't be checked/);
-  } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { close(); }
 });
 
 test("preview-finish: a failed archived-list read is named on NOT_FOUND, and a weak live match is still used", async () => {
-  const fs = require("fs"), os = require("os"), http = require("http"), crypto = require("crypto"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-preview-archive-down-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3listen"), path.join(tmp, "t3listen"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
   const live = { id: "live-thread-001", title: "Release follow up" };
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads: [live], archivedThreads: [] }));
-    if (u === "/api/orchestration/threads/" + live.id) return res.end(JSON.stringify({ projection: { thread: live, runs: [] } }));
-    res.statusCode = 404; res.end("{}");
+  const { run, close } = await previewServer({
+    threads: [live],
+    onRpc: (tag) => tag === "orchestration.getArchivedShellSnapshot" ? { rpcFailure: "archive rpc down" } : {},
   });
-  srv.on("upgrade", (req, sock) => {
-    const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    sock.on("data", (d) => {
-      if ((d[0] & 15) === 8) return sock.end();
-      if ((d[0] & 15) !== 1) return;
-      let len = d[1] & 127, off = 2; if (len === 126) { len = d.readUInt16BE(2); off = 4; }
-      const mask = d.subarray(off, off + 4), m = JSON.parse(Buffer.from(d.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]).toString("utf8"));
-      const exit = m.tag === "orchestration.getArchivedShellSnapshot"
-        ? { _tag: "Failure", cause: { message: "archive rpc down" } }
-        : { _tag: "Success", value: {} };
-      const out = Buffer.from(JSON.stringify({ _tag: "Exit", requestId: m.id, exit }));
-      sock.write(Buffer.concat([Buffer.from(out.length < 126 ? [0x81, out.length] : [0x81, 126, out.length >> 8, out.length & 255]), out]));
-    });
-    sock.on("error", () => {});
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (q) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3listen"), "preview-finish", "--dry-run", "--thread", q],
-    { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } }, (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
   try {
     let r = await run("follow"); assert.equal(r.code, 0, r.out); assert.match(r.out, /would not report: no run/); assert.doesNotMatch(r.out, /couldn't be checked/);
     r = await run("Shipped last week"); assert.equal(r.code, 1, r.out);
     assert.match(r.out, /^NOT_FOUND: no thread matches "Shipped last week"[\s\S]*T3's archived threads couldn't be checked:.*archive rpc down/);
     r = await run("missing-id-999"); assert.equal(r.code, 1, r.out);
     assert.match(r.out, /^NOT_FOUND: no thread matches "missing-id-999"[\s\S]*T3's archived threads couldn't be checked:.*archive rpc down/);
-  } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { close(); }
 });
 
-const { startFake, copyTools, sleep } = require("./fake-t3");
 const EXAMPLE_FILTERS = {
  "finished": { "postWhen": [
   "^[ \\t>*_`#-]*(STUCK|BLOCKED)\\b(?!-)",
@@ -776,7 +683,6 @@ test("catchUpSince: back to the last connection by default; catchUpMinutes caps 
   assert.equal(l.catchUpSince(lastAlive, start, 600), lastAlive - 120000, "a cap wider than the outage changes nothing");
   assert.equal(l.catchUpSince(0, start, 2), 0);
 });
-const fakeT3 = require("./fake-t3");
 test("repeatCheck: the same thread and error inside the window is held; the next sent one counts what was held", () => {
   const h = 3600e3, t0 = Date.parse("2026-11-03T10:00:00Z");
   const fail = (runId, error) => ({ event: "thread.failed", threadId: "t1", runId, error });

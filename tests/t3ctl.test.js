@@ -1,5 +1,7 @@
 // Unit tests for t3ctl's pure helpers. Run: node --test tests/*.test.js
-const test = require("node:test");
+const { describe, test: rawTest } = require("node:test");
+const suite = [];
+const test = (...a) => suite.push(a);
 const assert = require("node:assert/strict");
 const path = require("path");
 const t = require(path.join(__dirname, "..", "tools", "t3ctl"));
@@ -149,12 +151,6 @@ test("watchDiff: a request that can't be answered is reported once, not every ch
   assert.equal(first.length, 1); assert.equal(again.length, 0);
 });
 
-test("isMainThread: hides threads agents spawned, keeps the user's", () => {
-  assert.equal(t.isMainThread({ creationSource: "web" }), true);
-  assert.equal(t.isMainThread({}), true);
-  assert.equal(t.isMainThread({ creationSource: "mcp" }), false);
-  assert.equal(t.isMainThread({ creationSource: "provider" }), false);
-});
 test("limitLine: marks a reset time that has already passed", () => {
   const now = Date.parse("2026-01-02T00:00:00Z");
   assert.match(t.limitLine({ id: "a", title: "A", usageLimitResetAt: "2026-01-01T00:00:00Z" }, false, now), /\(passed\)/);
@@ -218,7 +214,8 @@ test("pickThread: exact id, 8+ character prefix, exact title, one title match; s
   assert.throws(() => t.pickThread([...ts, { id: "aaaa1111-9999", title: "x", updatedAt: "" }], "aaaa1111"), /^Error: AMBIGUOUS: 2 threads/);
   assert.equal(t.pickThread(ts, "other").id, "cccc3333-0000"); // exact title beats a longer title containing it
   assert.equal(t.pickThread(ts, "pr review").id, "aaaa1111-0000");
-  assert.throws(() => t.pickThread(ts, "snig"), /AMBIGUOUS: 2 threads match "snig"[\s\S]*aaaa1112-0000  Snig fixes/);
+  assert.throws(() => t.pickThread(ts, "snig"), /AMBIGUOUS: 2 threads match "snig"[\s\S]*aaaa1112-0000  Snig fixes\n {2}aaaa1111-0000  Snig PR review/);
+  assert.throws(() => t.pickThread(ts, "nothing like it"), /Find it with: T3_Q='<words>' python3 t3q.py thread$/);
 });
 
 test("sensitivePath: dotfiles, dot folders and token, auth, secret, credential or .env names are never copied", () => {
@@ -263,31 +260,22 @@ test("sensitivePath: acronyms before a sensitive word (HTTPAuth, getHTTPAuth, XM
 });
 
 test("findThread: archivedThreads are searched like search/preview-finish", async () => {
-  const fs = require("fs"), os = require("os"), http = require("http"), { execFile } = require("child_process");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3ctl-find-"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "t3ctl"), path.join(tmp, "t3ctl"));
-  fs.copyFileSync(path.join(__dirname, "..", "tools", "thread-match.js"), path.join(tmp, "thread-match.js"));
-  fs.writeFileSync(path.join(tmp, "token"), "test-fixture");
   const threads = [{ id: "live-thread-01", title: "Live One", status: "idle" }];
   const archivedThreads = [{ id: "arch-thread-99", title: "Old archived", status: "completed" }];
-  const srv = http.createServer((req, res) => {
-    const u = decodeURIComponent(req.url);
-    if (u === "/api/orchestration/shell") return res.end(JSON.stringify({ projects: [], threads, archivedThreads }));
-    const known = [...threads, ...archivedThreads];
-    const hit = known.find((x) => u === "/api/orchestration/threads/" + x.id);
-    if (hit) return res.end(JSON.stringify({ projection: { thread: hit, turnItems: [], runs: [], runtimeRequests: [] } }));
-    res.statusCode = 404; res.end("{}");
+  const f = await fakeT3({
+    shell: () => ({ projects: [], threads, archivedThreads }),
+    projection: (id) => {
+      const thread = [...threads, ...archivedThreads].find((t) => t.id === id);
+      return thread ? { thread, turnItems: [], runs: [], runtimeRequests: [] } : null;
+    },
   });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  fs.mkdirSync(path.join(tmp, "t3")); fs.writeFileSync(path.join(tmp, "t3", "server-runtime.json"), JSON.stringify({ host: "127.0.0.1", port: srv.address().port }));
-  const run = (cmd, q) => new Promise((r) => execFile(process.execPath, [path.join(tmp, "t3ctl"), cmd, "--thread", q],
-    { env: { ...process.env, T3_HOME: path.join(tmp, "t3") } }, (err, out, errOut) => r({ code: err ? err.code : 0, out: out + errOut })));
+  const run = (cmd, q) => f.run(cmd, "--thread", q);
   try {
     let r = await run("read", "arch-thread-99"); assert.equal(r.code, 0, r.out); assert.match(r.out, /arch-thread-99/);
     r = await run("read", "Old archived"); assert.equal(r.code, 0, r.out); assert.match(r.out, /Old archived/);
     r = await run("pending", "arch-thread-99"); assert.equal(r.code, 0, r.out);
     r = await run("read", "no-such-thread-xx"); assert.equal(r.code, 1); assert.match(r.out, /NOT_FOUND/);
-  } finally { srv.close(); }
+  } finally { f.close(); }
 });
 
 test("approvalAllowed: decline and cancel never need anyone; any grant needs the user's yes", () => {
@@ -442,7 +430,7 @@ test("answer: an approval goes through only with --user-approved; decline --redi
     r = await run("record", "--started", "x", "y"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: record --started/); assert.equal(started().x, undefined);
     r = await run("record"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE: record --started/); assert.doesNotMatch(r.out, /WRITE_STATE/);
     r = await run("record", "--started"); assert.equal(r.code, 1, r.out); assert.match(r.out, /^USAGE/);
-  } finally { srv.close(); }
+  } finally { srv.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 test("tools updates never overwrite the data files t3ctl keeps next to itself", () => {
   const fs = require("fs");
@@ -473,7 +461,7 @@ test("attachments: an invalid later image stops the whole batch before any uploa
     assert.match((await run(Array(9).fill(b))).out, /total image size/);
     assert.match((await run(Array(101).fill(a))).out, /too many attachments/);
     assert.deepEqual(calls, []);
-  } finally { f.close(); fs.rmSync(f.tmp, { recursive: true, force: true }); }
+  } finally { f.close(); }
 });
 
 test("files: scan long command text without dropping deeply nested paths", async () => {
@@ -489,7 +477,7 @@ test("files: scan long command text without dropping deeply nested paths", async
     const r = await f.run("files", "--thread", "th1", "--copy", "no");
     assert.equal(r.code, 0, r.out);
     for (const file of [name, second]) assert.ok(r.out.includes(file + "  [mentioned]"), r.out);
-  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+  } finally { f.close(); }
 });
 
 test("fork and diff read history only to validate a run or count turns", async () => {
@@ -741,6 +729,7 @@ test("oneById: a full id or a part that fits one item; a part that fits several 
 
 test("threads --main: a thread started through T3's MCP is hidden as agent-spawned until T3 Tots records it as its own", () => {
   const mcp = { id: "mcp:launch:1", creationSource: "mcp" }, user = { id: "u1", creationSource: "web" }, sub = { id: "s1", creationSource: "provider" };
+  assert.equal(t.isMainThread({}), true);
   assert.deepEqual([mcp, user, sub].map((x) => t.isMainThread(x)), [false, true, false]);
   assert.deepEqual([mcp, user, sub].map((x) => t.isMainThread(x, { "mcp:launch:1": "2026-11-13T00:00:00Z" })), [true, true, false]);
 });
@@ -792,7 +781,7 @@ test("send: one queued read followed by a stalled read never claims a resume", a
     assert.deepEqual(sent.map(x => x.type), ["message.dispatch"]);
     assert.match(r.out, /queue was not resumed/i);
     assert.doesNotMatch(r.out, /resuming the queue didn't start it|--resume/);
-  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+  } finally { f.close(); }
 });
 
 for (const [label, queuedReads, resume] of [
@@ -811,7 +800,7 @@ for (const [label, queuedReads, resume] of [
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, resume ? /DELIVERY_FIXED/ : /started/);
     assert.deepEqual(dispatched.map(x => x.type), resume ? ["message.dispatch", "queue.resume"] : ["message.dispatch"]);
-  } finally { f.close(); require("node:fs").rmSync(f.tmp, { recursive: true, force: true }); }
+  } finally { f.close(); }
 });
 
 test("waiting run, live: send queues cleanly behind waiting, stop interrupts it, status ignores internal/userOnly requests", async () => {
@@ -921,3 +910,5 @@ test("watch keeps credentials out of unreadable-thread notices and saved errors"
     assert.equal(again.out.trim(), "");
   } finally { t3.close(); }
 });
+
+describe("t3ctl", { concurrency: 4 }, () => { for (const a of suite) rawTest(...a); });
