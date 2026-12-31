@@ -43,6 +43,7 @@ async function startFake(given = {}) {
   const config = { failureWaveSeconds: 0, ...given };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3listen-fake-"));
   copyTools(dir);
+  const listenerEnv = { T3_HOME: path.join(dir, "t3"), T3LISTEN_LABEL: path.basename(dir) };
   fs.writeFileSync(path.join(dir, "token"), "test-fixture");
   const posts = [], commands = [], projects = [{ id: "p1", title: "proj" }, { id: "p2", title: "other" }], extraHooks = [], threads = new Map(), projections = new Map(), sockets = new Set(), allSockets = new Set(), threadReads = new Map();
   let readStatus = () => 200, windowSize = FIRST_WINDOW;
@@ -120,7 +121,7 @@ async function startFake(given = {}) {
     writeConfig(extra) { fs.writeFileSync(path.join(dir, "listen.json"), JSON.stringify({ url: `http://127.0.0.1:${hook.address().port}/hook`, headers: {}, machine: "m", ...config, ...extra })); },
     cli(args, input = "") { // run one t3listen command -> { status, stdout, stderr }; async, so this process's stand-in T3 can answer it
       return new Promise((resolve) => {
-        const c = cp.spawn(process.execPath, [path.join(dir, "t3listen"), ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3") }, stdio: ["pipe", "pipe", "pipe"] });
+        const c = cp.spawn(process.execPath, [path.join(dir, "t3listen"), ...args], { env: { ...process.env, ...listenerEnv }, stdio: ["pipe", "pipe", "pipe"] });
         let stdout = "", stderr = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stderr += d));
         c.on("close", (status) => resolve({ status, stdout, stderr })); c.stdin.end(input);
       });
@@ -139,7 +140,7 @@ async function startFake(given = {}) {
     state() { try { return JSON.parse(fs.readFileSync(path.join(dir, "listen-state.json"), "utf8")); } catch { return null; } },
     count(re) { return (out.match(new RegExp(re.source, "g")) || []).length; },
     start(args = [], env = {}) {
-      child = cp.spawn(process.execPath, [path.join(dir, "t3listen"), "run", ...args], { env: { ...process.env, T3_HOME: path.join(dir, "t3"), T3LISTEN_SAVE_GAP_MS: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+      child = cp.spawn(process.execPath, [path.join(dir, "t3listen"), "run", ...args], { env: { ...process.env, ...listenerEnv, T3LISTEN_SAVE_GAP_MS: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d));
       const c = child; c.exited = new Promise((r) => c.on("close", (code) => r(code)));
       return c;
