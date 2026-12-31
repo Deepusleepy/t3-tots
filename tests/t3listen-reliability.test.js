@@ -59,15 +59,19 @@ test("one event a firewall forbids does not silence the others", () => withListe
 }));
 
 test("two events a firewall forbids do not hold back what the webhook accepts", () => withListener({}, async (f, boot) => {
-  f.setHookStatus((e) => (["A1", "B1"].includes(e.runId) ? 403 : 200));
+  f.setHookStatus((e) => {
+    if (e.event === "thread.missed.summary") return { status: 200, delayMs: 560 };
+    return ["A1", "B1"].includes(e.runId) ? 403 : 200;
+  });
   await boot();
   await finish(f, "A"); await finish(f, "B");
-  await f.waitFor(() => f.hits >= 2, 5000, "both forbidden posts");
+  await f.waitFor(() => f.state()?.refused?.status === 403, 5000, "both forbidden posts");
   await finish(f, "C", "completed");
-  await f.waitFor(() => f.posts.some((e) => e.event === "thread.missed.summary"), 6000, "the finish, in the summary");
+  await f.waitFor(() => f.out.includes("sent thread.missed.summary"), 6000, "the finish, in the summary");
+  assert.deepEqual(events(f.posts), ["thread.missed.summary:"]);
   await finish(f, "D", "completed");
   await f.waitFor(() => events(f.posts).includes("thread.finished:D1"), 6000, "the next finish, on its own");
-}, { ...FAST, T3LISTEN_REFUSED_PAUSE_MS: "500" }));
+}, { ...FAST, T3LISTEN_REFUSED_PAUSE_MS: "900", T3LISTEN_FLUSH_MS: "900", T3LISTEN_RETRY_MS: "1750" }));
 
 test("a new webhook is not paused by an answer from the one it replaced", () => withListener({}, async (f, boot) => {
   const fixed = await f.addHook();
